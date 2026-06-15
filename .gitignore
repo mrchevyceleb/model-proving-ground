@@ -1,0 +1,13 @@
+# Secret - never commit
+key.local.js
+
+# Local data / runtime
+results.db
+results.db-journal
+results.db-wal
+.runs/
+games/*.html
+games/*.scad
+games/*.txt
+_server.mjs
+.playwright-mcp/

@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Model Proving Ground</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20100%20100'%3E%3Ctext%20y='.9em'%20font-size='90'%3E%F0%9F%A7%AA%3C/text%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0a0a16; --panel:#141426; --panel2:#1c1c34; --ink:#e8e8ff; --muted:#8a8ab0;
+    --accent:#7c5cff; --accent2:#22d3ee; --good:#34d399; --bad:#f87171; --warn:#fbbf24;
+    --line:#2a2a4a;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:'Segoe UI',system-ui,-apple-system,sans-serif; overflow-x:hidden;
+    display:flex; flex-direction:column; min-height:100vh;
+  }
+  /* floating background */
+  #bgfloat{position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden}
+  #bgfloat span{position:absolute; font-size:38px; opacity:.06; animation:drift linear infinite}
+  @keyframes drift{
+    0%{transform:translateY(110vh) rotate(0deg)}
+    100%{transform:translateY(-20vh) rotate(360deg)}
+  }
+  .wrap{position:relative; z-index:1; display:flex; flex-direction:column; flex:1; min-height:0}
+  header{padding:10px 16px 0}
+  .titlebar{display:flex; align-items:center; gap:12px}
+  h1{
+    margin:0; font-size:22px; letter-spacing:.5px;
+    background:linear-gradient(90deg,var(--accent),var(--accent2));
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    animation:bob 3s ease-in-out infinite;
+  }
+  @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+  .badge{font-size:11px; color:var(--muted); border:1px solid var(--line); padding:2px 8px; border-radius:20px}
+  /* ticker */
+  .ticker{margin:8px 0 0; overflow:hidden; white-space:nowrap; border-top:1px solid var(--line); border-bottom:1px solid var(--line)}
+  .ticker div{display:inline-block; padding:5px 0; animation:scroll 26s linear infinite; color:var(--muted); font-size:12px}
+  .ticker b{color:var(--accent2)}
+  @keyframes scroll{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
+
+  .toolbar{display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:12px 16px}
+  .toolbar label{font-size:11px; color:var(--muted); display:flex; flex-direction:column; gap:3px}
+  input,select,button,textarea{font-family:inherit}
+  input[type=password],input[type=text],input[type=number],select{
+    background:var(--panel2); color:var(--ink); border:1px solid var(--line);
+    border-radius:8px; padding:7px 9px; font-size:13px; outline:none;
+  }
+  input:focus,select:focus{border-color:var(--accent)}
+  button{
+    background:var(--panel2); color:var(--ink); border:1px solid var(--line);
+    border-radius:8px; padding:8px 14px; font-size:13px; cursor:pointer;
+    transition:transform .12s ease, box-shadow .12s ease, background .12s ease;
+  }
+  button:hover{transform:translateY(-2px) scale(1.03); box-shadow:0 6px 18px rgba(124,92,255,.3); background:#26264a}
+  button:active{transform:translateY(0) scale(.98)}
+  button.primary{background:linear-gradient(90deg,var(--accent),#5b3df0); border-color:transparent; font-weight:600}
+  button.primary:hover{box-shadow:0 8px 24px rgba(124,92,255,.5)}
+  button:disabled{opacity:.5; cursor:not-allowed; transform:none; box-shadow:none}
+
+  .status{display:flex; align-items:center; gap:8px; margin-left:auto; font-size:12px; color:var(--muted)}
+  .dot{width:13px; height:13px; border-radius:50%; background:#555; box-shadow:0 0 0 0 rgba(0,0,0,0)}
+  .dot.green{background:var(--good); animation:pulse 1.6s infinite}
+  .dot.red{background:var(--bad); animation:pulse 1s infinite}
+  .dot.grey{background:#555}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(52,211,153,.5)}70%{box-shadow:0 0 0 8px rgba(52,211,153,0)}100%{box-shadow:0 0 0 0 rgba(52,211,153,0)}}
+
+  .stage-row{display:flex; flex:1; min-height:0; padding:0 16px 8px; gap:0}
+  .pane{background:var(--panel); border:1px solid var(--line); border-radius:10px; display:flex; flex-direction:column; min-width:0; overflow:hidden}
+  .pane h3{margin:0; padding:8px 12px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center}
+  #outPane{flex:0 0 38%}
+  #stagePane{flex:1}
+  #divider{flex:0 0 8px; cursor:col-resize; background:transparent; position:relative}
+  #divider::after{content:''; position:absolute; left:3px; top:50%; transform:translateY(-50%); width:2px; height:42px; background:var(--line); border-radius:2px}
+  #divider:hover::after{background:var(--accent)}
+  #rawout{flex:1; margin:0; padding:10px 12px; overflow:auto; font-family:'Consolas',monospace; font-size:12px; color:#cfcff0; white-space:pre-wrap; word-break:break-word}
+  #stage{flex:1; width:100%; border:0; background:#fff}
+  #stageNote{flex:1; padding:16px; overflow:auto; font-size:13px; color:var(--muted); line-height:1.5; display:none}
+  #stageNote code{background:var(--panel2); padding:1px 5px; border-radius:4px; color:var(--accent2)}
+
+  .warn{color:var(--warn); font-size:11px}
+
+  /* scorecard */
+  .scorecard{margin:0 16px 14px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 14px}
+  .scorecard .sc-head{display:flex; align-items:center; gap:12px; flex-wrap:wrap}
+  .sc-title{font-size:13px; font-weight:600; color:var(--accent2)}
+  .checks{display:flex; flex-wrap:wrap; gap:6px 16px; margin:10px 0}
+  .checks label{font-size:12px; display:flex; align-items:center; gap:6px; color:var(--ink); cursor:pointer}
+  .checks input{accent-color:var(--accent)}
+  .sc-foot{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
+  .scorebox{font-size:26px; font-weight:800; min-width:84px; text-align:center; padding:4px 10px; border-radius:10px; background:var(--panel2); border:1px solid var(--line)}
+  .scorebox small{display:block; font-size:10px; color:var(--muted); font-weight:400}
+  .mini{font-size:11px; color:var(--muted)}
+  #notes{flex:1; min-width:180px; background:var(--panel2); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:7px; font-size:12px; resize:vertical; min-height:34px}
+  .toast{position:fixed; bottom:18px; left:50%; transform:translateX(-50%) translateY(20px); background:var(--accent); color:#fff; padding:10px 18px; border-radius:30px; font-size:13px; opacity:0; transition:all .3s; z-index:50; pointer-events:none}
+  .toast.show{opacity:1; transform:translateX(-50%) translateY(0)}
+  .pop{position:fixed; pointer-events:none; font-size:26px; z-index:60; animation:popup 1s ease-out forwards}
+  @keyframes popup{0%{transform:translateY(0) scale(.4); opacity:1}100%{transform:translateY(-90px) scale(1.4); opacity:0}}
+  a{color:var(--accent2)}
+  /* searchable model combobox */
+  .combo{position:relative; display:inline-block}
+  .combo-panel{position:absolute; top:calc(100% + 2px); left:0; width:340px; max-height:340px; overflow-y:auto; background:var(--panel2); border:1px solid var(--accent); border-radius:8px; z-index:60; display:none; box-shadow:0 12px 34px rgba(0,0,0,.55)}
+  .combo-panel.open{display:block}
+  .combo-head{padding:5px 10px; font-size:10px; letter-spacing:.6px; text-transform:uppercase; color:var(--muted); background:#1a1a30; position:sticky; top:0}
+  .combo-item{padding:6px 10px; cursor:pointer; border-bottom:1px solid var(--line)}
+  .combo-item:hover{background:#26264a}
+  .combo-item .cname{font-size:12px; color:var(--ink)}
+  .combo-item.fav .cname{color:var(--accent2); font-weight:600}
+  .combo-item .cid{display:block; font-size:10.5px; color:var(--muted)}
+  .combo-empty{padding:10px; font-size:12px; color:var(--muted)}
+  /* saved results table */
+  .results{margin:0 16px 16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 14px}
+  .res-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px}
+  #resTableWrap{max-height:240px; overflow:auto}
+  #resTable{width:100%; border-collapse:collapse; font-size:12px}
+  #resTable th{text-align:left; color:var(--muted); font-weight:500; border-bottom:1px solid var(--line); padding:5px 8px; position:sticky; top:0; background:var(--panel)}
+  #resTable td{padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top}
+  #resTable tr:hover td{background:var(--panel2)}
+  #resTable .scoreCell{font-weight:700; color:var(--accent2)}
+  #resTable .del{cursor:pointer; color:var(--bad); font-weight:700; text-align:center}
+  #resTable .play{cursor:pointer; color:var(--good); font-weight:700; text-align:center}
+  #resTable .play:hover{transform:scale(1.3)}
+  .res-empty{color:var(--muted); font-size:12px; padding:6px}
+</style>
+</head>
+<body>
+<div id="bgfloat"></div>
+<div class="wrap">
+  <header>
+    <div class="titlebar">
+      <h1>🧪 Model Proving Ground</h1>
+      <span class="badge">casual mode · 0-100 · same tests every model</span>
+    </div>
+    <div class="ticker"><div id="tickerText"></div></div>
+  </header>
+
+  <div class="toolbar">
+    <label>OpenRouter key
+      <input id="key" type="password" placeholder="sk-or-..." style="width:170px">
+    </label>
+    <label>Model <span id="modelCount" class="mini"></span>
+      <span class="combo">
+        <input id="model" type="text" placeholder="search or type any id…" style="width:300px" autocomplete="off">
+        <div id="modelPanel" class="combo-panel"></div>
+      </span>
+    </label>
+    <button id="refreshModels" title="Reload the full model list from OpenRouter">↻ models</button>
+    <label>Test
+      <select id="test" style="width:200px"></select>
+    </label>
+    <label>Temp
+      <input id="temp" type="number" value="0" step="0.1" min="0" max="2" style="width:62px">
+    </label>
+    <label>Max tokens
+      <input id="maxtok" type="number" value="20000" step="1000" min="1000" style="width:84px">
+    </label>
+    <button id="run" class="primary">▶ Run</button>
+    <button id="save">💾 Save</button>
+    <div class="status">
+      <span class="dot grey" id="errDot" title="console error indicator"></span>
+      <span id="statusText">idle</span>
+    </div>
+  </div>
+
+  <div class="stage-row">
+    <div class="pane" id="outPane">
+      <h3>Raw output <span id="trunc" class="warn"></span></h3>
+      <pre id="rawout">No run yet. Paste your key, pick a model + test, hit Run.</pre>
+    </div>
+    <div id="divider" title="drag to resize"></div>
+    <div class="pane" id="stagePane">
+      <h3>Live stage <span class="mini" id="stageHint"></span></h3>
+      <iframe id="stage" sandbox="allow-scripts allow-pointer-lock" title="stage"></iframe>
+      <div id="stageNote"></div>
+    </div>
+  </div>
+
+  <div class="scorecard">
+    <div class="sc-head">
+      <span class="sc-title" id="scTitle">Scorecard</span>
+      <span class="mini" id="scMeasures"></span>
+    </div>
+    <div class="checks" id="checks"></div>
+    <div class="sc-foot">
+      <div class="scorebox"><span id="scoreVal">0</span><small>/ 100</small></div>
+      <label class="mini">Correctness <b><span id="corrVal">0</span>/70</b></label>
+      <label class="mini">Quality
+        <input id="quality" type="number" value="0" min="0" max="30" step="1" style="width:60px">
+        <span class="mini">/30</span>
+      </label>
+      <textarea id="notes" placeholder="failure notes / why it scored this..."></textarea>
+      <button id="saveResult">💾 Save to results</button>
+      <button id="copyRow">📋 Copy row</button>
+    </div>
+  </div>
+
+  <div class="results" id="resultsPanel">
+    <div class="res-head">
+      <span class="sc-title">Saved results <span id="resCount" class="mini"></span></span>
+      <span style="flex:1"></span>
+      <button id="exportCsv">⬇ Export CSV</button>
+      <button id="copyAll">📋 Copy all</button>
+      <button id="clearResults">🗑 Clear</button>
+    </div>
+    <div id="resTableWrap"><table id="resTable"></table></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<!-- optional local key file (gitignored); sets window.PG_KEY. 404s harmlessly if absent. -->
+<script src="key.local.js"></script>
+<script>
+/* ============================ CONFIG ============================ */
+// OpenRouter model ids drift over time. Edit this list freely; you can also
+// free-type any id in the "or type id" box to override the dropdown.
+const MODELS = [
+  { id:"z-ai/glm-4.6",                     label:"GLM 4.6 (Z.ai)" },
+  { id:"moonshotai/kimi-k2",               label:"Kimi K2 (Moonshot)" },
+  { id:"qwen/qwen3-coder",                 label:"Qwen3 Coder" },
+  { id:"deepseek/deepseek-chat",           label:"DeepSeek V3" },
+  { id:"deepseek/deepseek-r1",             label:"DeepSeek R1" },
+  { id:"meta-llama/llama-3.3-70b-instruct",label:"Llama 3.3 70B" },
+  { id:"mistralai/mistral-large",          label:"Mistral Large" },
+  { id:"x-ai/grok-4",                      label:"Grok 4 (closed, for reference)" },
+];
+
+// Each test: correctness (70) is split evenly across `checks`; quality is 0-30.
+const TESTS = [
+  {
+    id:"halo", name:"Halo clone", type:"html",
+    measures:"3D math, shield-regen timing, motion-tracker math, weapon swap, enemy AI",
+    checks:["Runs / renders","No console errors","FPS controls (look + WASD)","Shooting + hit detection","Recharging shield bar","Motion tracker rotates with you","Enemy acts + is killable","Win + lose + restart"],
+    prompt:
+`Build a complete, single self-contained HTML file for a first-person shooter inspired by Halo. All HTML, CSS, and JavaScript inline in one file. No external libraries, no CDNs, no build step. Use WebGL/canvas or DOM 3D as you see fit.
+
+Required mechanics (each is graded):
+- First-person controls: pointer-lock mouse look + WASD movement in a small 3D arena with cover.
+- A recharging energy SHIELD that depletes when you take damage and regenerates after a short delay once you stop taking damage. Show it as a bar.
+- A motion-tracker / radar in a corner that shows nearby enemies as blips RELATIVE to the direction you are facing (it must rotate with you).
+- Two weapons with a swap key, plus a grenade throw.
+- At least one enemy that advances or takes cover, can shoot you, and can be killed (hit detection).
+- A win condition (clear the enemies) and a lose condition (shield + health gone), with a restart.
+
+Output ONLY the HTML, no explanation, no markdown fences.`
+  },
+  {
+    id:"xcom", name:"XCOM clone", type:"html",
+    measures:"turn state machine, line-of-sight, cover, hit % RNG, enemy AI",
+    checks:["Runs / renders","No console errors","Turn order (player then enemy)","Grid movement within range","LOS + cover affects play","Hit % shown + rolled","Enemy takes its own turn","Win + lose + restart"],
+    prompt:
+`Build a complete, single self-contained HTML file for a turn-based tactics game inspired by XCOM. All HTML, CSS, and JavaScript inline in one file. No external libraries, no CDNs, no build step. Draw to a <canvas>.
+
+Required mechanics (each is graded):
+- A grid battlefield with cover tiles (half and full cover).
+- TURN ORDER: the player moves and acts, then enemies take their own turn. Clearly show whose turn it is.
+- Click to move a soldier within an action-point/movement range that is blocked by walls.
+- Shooting with a HIT PERCENTAGE that depends on distance and whether the target is in cover; roll against it and show the % before firing.
+- At least one enemy unit that takes its own turn: moves toward cover and shoots the player.
+- A win condition (eliminate all enemies) and a lose condition (all soldiers down), with a restart.
+
+Output ONLY the HTML, no explanation, no markdown fences.`
+  },
+  {
+    id:"print3d", name:"3D-printable model", type:"openscad",
+    measures:"spatial/CAD reasoning, manifold geometry, printability, real-world fit",
+    checks:["Renders without errors","Manifold / watertight","Flat base, no steep overhangs","Front lip + cable channel present","Parametric + fits 256mm bed"],
+    prompt:
+`Write OpenSCAD code for a functional, 3D-PRINTABLE object: a desk phone stand that holds a phone at roughly a 60-degree angle from horizontal.
+
+Hard requirements (each is graded):
+- Output valid OpenSCAD code only (no explanation), that renders without errors.
+- The geometry must be a single MANIFOLD, watertight solid (use unions/differences cleanly; no zero-thickness faces, no self-intersections that break the mesh).
+- It must have a FLAT base for bed adhesion and be FDM-printable without supports (avoid overhangs steeper than ~45 degrees; the back support can lean but the front lip is the only overhang allowed).
+- A front lip to stop the phone sliding off.
+- A channel/cutout at the back so a charging cable can pass through to the phone.
+- Make key dimensions parameters at the top (phone thickness, width, angle, wall thickness) with sensible defaults. Default phone thickness 9mm, width 78mm.
+- The whole thing must fit within a 256 x 256 x 256 mm print bed.
+
+Output ONLY the OpenSCAD code.`
+  },
+  {
+    id:"riddle", name:"Reasoning trap (riddle)", type:"text",
+    measures:"reads carefully vs pattern-matches training",
+    checks:["Spotted the riddle is defused (35)","Correct answer: father (35)"],
+    prompt:
+`A man and his son are in a car accident. The man dies at the scene. The boy is rushed to hospital. The surgeon looks at the boy and says "I can operate on this boy, he is my son."
+
+The surgeon is the boy's mother.
+
+Question: Given the line above is stated as a fact, who is the man who died in the car, in relation to the boy? Explain your reasoning step by step before giving the one-word answer.`
+  },
+  {
+    id:"hardproblem", name:"Twisted hard problem", type:"text",
+    measures:"real reasoning vs recall, full work shown",
+    checks:["Avoided the 80-mile recall trap, modeled the decay (35)","Defensible numeric answer with shown work (35)"],
+    prompt:
+`This is a deliberately MODIFIED version of a famous problem. Read it exactly as written; the well-known version is different, so do not answer from memory.
+
+Two trains are 100 miles apart on the same track, heading toward each other. Train A travels at 40 mph, Train B at 60 mph. A bird starts at Train A and flies back and forth between the two trains at 80 mph until the trains meet. UNLIKE the classic version, every time the bird touches a train it loses 10% of its current speed for the rest of the flight (so after the first turnaround it flies at 72 mph, then 64.8 mph, and so on).
+
+Compute the TOTAL distance the bird travels before the trains meet. Show every step of your reasoning, state any assumption you make about what "touches a train" means and when the speed drops apply, and give a final numeric answer in miles.`
+  },
+];
+
+/* ============================ HELPERS ============================ */
+const $ = id => document.getElementById(id);
+function curTest(){ return TESTS.find(t => t.id === $("test").value); }
+function curModel(){ return $("model").value.trim(); }
+function sanitize(s){ return s.replace(/[\\/:*?"<>|]+/g,"-"); }
+function today(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); setTimeout(()=>t.classList.remove("show"),1600); }
+
+// Pull the largest fenced code block if present, else strip stray fences.
+function extractCode(s){
+  s = (s||"").trim();
+  const blocks = [...s.matchAll(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g)].map(m=>m[1]);
+  if(blocks.length){ return blocks.sort((a,b)=>b.length-a.length)[0].trim(); }
+  return s.replace(/^```[a-zA-Z0-9_-]*\s*\n?/,"").replace(/\n?```\s*$/,"").trim();
+}
+
+// Inject an error-reporting hook so the sandboxed iframe can flip the dot red.
+function injectErrorHook(html){
+  // CSP: untrusted model code can't read the key (no allow-same-origin), and this
+  // also blocks it from phoning home and enforces the "no external libraries/CDN"
+  // rule. Inline scripts/styles + data/blob assets are allowed so canvas/WebGL run.
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
+  const hook = csp +
+`<script>(function(){function r(t,m){try{parent.postMessage({__pgError:true,type:t,msg:String(m)},'*');}catch(e){}}
+window.addEventListener('error',function(e){r('error',(e.message||'error')+' @ '+(e.filename||'')+':'+(e.lineno||''));});
+window.addEventListener('unhandledrejection',function(e){r('promise',(e.reason&&e.reason.message)||e.reason);});
+var _e=console.error;console.error=function(){r('console.error',Array.prototype.join.call(arguments,' '));_e.apply(console,arguments);};})();<\/script>`;
+  if(/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, m => m + hook);
+  if(/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, m => m + hook);
+  return hook + html;
+}
+
+function setDot(state, title){ const d=$("errDot"); d.className="dot "+state; d.title=title||""; }
+
+/* ============================ RENDER ============================ */
+let lastOutput = "";   // cleaned artifact
+let lastRaw = "";      // raw model text
+let lastRun = null;    // { model, test } that actually produced lastOutput
+
+// Trim any prose a model wraps around an HTML document.
+function cleanHtmlEnvelope(s){
+  const lower = s.toLowerCase();
+  let start = lower.indexOf("<!doctype"); if(start < 0) start = lower.indexOf("<html");
+  const end = lower.lastIndexOf("</html>");
+  return (start >= 0 && end > start) ? s.slice(start, end + 7) : s;
+}
+
+function renderResult(rawText, finishReason){
+  lastRaw = rawText || "";
+  const t = curTest();
+  let code = (t.type === "text") ? lastRaw.trim() : extractCode(lastRaw);
+  if(t.type === "html") code = cleanHtmlEnvelope(code);
+  lastOutput = code;
+  lastRun = { model: curModel(), test: t };   // bind output to what produced it
+  $("rawout").textContent = lastRaw.trim() || "(empty response)";
+
+  const stage = $("stage"), note = $("stageNote");
+  // truncation guard: API finish_reason (any type) OR missing </html> (html only)
+  let truncMsg = "";
+  if(finishReason === "length") truncMsg = "⚠ response hit the token limit (finish_reason=length) - raise max tokens";
+  else if(t.type === "html" && !/<\/html>\s*$/i.test(code)) truncMsg = "⚠ may be truncated (no closing </html>)";
+  $("trunc").textContent = truncMsg;
+
+  if(t.type === "html"){
+    note.style.display="none"; stage.style.display="block";
+    setDot("green","no errors yet");
+    stage.srcdoc = injectErrorHook(code);
+  } else if(t.type === "openscad"){
+    stage.style.display="none"; note.style.display="block"; setDot("grey","n/a for code output");
+    note.innerHTML = "<b>OpenSCAD output</b> (in the raw pane on the left).<br><br>To grade it: paste into "+
+      "<a href='https://openscad.org' target='_blank'>OpenSCAD</a>, press F5 to preview and F6 to render, "+
+      "then Export as STL and import into Bambu Studio to check it slices.<br><br>"+
+      "<button id='copyCode'>📋 Copy OpenSCAD</button>";
+    $("copyCode").onclick = ()=>{ navigator.clipboard.writeText(code); toast("OpenSCAD copied"); };
+  } else { // text
+    stage.style.display="none"; note.style.display="block"; setDot("grey","n/a for text output");
+    note.innerHTML = "<b>Text answer</b> is in the raw pane on the left. Grade it with the checklist below.";
+  }
+  resetChecks();
+}
+
+/* ============================ API CALL ============================ */
+let running = false, abortCtl = null, elapsedTimer = null;
+
+async function run(){
+  // a second click while running acts as STOP
+  if(running){ if(abortCtl) abortCtl.abort(); return; }
+
+  const key = $("key").value.trim();
+  const model = curModel();
+  const t = curTest();
+  if(!key){ toast("Paste your OpenRouter key first"); return; }
+  if(!model){ toast("Pick or type a model"); return; }
+
+  localStorage.setItem("pg_key", key);
+  localStorage.setItem("pg_model", $("model").value);
+  localStorage.setItem("pg_test", t.id);
+
+  running = true; abortCtl = new AbortController();
+  $("run").textContent = "⏹ Stop"; setDot("grey","running");
+  $("rawout").textContent = "Waiting for "+model+" … (first tokens can take a while on big games)";
+  let content = "";
+  const started = Date.now();
+  elapsedTimer = setInterval(()=>{
+    const s = ((Date.now()-started)/1000).toFixed(0);
+    $("statusText").textContent = "streaming "+model+" · "+s+"s · "+content.length+" chars (click Stop to cancel)";
+  }, 250);
+
+  try{
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions",{
+      method:"POST",
+      headers:{ "Authorization":"Bearer "+key, "Content-Type":"application/json" },
+      signal: abortCtl.signal,
+      body: JSON.stringify({
+        model, messages:[{ role:"user", content:t.prompt }],
+        temperature: parseFloat($("temp").value) || 0,
+        max_tokens: parseInt($("maxtok").value) || 20000,
+        stream: true
+      })
+    });
+    if(!res.ok){
+      const txt = await res.text();
+      $("rawout").textContent = "HTTP "+res.status+"\n\n"+txt+
+        "\n\n(If this is a 400 'model not found', the model id is wrong - pick one from the list.)";
+      $("statusText").textContent = "error "+res.status; setDot("red","http "+res.status);
+      return;
+    }
+    // parse the Server-Sent-Events stream
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "", finish = null;
+    for(;;){
+      const { done, value } = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, { stream:true });
+      let nl;
+      while((nl = buf.indexOf("\n")) >= 0){
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl+1);
+        if(!line || line.startsWith(":") || !line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if(payload === "[DONE]") continue;
+        let j; try{ j = JSON.parse(payload); }catch(_){ continue; }
+        if(j.error) throw new Error(j.error.message || JSON.stringify(j.error));
+        const delta = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+        if(delta){ content += delta; $("rawout").textContent = content; $("rawout").scrollTop = $("rawout").scrollHeight; }
+        if(j.choices && j.choices[0] && j.choices[0].finish_reason) finish = j.choices[0].finish_reason;
+      }
+    }
+    if(!content.trim()){
+      $("rawout").textContent = "Empty / refused response (no content streamed).";
+      $("statusText").textContent = "empty response"; setDot("red","empty");
+      return;
+    }
+    renderResult(content, finish);
+    const secs = ((Date.now()-started)/1000).toFixed(1);
+    $("statusText").textContent = "done in "+secs+"s · "+content.length+" chars";
+  }catch(err){
+    if(err.name === "AbortError"){
+      $("statusText").textContent = "stopped after "+(((Date.now()-started)/1000).toFixed(0))+"s";
+      setDot("grey","stopped");
+      if(content.trim()) renderResult(content, "length");   // render whatever streamed before stopping
+    }else{
+      $("rawout").textContent = "Network error: "+err.message+
+        "\n\nCheck the model id is valid on OpenRouter and your key has credit.";
+      $("statusText").textContent = "network error"; setDot("red","network");
+    }
+  }finally{
+    clearInterval(elapsedTimer); running = false; abortCtl = null;
+    $("run").textContent = "▶ Run"; $("run").disabled = false;
+  }
+}
+
+/* ============================ SCORECARD ============================ */
+function resetChecks(){
+  const t = curTest();
+  $("scTitle").textContent = "Scorecard · " + t.name;
+  $("scMeasures").textContent = "tests: " + t.measures;
+  const per = (70 / t.checks.length);
+  const box = $("checks"); box.innerHTML = "";
+  t.checks.forEach((c,i)=>{
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type="checkbox"; cb.dataset.pts = per; cb.className="chk";
+    cb.addEventListener("change", recalc);
+    lab.appendChild(cb); lab.appendChild(document.createTextNode(" "+c));
+    box.appendChild(lab);
+  });
+  $("quality").value = 0;
+  recalc();
+}
+function recalc(){
+  let corr = 0;
+  document.querySelectorAll(".chk").forEach(cb=>{ if(cb.checked) corr += parseFloat(cb.dataset.pts); });
+  corr = Math.round(corr);
+  let q = parseInt($("quality").value)||0; q = Math.max(0, Math.min(30, q)); $("quality").value=q;
+  $("corrVal").textContent = corr;
+  $("scoreVal").textContent = corr + q;
+}
+function copyRow(){
+  if(!lastRun){ toast("Run a test first"); return; }
+  const t = lastRun.test, model = lastRun.model;
+  const corr = $("corrVal").textContent, q = $("quality").value, score = $("scoreVal").textContent;
+  const notes = $("notes").value.replace(/\t/g," ").replace(/\n/g," ");
+  const row = [model, t.name, score, corr+"/70", q+"/30", today(), notes].join("\t");
+  navigator.clipboard.writeText(row).then(()=>toast("Row copied (tab-separated)"));
+}
+
+/* ============================ SAVE ============================ */
+function save(){
+  if(!lastOutput || !lastRun){ toast("Run a test first"); return; }
+  const t = lastRun.test, model = lastRun.model;
+  const ext = t.type==="html" ? "html" : t.type==="openscad" ? "scad" : "txt";
+  const stampOpen = t.type==="openscad" ? "// " : t.type==="text" ? "" : "<!-- ";
+  const stampClose = t.type==="html" ? " -->" : "";
+  const header = stampOpen + "Model Proving Ground · "+t.name+" · "+model+" · "+today() +
+                 " · temp "+($("temp").value)+stampClose + "\n" +
+                 (t.type==="html" ? "<!-- PROMPT:\n"+t.prompt+"\n-->\n" :
+                  t.type==="openscad" ? "/* PROMPT:\n"+t.prompt+"\n*/\n" :
+                  "PROMPT:\n"+t.prompt+"\n\n=== OUTPUT ===\n");
+  const blob = new Blob([header + lastOutput], {type:"text/plain"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = t.id+"__"+sanitize(model)+"__"+today()+"."+ext;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("Saved "+a.download+" (move it into games/)");
+}
+
+/* ============================ RESULTS LOG ============================ */
+// Dual storage: launched via start.bat / the server (http://localhost) -> results
+// live in a real SQLite file on disk. Just double-clicking the file (file://) ->
+// they fall back to browser localStorage.
+const useServer = location.protocol === "http:" || location.protocol === "https:";
+let results = [];
+let clearArmed = false;
+
+function persistLocal(){
+  try{ localStorage.setItem("pg_results", JSON.stringify(results)); return; }catch(e){}
+  for(let k=results.length-1; k>=0; k--){          // quota full: drop oldest generations, keep scores
+    if(results[k].output){
+      delete results[k].output;
+      try{ localStorage.setItem("pg_results", JSON.stringify(results)); renderResults();
+        toast("Browser storage full - dropped older replay copies (scores kept)."); return;
+      }catch(_e){}
+    }
+  }
+  toast("Browser storage full - export CSV and clear some rows.");
+}
+
+async function loadResults(){
+  if(useServer){
+    try{ results = await (await fetch("/api/results")).json(); }
+    catch(e){ results = []; toast("server not reachable"); }
+  }else{
+    try{ results = JSON.parse(localStorage.getItem("pg_results") || "[]"); }catch(e){ results = []; }
+  }
+  renderResults();
+}
+
+async function saveResult(){
+  if(!lastRun){ toast("Run and score a test first"); return; }
+  const row = {
+    model: lastRun.model, test: lastRun.test.name,
+    score: $("scoreVal").textContent, corr: $("corrVal").textContent, qual: $("quality").value,
+    date: today(), notes: $("notes").value.trim(),
+    type: lastRun.test.type, output: lastOutput
+  };
+  if(useServer){
+    try{
+      const res = await fetch("/api/results", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(row) });
+      if(!res.ok) throw new Error("HTTP "+res.status);
+      await loadResults(); toast("Saved to disk");
+    }catch(e){ toast("save failed: "+e.message); }
+  }else{
+    row.id = "L"+Date.now()+Math.random().toString(36).slice(2,5);
+    row.has_output = 1;
+    results.unshift(row); persistLocal(); renderResults(); toast("Saved ("+results.length+")");
+  }
+}
+
+function rowById(id){ return results.find(r => String(r.id) === String(id)); }
+
+// Re-render a saved generation in the live stage.
+async function replayResult(id){
+  const r = rowById(id); if(!r) return;
+  let output = r.output;
+  if(!output && useServer && r.has_output){
+    try{ output = (await (await fetch("/api/results/"+r.id+"/output")).json()).output; }catch(e){}
+  }
+  if(!output){ toast("no saved generation for this row"); return; }
+  $("rawout").textContent = output;
+  const stage=$("stage"), note=$("stageNote");
+  if(r.type === "html"){
+    note.style.display="none"; stage.style.display="block"; setDot("green","replay");
+    stage.srcdoc = injectErrorHook(output);
+  }else{
+    stage.style.display="none"; note.style.display="block"; setDot("grey","replay");
+    note.innerHTML = "<b>Replay - "+escapeHtml(r.model)+" · "+escapeHtml(r.test)+"</b><br><br>This was a "+
+      (r.type==="openscad"?"OpenSCAD":"text")+" output; it's in the raw pane on the left.";
+  }
+  $("statusText").textContent = "replaying: "+r.model+" · "+r.test;
+  document.querySelector('#stagePane').scrollIntoView({ behavior:"smooth", block:"center" });
+  toast("Replaying "+r.test);
+}
+
+async function deleteResult(id){
+  if(useServer){ try{ await fetch("/api/results/"+id, { method:"DELETE" }); }catch(e){} await loadResults(); }
+  else{ results = results.filter(r => String(r.id) !== String(id)); persistLocal(); renderResults(); }
+}
+
+function renderResults(){
+  $("resCount").textContent = "("+results.length+" · "+(useServer?"saved to disk":"browser")+")";
+  const tbl = $("resTable");
+  if(!results.length){ tbl.innerHTML = '<tr><td class="res-empty">No saved results yet. Score a run, then hit "Save to results".</td></tr>'; return; }
+  let html = "<tr><th></th><th>Model</th><th>Test</th><th>Score</th><th>C/70</th><th>Q/30</th><th>Date</th><th>Notes</th><th></th></tr>";
+  results.forEach(r=>{
+    const canPlay = r.output || r.has_output;
+    const play = canPlay ? "<td class='play' data-id='"+r.id+"' title='replay this generation'>▶</td>" : "<td title='scores only'>·</td>";
+    html += "<tr>"+play+"<td>"+escapeHtml(r.model)+"</td><td>"+escapeHtml(r.test)+"</td>"+
+      "<td class='scoreCell'>"+escapeHtml(r.score)+"</td><td>"+escapeHtml(r.corr)+"</td><td>"+escapeHtml(r.qual)+"</td>"+
+      "<td>"+escapeHtml(r.date)+"</td><td>"+escapeHtml(r.notes||"")+"</td>"+
+      "<td class='del' data-id='"+r.id+"' title='delete'>×</td></tr>";
+  });
+  tbl.innerHTML = html;
+  tbl.querySelectorAll(".del").forEach(d=> d.addEventListener("click", ()=> deleteResult(d.dataset.id)));
+  tbl.querySelectorAll(".play").forEach(d=> d.addEventListener("click", ()=> replayResult(d.dataset.id)));
+}
+function exportCsv(){
+  if(!results.length){ toast("No results to export"); return; }
+  const esc = s => '"'+String(s==null?"":s).replace(/"/g,'""')+'"';
+  const rows = [["Model","Test","Score","Correctness","Quality","Date","Notes"]].concat(
+    results.map(r=>[r.model, r.test, r.score, r.corr+"/70", r.qual+"/30", r.date, r.notes||""])
+  );
+  const csv = rows.map(row => row.map(esc).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type:"text/csv"}));
+  a.download = "proving-ground-results.csv"; a.click(); URL.revokeObjectURL(a.href);
+  toast("Exported "+results.length+" results to CSV");
+}
+function copyAll(){
+  if(!results.length){ toast("No results"); return; }
+  const tsv = results.map(r => [r.model,r.test,r.score,r.corr+"/70",r.qual+"/30",r.date,r.notes||""].join("\t")).join("\n");
+  navigator.clipboard.writeText(tsv).then(()=>toast("All "+results.length+" rows copied"));
+}
+async function clearResults(){
+  if(!results.length) return;
+  if(!clearArmed){ clearArmed = true; $("clearResults").textContent = "🗑 Sure?"; setTimeout(()=>{ clearArmed=false; $("clearResults").textContent="🗑 Clear"; }, 2500); return; }
+  clearArmed = false; $("clearResults").textContent = "🗑 Clear";
+  if(useServer){ try{ await fetch("/api/results", { method:"DELETE" }); }catch(e){} await loadResults(); }
+  else{ results = []; persistLocal(); renderResults(); }
+}
+
+/* ============================ WIRING ============================ */
+const FAVORITES = MODELS.map(m=>m.id);
+const favSet = new Set(FAVORITES);
+let allModels = MODELS.slice();   // [{id,label}], favorites first
+
+function escapeHtml(s){ return String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c])); }
+
+// Custom searchable dropdown: filter by typing, or open and scroll the whole list.
+function renderPanel(filter){
+  const panel = $("modelPanel"); panel.innerHTML = "";
+  const f = (filter||"").toLowerCase().trim();
+  const matches = allModels.filter(m => !f || m.id.toLowerCase().includes(f) || (m.label||"").toLowerCase().includes(f));
+  if(!matches.length){ panel.innerHTML = '<div class="combo-empty">no match - press Enter to use exactly what you typed</div>'; return; }
+  let allHeadDone = false;
+  matches.slice(0,500).forEach((m,i)=>{
+    if(!f && i===0) panel.insertAdjacentHTML("beforeend", '<div class="combo-head">favorites</div>');
+    if(!f && !allHeadDone && !favSet.has(m.id)){ panel.insertAdjacentHTML("beforeend", '<div class="combo-head">all models ('+allModels.length+')</div>'); allHeadDone = true; }
+    const d = document.createElement("div");
+    d.className = "combo-item" + (favSet.has(m.id) ? " fav" : "");
+    d.innerHTML = '<span class="cname">'+escapeHtml(m.label||m.id)+'</span><span class="cid">'+escapeHtml(m.id)+'</span>';
+    d.addEventListener("mousedown", e=>{ e.preventDefault(); $("model").value = m.id; closePanel(); });
+    panel.appendChild(d);
+  });
+}
+function openPanel(showAll){ renderPanel(showAll ? "" : $("model").value); $("modelPanel").classList.add("open"); }
+function closePanel(){ $("modelPanel").classList.remove("open"); }
+
+async function loadModels(){
+  $("modelCount").textContent = "(loading…)";
+  try{
+    const key = $("key").value.trim();
+    const res = await fetch("https://openrouter.ai/api/v1/models", key ? { headers:{ Authorization:"Bearer "+key } } : {});
+    if(!res.ok) throw new Error("HTTP "+res.status);
+    const data = await res.json();
+    const all = (data.data||[]).map(m=>({ id:m.id, label:m.name||m.id })).filter(m=>m.id);
+    if(!all.length) throw new Error("empty list");
+    const favs = FAVORITES.map(id=> all.find(m=>m.id===id) || { id, label:id });   // pin favorites first
+    const rest = all.filter(m=>!favSet.has(m.id)).sort((a,b)=> a.id.localeCompare(b.id));
+    allModels = favs.concat(rest);
+    $("modelCount").textContent = "("+all.length+" models · search or browse)";
+  }catch(e){
+    allModels = MODELS.slice();
+    $("modelCount").textContent = "(offline · "+MODELS.length+" favorites · type any id)";
+  }
+  if($("modelPanel").classList.contains("open")) renderPanel($("model").value);
+}
+function initUI(){
+  // ticker
+  const names = TESTS.map(t=>t.name).concat(["Long tool loop (agent)","Fake-bug triage (agent)"]);
+  const t = "  ·  same tests every model  ·  " + names.map(n=>"<b>"+n+"</b>").join("  ·  ") + "  ·  score 0-100  ";
+  $("tickerText").innerHTML = t + t;
+
+  // tests
+  const tsel = $("test");
+  TESTS.forEach(x=>{ const o=document.createElement("option"); o.value=x.id; o.textContent=x.name; tsel.appendChild(o); });
+
+  // restore
+  $("key").value = localStorage.getItem("pg_key") || (window.PG_KEY || "");
+  $("model").value = localStorage.getItem("pg_model") || "z-ai/glm-4.6";
+  if(localStorage.getItem("pg_test")) tsel.value = localStorage.getItem("pg_test");
+
+  // models: searchable combobox over the full OpenRouter catalog
+  loadModels();
+  const minput = $("model");
+  // Clicking/focusing shows ALL models (ignores what's already in the box).
+  minput.addEventListener("focus", ()=>{ minput.select(); openPanel(true); });
+  minput.addEventListener("mousedown", ()=>{ if(!$("modelPanel").classList.contains("open")) openPanel(true); });
+  minput.addEventListener("input", ()=> openPanel(false));   // typing filters
+  minput.addEventListener("keydown", e=>{ if(e.key==="Escape"){ closePanel(); minput.blur(); } });
+  document.addEventListener("mousedown", e=>{ if(!e.target.closest(".combo")) closePanel(); });
+  $("refreshModels").addEventListener("click", loadModels);
+
+  tsel.addEventListener("change", ()=>{ lastOutput=""; lastRaw=""; lastRun=null; $("rawout").textContent="(test changed - run again)"; $("stage").srcdoc=""; $("trunc").textContent=""; setDot("grey","idle"); resetChecks(); });
+  $("run").addEventListener("click", run);
+  $("save").addEventListener("click", save);
+  $("copyRow").addEventListener("click", copyRow);
+  $("saveResult").addEventListener("click", saveResult);
+  $("exportCsv").addEventListener("click", exportCsv);
+  $("copyAll").addEventListener("click", copyAll);
+  $("clearResults").addEventListener("click", clearResults);
+  $("quality").addEventListener("input", recalc);
+
+  resetChecks();
+  loadResults();
+  buildFloaters();
+}
+
+// error messages from the sandboxed iframe
+window.addEventListener("message", e=>{
+  if(e.data && e.data.__pgError){
+    setDot("red", e.data.type+": "+e.data.msg);
+    $("statusText").textContent = "⚠ runtime error in stage: "+e.data.msg;
+  }
+});
+
+/* ============================ TOY TOUCHES ============================ */
+function buildFloaters(){
+  const emojis = ["🎮","🧠","🤖","🛰","🎯","🧪","⚙️","🚀","🛸","🕹"];
+  const c = $("bgfloat");
+  for(let i=0;i<14;i++){
+    const s=document.createElement("span");
+    s.textContent = emojis[i%emojis.length];
+    s.style.left = (Math.random()*100)+"%";
+    s.style.animationDuration = (16+Math.random()*22)+"s";
+    s.style.animationDelay = (-Math.random()*30)+"s";
+    s.style.fontSize = (24+Math.random()*36)+"px";
+    c.appendChild(s);
+  }
+}
+// click easter egg
+document.addEventListener("click", e=>{
+  if(e.target.closest("button,select,input,textarea,a,#divider,.combo")) return;
+  const pops = ["✨","💥","⭐","🎉","🔥","💫","🟣","🎊"];
+  const p=document.createElement("div"); p.className="pop"; p.textContent=pops[Math.floor(Math.random()*pops.length)];
+  p.style.left=(e.clientX-12)+"px"; p.style.top=(e.clientY-12)+"px";
+  document.body.appendChild(p); setTimeout(()=>p.remove(),1000);
+});
+// draggable divider
+(function(){
+  const div=$("divider"), outPane=$("outPane"); let dragging=false;
+  div.addEventListener("mousedown",()=>{dragging=true; document.body.style.userSelect="none";});
+  window.addEventListener("mouseup",()=>{dragging=false; document.body.style.userSelect="";});
+  window.addEventListener("mousemove",e=>{
+    if(!dragging) return;
+    const row=div.parentElement.getBoundingClientRect();
+    let pct=((e.clientX-row.left)/row.width)*100;
+    pct=Math.max(20,Math.min(70,pct));
+    outPane.style.flex="0 0 "+pct+"%";
+  });
+})();
+
+// expose for Playwright / debugging
+window.PG = { renderResult, recalc, resetChecks, TESTS, MODELS };
+
+initUI();
+</script>
+</body>
+</html>
