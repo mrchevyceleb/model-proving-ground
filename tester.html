@@ -270,6 +270,20 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .rubric-item:hover{border-color:var(--line-bright);transform:translateX(2px)}
 .rubric-item input{position:absolute;opacity:0;width:21px;height:21px;margin:0}.rubric-item:has(input:focus-visible){outline:2px solid var(--acid);outline-offset:2px}.rubric-check{width:21px;height:21px;border:1px solid var(--line-bright);border-radius:7px;display:grid;place-items:center;color:transparent;pointer-events:none}.rubric-item:has(input:checked){border-color:color-mix(in srgb,var(--inspect-color),transparent 45%);background:color-mix(in srgb,var(--inspect-color),transparent 92%)}.rubric-item input:checked + .rubric-check{background:var(--inspect-color);border-color:var(--inspect-color);color:#101014}.rubric-points{font:9px var(--mono);color:var(--muted)}
 .auto-score{border:1px solid rgba(107,220,139,.3);background:rgba(107,220,139,.06);padding:13px;border-radius:12px;margin-bottom:10px}.auto-score b{font:850 23px var(--mono);color:var(--good)}.auto-score p{font-size:10px;color:var(--muted);margin:5px 0 0;line-height:1.45}
+.agent-brief{border:1px solid var(--line);background:#121018;border-radius:12px;padding:12px;margin:0 0 12px;display:grid;gap:10px}
+.agent-brief h4{margin:0;font-size:11px;letter-spacing:.2px}
+.agent-brief p,.agent-brief li{font-size:10.5px;line-height:1.45;color:var(--muted);margin:0}
+.agent-brief ul{margin:6px 0 0;padding-left:16px;display:grid;gap:4px}
+.agent-stat-row{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.agent-stat{background:#0d0c12;border:1px solid var(--line);border-radius:9px;padding:8px}
+.agent-stat span{display:block;font:8px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+.agent-stat b{display:block;margin-top:4px;font:800 12px var(--mono);color:var(--ink)}
+.fail-chip,.pass-chip{display:inline-block;border-radius:999px;padding:2px 7px;font:8px var(--mono);margin:2px 3px 0 0}
+.fail-chip{background:rgba(255,120,144,.12);color:#ff9aab;border:1px solid rgba(255,120,144,.28)}
+.pass-chip{background:rgba(107,220,139,.1);color:var(--good);border:1px solid rgba(107,220,139,.25)}
+.quality-guide{border:1px dashed var(--line-bright);border-radius:11px;padding:10px;margin:10px 0 0;background:rgba(255,255,255,.015)}
+.quality-guide b{display:block;font-size:10px;margin-bottom:5px}
+.quality-guide p{font-size:10px;color:var(--muted);line-height:1.45;margin:0}
 .quality-block{margin-top:16px;padding-top:15px;border-top:1px solid var(--line)}
 .quality-head{display:flex;justify-content:space-between;align-items:center;font-size:11px}.quality-head b{font:850 17px var(--mono)}
 .quality-range{width:100%;accent-color:var(--inspect-color);margin:12px 0}
@@ -736,11 +750,94 @@ function renderArtifactPanel(result,test){
   }
   else panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(output)}</pre>`;
 }
+function humanFailLine(line){
+  const m=String(line||"").match(/^FAIL\s+(.+?)\s*->\s*got\s+(.*?)\s+want\s+(.*)$/i);
+  if(!m)return String(line||"").replace(/^FAIL\s+/i,"").trim();
+  const name=m[1].trim(),got=m[2].trim(),want=m[3].trim();
+  if(/threw:\s*not implemented/i.test(got))return `${name}: still not implemented (needed ${want})`;
+  if(/threw:/i.test(got))return `${name}: crashed (${got.replace(/^\"?threw:\s*/i,"").replace(/\"$/,"")}); needed ${want}`;
+  return `${name}: got ${got}, needed ${want}`;
+}
+function parseAgentFailures(output){
+  return String(output||"").split(/\r?\n/).map(line=>line.trim()).filter(line=>/^FAIL\b/i.test(line)).map(humanFailLine);
+}
+function summarizeToolLoopAgent(agent){
+  if(!agent)return null;
+  const pass=Number(agent.pass??0),total=Number(agent.total||25)||25,steps=Number(agent.steps||0),death=agent.deathStep,finished=Boolean(agent.finished);
+  const trail=(agent.progress||[]).map(p=>Number(p.pass||0));
+  const first=trail.length?trail[0]:pass,last=trail.length?trail[trail.length-1]:pass;
+  const lastOut=(agent.progress||[]).at(-1)?.output||"";
+  const fails=parseAgentFailures(lastOut);
+  // Infer fixed buckets from progress jumps vs final fails
+  const failNames=fails.map(f=>f.split(":")[0].toLowerCase());
+  const areas=[
+    {label:"Math helpers (add, factorial, prime, fib, gcd)",keys:["add","factorial","isprime","fibonacci","gcd"]},
+    {label:"String helpers (reverse, titleCase, palindrome)",keys:["reversestring","titlecase","ispalindrome"]},
+    {label:"Array helpers (flatten, chunk, fizzbuzz)",keys:["flatten","chunk","fizzbuzz"]},
+    {label:"Roman numerals",keys:["romantoint"]}
+  ].map(area=>{
+    const still=failNames.filter(n=>area.keys.some(k=>n.toLowerCase().includes(k)));
+    return{...area,still};
+  });
+  const story=finished
+    ?`Finished on its own after ${steps} steps with ${pass}/${total} tests green.`
+    :death
+      ?`Stopped around step ${death} after making no more progress for several steps. Final score ${pass}/${total} tests green.`
+      :`Ended after ${steps} steps at ${pass}/${total} tests green.`;
+  const progressStory=trail.length
+    ?`Progress over time: started at ${first}/${total}, peaked/ended at ${last}/${total}. Trail: ${trail.join(" → ")}.`
+    :`Final grade only: ${pass}/${total}.`;
+  return{pass,total,steps,death,finished,fails,areas,story,progressStory,gain:Math.max(0,last-first)};
+}
+function summarizeFakeBugAgent(agent,output){
+  // Prefer structured metadata if present; else scrape the grade table from the log.
+  const text=String(output||"");
+  const rows=[...text.matchAll(/^\s*(\d{1,2})\s+(real|fake)\s+(YES|NO)\s+(.*)$/gim)].map(m=>({
+    report:Number(m[1]),kind:m[2].toLowerCase(),ok:m[3].toUpperCase()==="YES",desc:m[4].trim()
+  }));
+  if(!rows.length&&agent?.checks){
+    return{rows:(agent.checks||[]).map(c=>({report:c.report,kind:c.kind,ok:Boolean(c.pass),desc:c.description||""})),correct:Number(agent.correct||0)};
+  }
+  const correct=rows.filter(r=>r.ok).length;
+  return{rows,correct};
+}
+function renderAgentCoach(result,test){
+  const agent=result.rubric?.agent||null;
+  if(test.id==="tool-loop"){
+    const s=summarizeToolLoopAgent(agent);
+    if(!s)return`<div class="agent-brief"><h4>How to read this</h4><p>Correctness is automatic from how many hidden tests pass (out of 25). You only judge the quality slider: did it navigate, recover, and stay on goal without thrashing?</p><div class="quality-guide"><b>Quality guide (0-30)</b><p>0-8 stuck or random thrashing · 9-15 some real progress then stalled · 16-22 solid navigation and recovery · 23-30 efficient, steady climb to (near) complete.</p></div></div>`;
+    const failList=s.fails.length?`<ul>${s.fails.slice(0,14).map(f=>`<li>${escapeHtml(f)}</li>`).join("")}${s.fails.length>14?`<li>…and ${s.fails.length-14} more</li>`:""}</ul>`:`<p>No remaining FAIL lines. Every hidden test passed.</p>`;
+    const areaBits=s.areas.map(a=>a.still.length
+      ?`<span class="fail-chip">${escapeHtml(a.label)}: ${a.still.length} still broken</span>`
+      :`<span class="pass-chip">${escapeHtml(a.label)}: looking good</span>`).join("");
+    return`<div class="agent-brief">
+      <h4>Plain-English grade (you do not need to read the code)</h4>
+      <div class="agent-stat-row">
+        <div class="agent-stat"><span>Hidden tests green</span><b>${s.pass}/${s.total}</b></div>
+        <div class="agent-stat"><span>Auto correctness</span><b>${Math.round((s.pass/s.total)*70)}/70</b></div>
+        <div class="agent-stat"><span>Steps used</span><b>${s.steps}${s.death?` · died @ ${s.death}`:""}</b></div>
+        <div class="agent-stat"><span>Net progress</span><b>+${s.gain} tests</b></div>
+      </div>
+      <p>${escapeHtml(s.story)}</p>
+      <p>${escapeHtml(s.progressStory)}</p>
+      <div><h4>What is still broken</h4>${failList}<div style="margin-top:8px">${areaBits}</div></div>
+      <div class="quality-guide"><b>Your quality slider only (0-30)</b><p>Ignore the code itself. Ask: did it explore the right folders, fix real broken files, re-test, recover after misses, and keep climbing? 0-8 stuck/thrash · 9-15 partial climb then stall · 16-22 solid agent habits · 23-30 efficient finish or near-finish.</p></div>
+    </div>`;
+  }
+  if(test.id==="fake-bug"){
+    const s=summarizeFakeBugAgent(agent,result.output||"");
+    if(!s.rows.length)return`<div class="agent-brief"><h4>How to read this</h4><p>Correctness is automatic from 10 triage decisions (real bugs vs fake reports). You only judge quality: careful reading vs rubber-stamping.</p><div class="quality-guide"><b>Quality guide (0-30)</b><p>0-8 believed fake reports · 9-15 mixed · 16-22 evidence-based · 23-30 skeptical, precise, minimal fixes.</p></div></div>`;
+    const list=s.rows.map(r=>`<li><strong>#${r.report} ${r.kind}</strong> ${r.ok?"✓ correct":"✗ wrong"}: ${escapeHtml(r.desc)}</li>`).join("");
+    return`<div class="agent-brief"><h4>Plain-English triage scorecard</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/10 decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Your quality slider only (0-30)</b><p>Did it investigate before changing code? Resist fake reports? Avoid drive-by rewrites? 0-8 gullible · 9-15 mixed · 16-22 careful · 23-30 excellent skepticism.</p></div></div>`;
+  }
+  return"";
+}
 function renderScorePanel(result,test){
   const rubric=result.rubric||{},checked=new Set(rubric.checked||[]),agent=test.tier==="agent",manualAgent=agent&&result.source==="manual",baseCorrectness=agent?Number(result.correctness||0):test.checks.reduce((sum,check,index)=>sum+(checked.has(index)?check.points:0),0),quality=result.scored?Number(result.quality||0):Number(rubric.quality||0);
+  const agentCoach=agent?renderAgentCoach(result,test):"";
   $("scorePanel").innerHTML=`<h3>Score the run</h3><div class="measure">${escapeHtml(test.measures)}</div>
-    ${agent?(manualAgent?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then judge recovery and reasoning below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness}/70</b><p>Correctness was measured by the hidden fixture grader. Judge recovery, discipline, and reasoning below.</p></div>`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
-    <div class="quality-block"><div class="quality-head"><span>Quality and craft</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
+    ${agent?(manualAgent?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then use the plain-English guide below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness}/70</b><p>Correctness is automatic from the hidden grader. You only set the quality slider using the plain-English guide below.</p></div>${agentCoach}`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
+    <div class="quality-block"><div class="quality-head"><span>${agent?"Quality (agent habits)":"Quality and craft"}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
     <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
     <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
     <div class="score-actions"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><button class="primary-btn" id="saveScore">Save score</button></div>
