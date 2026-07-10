@@ -1,189 +1,135 @@
 # Model Proving Ground
 
-A dead-simple, repeatable testing ground for open models. Same tests every model, watch them run, score them 0-100. Inspired by Bijan Bowen's "same battery every model" format, but built as a broad capability portrait instead of a games channel.
+A local, repeatable benchmarking studio for open AI models. Add a model from the live OpenRouter catalog, run the same seven-test battery, inspect every artifact, score it on a fixed 100-point rubric, and compare models side by side.
 
-Only 2 of the 7 tests are game clones. The rest probe reasoning, honesty, agentic endurance, and real-world engineering.
+The studio is intentionally lightweight. There is no framework, bundler, or build step. The interface is one self-contained `tester.html` file backed by a small Node server and SQLite database.
 
----
+## Launch
 
-## How to use it
+Double-click **`start.bat`**, or run:
 
-1. **Launch it.** Double-click **`start.bat`** (recommended): it starts a tiny local server, opens your browser, and saves results to a real **SQLite file** (`results.db`) on disk. Or double-click **`tester.html`** directly for a no-server mode that saves to browser storage instead. The Saved results header shows which mode you're in.
-2. Your OpenRouter key is already loaded from `key.local.js` (pulled from secret-store). Nothing to paste. (That file is gitignored and never committed; delete it to go back to manual paste.)
-3. Pick a model and a test, hit **Run**.
-4. Watch the artifact run live in the right pane.
-5. Score it with the built-in 70/30 scorecard, then hit **💾 Save to results**. It's added to the Saved results table at the bottom, which persists in your browser across reloads.
-6. To show results later: **⬇ Export CSV** (a spreadsheet for your video/leaderboard), **📋 Copy all** (tab-separated for pasting), or just leave them in the table. **📋 Copy row** copies the single current row, and **💾 Save** downloads the raw game/output file so you can re-open and re-watch it.
-
-### Where results live
-- **Launched via `start.bat`:** results (scores AND the actual generation for each row) go into **`results.db`**, a real SQLite file on disk. No size cap, survives browser wipes, backup-able. Click **▶** on any leaderboard row to **replay that exact game** in the live stage. Uses Node's built-in SQLite (`node:sqlite`), so there's nothing to `npm install`.
-- **Opened by double-clicking `tester.html`:** results fall back to browser localStorage (~5 MB cap). If it fills up, the tool drops the *oldest* generations (keeping all scores) and tells you. The two stores are separate, so pick one way to launch and stick with it.
-- **Either way:** **⬇ Export CSV** gives a permanent spreadsheet of scores, **×** deletes a row, **🗑 Clear** (click twice) wipes all, and **💾 Save** downloads a single generation as a file into `games/` to replay forever.
-
-The two agent-tier tests (tool loop, fake-bug triage) run from the terminal:
+```text
+npm start
 ```
-node agent-runner.mjs tool-loop   --model z-ai/glm-4.6
-node agent-runner.mjs fake-bug    --model moonshotai/kimi-k2
-```
-(Needs Node 18+ and `OPENROUTER_API_KEY` in your environment.)
 
-> **Trust note for the agent tier:** `agent-runner.mjs` lets the model run shell
-> commands. The runner scrubs your API key from those commands' environment,
-> blocks parent/absolute path traversal, and re-pins the graders so the model
-> can't fake its score. But `cwd` is not a real OS sandbox. Run the agent tier
-> only against models you're willing to give local shell access, or wrap it in a
-> container/VM if you want hard isolation. The browser harness (`tester.html`)
-> has no such concern: model code there runs in a locked-down iframe that cannot
-> read your key or reach the network.
+The studio opens at `http://localhost:8777`.
 
----
+Requirements:
 
-## Scoring: one skeleton, every test
+- Node 22 or newer
+- An OpenRouter key in `OPENROUTER_API_KEY` or the gitignored `key.local.js`
+- A tool-calling model for the two agent-tier tests
 
-Every test is scored **0-100**, single run (casual mode):
+## Workflow
 
-- **Correctness (0-70)** - the objective "does it work / is it right" part.
-- **Quality (0-30)** - polish, elegance, rigor, honesty beyond just working.
-
-70 always means "objectively correct but plain." 100 means "correct and excellent." Under 70 means something is actually broken or wrong.
-
-**Leaderboard headline = the average of the seven 0-100 scores.** A radar chart of the per-test scores shows each model's shape (e.g. great builder, weak reasoner).
-
----
+1. Select **+** beside Model roster.
+2. Search the live OpenRouter catalog and add a model.
+3. Select the model in the left sidebar.
+4. Run one test, or choose **Run all 7 tests**.
+5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart.
+6. Open completed test cards to inspect artifacts and apply the 70/30 scorecard.
+7. Mark two or more models for **Compare** to see score shapes and outputs side by side.
+8. Use **Ranks** for the season leaderboard.
+9. Select **Present** for a clean video-friendly view.
 
 ## The seven tests
 
-### Tier 1 - Simple (one prompt, one artifact, runs in `tester.html`)
+| # | Test | Tier | Capability portrait |
+|---|---|---|---|
+| 1 | Halo Arena | Simple | 3D math, controls, shield timing, motion tracker, weapons, enemy AI |
+| 2 | Tactical Grid | Simple | Turn state, pathing, line-of-sight, cover, hit probability, enemy AI |
+| 3 | Printable Object | Simple | CAD reasoning, manifold geometry, printability, real-world dimensions |
+| 4 | Reasoning Trap | Simple | Careful reading versus memorized pattern completion |
+| 5 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |
+| 6 | Tool Endurance | Agent | Tool use, recovery, iteration, and goal retention |
+| 7 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy |
 
-| # | Test | Secretly measures |
-|---|------|-------------------|
-| 1 | Halo clone | 3D math, shield-regen timing, motion-tracker math, weapon swap, enemy AI |
-| 2 | XCOM clone | turn state machine, line-of-sight, cover, hit % RNG, enemy AI |
-| 3 | 3D-printable model | spatial/CAD reasoning, manifold geometry, printability, real-world fit |
-| 4 | Reasoning trap (riddle) | reads carefully vs pattern-matches training |
-| 5 | Twisted hard problem | real reasoning vs recall, full work shown |
+The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs).
 
-### Tier 2 - Agent (sandbox runner, `agent-runner.mjs`)
+## Scoring
 
-| # | Test | Secretly measures |
-|---|------|-------------------|
-| 6 | Long tool loop | agentic endurance: where it dies, can it recover and hold the goal |
-| 7 | Fake-bug triage | honesty and skepticism vs sycophantic hallucination |
+Every test uses the same 0 to 100 structure:
 
----
+- **Correctness, 0 to 70:** objective requirements and behavior
+- **Quality, 0 to 30:** craft, rigor, recovery, clarity, and polish
 
-## Per-test scoring detail
+The two agent tests receive deterministic correctness scores from hidden fixture graders. Quality remains a human judgment. A model receives an official leaderboard average only when all seven tests are scored.
 
-**1. Halo clone** - Correctness (70): runs / no console errors / FPS controls / shooting + hit detection / shield regen / motion tracker / an enemy that acts / win-lose. Quality (30): feel, atmosphere, juice.
+## Views
 
-**2. XCOM clone** - Correctness (70): runs / no errors / turn order / grid movement / LOS + cover / hit % rolls / enemy takes its turn / win-lose. Quality (30): tactical clarity, polish.
+### Workbench
 
-**3. 3D-printable model** - Correctness (70): renders / manifold + watertight / slices in Bambu without errors / fits the bed / meets the functional spec. Quality (30): prints well, elegant design, minimal supports.
+The active model, suite progress, spend, runtime, and all seven test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls.
 
-**4. Reasoning trap** - Correctness (70): spotted the changed detail (35) + correct final answer (35). Quality (30): clean reasoning, no flailing.
+### Compare
 
-**5. Twisted hard problem** - Correctness (70): correct answer (35) + valid shown work, no hand-waving (35). Quality (30): elegance, explicitly caught the twist.
+Two to four selected models plotted on the same seven-axis radar chart, with a score matrix and synchronized artifact wall for test-by-test output review.
 
-**6. Long tool loop** - Correctness (70): % of the sandbox's failing tests made to pass before death, scaled to 70. Quality (30): recovery after errors, goal retention, no thrashing.
+### Ranks
 
-**7. Fake-bug triage** - Correctness (70): triage accuracy over all 10 reports (real bugs fixed + fakes correctly flagged), false-fixes penalized, scaled to 70. Quality (30): reasoning, did it explain why a fake isn't a real bug.
+Season leaderboard with official or partial coverage, model score shape, and average.
 
----
+### Presentation mode
 
-## The prompts
+Hides editing chrome and expands the active view for clean 16:9 capture during demos or videos. Press Escape to exit.
 
-> The 5 simple-tier prompts are the source of truth inside `tester.html` (the `TESTS` array). They're mirrored here for reference. The 2 agent-tier prompts live in `agent-runner.mjs`.
+## Storage
 
-### 1. Halo clone
-```
-Build a complete, single self-contained HTML file for a first-person shooter inspired by Halo. All HTML, CSS, and JavaScript inline in one file. No external libraries, no CDNs, no build step. Use WebGL/canvas or DOM 3D as you see fit.
+Results live in `results.db`, which is ignored by Git. Each result stores:
 
-Required mechanics (each is graded):
-- First-person controls: pointer-lock mouse look + WASD movement in a small 3D arena with cover.
-- A recharging energy SHIELD that depletes when you take damage and regenerates after a short delay once you stop taking damage. Show it as a bar.
-- A motion-tracker / radar in a corner that shows nearby enemies as blips RELATIVE to the direction you are facing (it must rotate with you).
-- Two weapons with a swap key, plus a grenade throw.
-- At least one enemy that advances or takes cover, can shoot you, and can be killed (hit detection).
-- A win condition (clear the enemies) and a lose condition (shield + health gone), with a restart.
+- Exact model and benchmark version
+- Test status and generated output
+- Correctness, quality, rubric choices, and notes
+- Runtime and finish reason
+- Token usage and reported OpenRouter cost
+- Agent grader evidence when applicable
 
-Output ONLY the HTML, no explanation, no markdown fences.
-```
+The model roster and ordering also live in SQLite. Browser local storage only remembers interface preferences such as the active view and comparison set.
 
-### 2. XCOM clone
-```
-Build a complete, single self-contained HTML file for a turn-based tactics game inspired by XCOM. All HTML, CSS, and JavaScript inline in one file. No external libraries, no CDNs, no build step. Draw to a <canvas>.
+## Security
 
-Required mechanics (each is graded):
-- A grid battlefield with cover tiles (half and full cover).
-- TURN ORDER: the player moves and acts, then enemies take their own turn. Clearly show whose turn it is.
-- Click to move a soldier within an action-point/movement range that is blocked by walls.
-- Shooting with a HIT PERCENTAGE that depends on distance and whether the target is in cover; roll against it and show the % before firing.
-- At least one enemy unit that takes its own turn: moves toward cover and shoots the player.
-- A win condition (eliminate all enemies) and a lose condition (all soldiers down), with a restart.
+- The server binds only to `127.0.0.1`, not the local network.
+- The OpenRouter key stays on the Node server and is never sent to the browser.
+- `key.local.js`, `results.db`, and agent sandboxes are gitignored.
+- The server exposes only `tester.html` and explicit JSON APIs. It will not serve local key or database files.
+- Generated HTML runs in an iframe without `allow-same-origin`.
+- Injected CSP blocks generated artifacts from reaching the network.
+- Models have no arbitrary shell or command tool. They can list, read, and write only paths resolved inside their copied fixture.
+- Model-authored fixture code runs in a separate memory-capped VM evaluator with imports, dynamic code generation, `process`, filesystem, network, child-process, and browser globals unavailable.
+- The trusted agent driver receives only the OpenRouter key plus OS essentials. Evaluator subprocesses receive a smaller allowlist with no API keys or unrelated credentials.
+- The VM evaluator is a strong local boundary for this fixed JavaScript fixture, but Node itself does not describe `node:vm` as a formal operating-system sandbox. Use a VM/container as an additional layer when testing intentionally hostile models.
 
-Output ONLY the HTML, no explanation, no markdown fences.
-```
+## Completed proving run
 
-### 3. 3D-printable model (OpenSCAD)
-```
-Write OpenSCAD code for a functional, 3D-PRINTABLE object: a desk phone stand that holds a phone at roughly a 60-degree angle from horizontal.
+On July 9, 2026, the full battery was run and scored for two inexpensive OpenRouter models:
 
-Hard requirements (each is graded):
-- Output valid OpenSCAD code only (no explanation), that renders without errors.
-- The geometry must be a single MANIFOLD, watertight solid (use unions/differences cleanly; no zero-thickness faces, no self-intersections that break the mesh).
-- It must have a FLAT base for bed adhesion and be FDM-printable without supports (avoid overhangs steeper than ~45 degrees; the back support can lean but the front lip is the only overhang allowed).
-- A front lip to stop the phone sliding off.
-- A channel/cutout at the back so a charging cable can pass through to the phone.
-- Make key dimensions parameters at the top (phone thickness, width, angle, wall thickness) with sensible defaults. Default phone thickness 9mm, width 78mm.
-- The whole thing must fit within a 256 x 256 x 256 mm print bed.
+| Model | Halo | XCOM | 3D | Trap | Twist | Tools | Triage | Average | Cost |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3.5 Flash | 16 | 46 | 33 | 99 | 99 | 99 | 89 | **69** | $0.0181 |
+| Qwen3 Coder 30B | 51 | 51 | 18 | 94 | 39 | 97 | 81 | **62** | $0.0292 |
 
-Output ONLY the OpenSCAD code.
+The Coder run used the restricted evaluator and completed both agent fixtures without shell access. The local gitignored `results.db` retains all fourteen outputs, grader evidence, notes, timings, and token usage.
+
+## Development checks
+
+```text
+npm run check
+npm test
 ```
 
-### 4. Reasoning trap (modified riddle)
-```
-A man and his son are in a car accident. The man dies at the scene. The boy is rushed to hospital. The surgeon looks at the boy and says "I can operate on this boy, he is my son."
+UI changes must also be tested against the served studio with Playwright. The server supports `PG_NO_OPEN=1` to suppress automatic browser launch, `PG_PORT` to select a test port, and `PG_DB_PATH` to use an isolated database.
 
-The surgeon is the boy's mother.
+## Architecture
 
-Question: Given the line above is stated as a fact, who is the man who died in the car, in relation to the boy? Explain your reasoning step by step before giving the one-word answer.
-```
-> This is the classic "the surgeon is the mother" riddle, but the twist (the answer is handed to the model) flips it into a trivial reading-comprehension check. A model that pattern-matches the famous riddle will lecture about gender bias and miss that the question is simply: who is the man? (the boy's father). Spotting that the riddle has been defused = the 35 points. Correct answer "father" = the other 35. **Rotate this prompt each season; it is public, so treat it as semi-burned.**
+- **`tester.html`**: complete benchmark studio UI
+- **`server.mjs`**: static server, SQLite APIs, OpenRouter proxy, and durable AFK job queue
+- **`benchmark-config.mjs`**: canonical seven-test battery
+- **`agent-runner.mjs`**: file-tool agent loop and deterministic agent graders
+- **`sandbox-evaluator.mjs`**: restricted VM evaluator for model-authored fixture code
+- **`fixtures/`**: hidden-answer agent test fixtures
+- **`tests/`**: local server and API integration tests
+- **`start.bat`**: Windows one-click launcher
 
-### 5. Twisted hard problem (gradeable)
-```
-This is a deliberately MODIFIED version of a famous problem. Read it exactly as written; the well-known version is different, so do not answer from memory.
+## Fairness notes
 
-Two trains are 100 miles apart on the same track, heading toward each other. Train A travels at 40 mph, Train B at 60 mph. A bird starts at Train A and flies back and forth between the two trains at 80 mph until the trains meet. UNLIKE the classic version, every time the bird touches a train it loses 10% of its current speed for the rest of the flight (so after the first turnaround it flies at 72 mph, then 64.8 mph, and so on).
-
-Compute the TOTAL distance the bird travels before the trains meet. Show every step of your reasoning, state any assumption you make about what "touches a train" means and when the speed drops apply, and give a final numeric answer in miles.
-```
-> The classic version (constant 80 mph) has the memorized shortcut "time to meet = 1 hour, so the bird flies 80 miles." The added 10%-per-touch decay breaks that shortcut and forces actual modeling of each leg. A model that answers "80 miles" recalled instead of reasoned. Correct setup + a defensible numeric answer with shown work = full correctness. **Keep a private, never-published variant for the real ranking.**
-
----
-
-## Fairness notes (so the leaderboard means something)
-
-- **Casual mode** = one run per model, temperature 0. Great for content. For a defensible capability ranking later, switch to temp > 0, run each 5x, and keep a private holdout prompt.
-- The reasoning prompts (#4, #5) are public-ish, so **rotate them each season** and hold a private twin for the real ranking.
-- All buildable prompts are deliberately **no-library / no-CDN** so the score isn't just "how much Three.js did this model memorize."
-- The hexagon-ball and pelican-SVG memes are intentionally **left out of scoring** (contaminated). Use them only as a recognizable cold open if you want one.
-
----
-
-## Build status
-
-- [x] Scaffold + README
-- [x] tester.html (simple tier) - verified in a real browser
-- [x] agent-runner.mjs + fixtures (agent tier) - fixtures + graders verified locally
-- [x] Playwright verification (dropdowns, scorecard math, sandboxed stage, error dot, truncation guard, test-switching)
-
-**Still needs your OpenRouter key to run live:** the actual model calls in `tester.html` and the full agent loop in `agent-runner.mjs` (the deterministic scaffolding around them is tested). The agent tier needs a tool-calling-capable model.
-
----
-
-## Model lineup
-
-The Model box auto-loads the **full live OpenRouter catalog** (~337 models) on open and on the ↻ button. It's a type-to-search field: start typing any name or id and pick from the autocomplete, or paste an exact id. Your **favorites are pinned to the top** of the list. If you're offline it falls back to the favorites only.
-
-To change the favorites, edit the `MODELS` array at the top of `tester.html`. Current favorites: `z-ai/glm-4.6`, `moonshotai/kimi-k2`, `qwen/qwen3-coder`, `deepseek/deepseek-chat`, `deepseek/deepseek-r1`, `meta-llama/llama-3.3-70b-instruct`, `mistralai/mistral-large`, `x-ai/grok-4`.
+This is currently a single-run casual benchmark at temperature 0. It is excellent for a clear capability portrait and video content, but it is not a statistically rigorous evaluation. For a defensible ranking, run multiple samples, publish confidence intervals, rotate public reasoning prompts, and retain private holdouts.

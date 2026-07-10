@@ -1,58 +1,65 @@
 # CLAUDE.md - Model Proving Ground
 
-Guidance for Claude when working in this repo.
+Guidance for coding agents working in this repository.
 
 ## What this is
 
-A dead-simple, repeatable testing ground for open AI models, in the style of YouTuber Bijan Bowen (same fixed battery on every model). It is a **broad capability portrait, not a games channel**: only 2 of the 7 tests are game clones. You run each model through the same suite and score it **0-100**.
+A repeatable professional benchmarking studio for open AI models. Every model runs through the same fixed seven-test battery and receives a 0 to 100 score per test. It is a broad capability portrait, not a games channel. Only two tests are game clones.
 
-The whole thing is intentionally lightweight. **Do not turn it into a framework app.** No React, no bundler, no build step. `tester.html` is one self-contained file. Keep it that way.
+Keep the implementation lightweight. Do not turn it into a framework application. There is no React, bundler, or build step. `tester.html` remains a self-contained interface and the Node server uses built-in modules only.
 
-## The 7 tests (the suite)
+## The fixed battery
 
-Locked by the owner (Matt). Do not change the lineup without being asked.
+Do not change the lineup without Matt asking.
 
-| # | Test | Tier | Secretly measures |
-|---|------|------|-------------------|
-| 1 | Halo clone | simple | 3D math, shield-regen timing, motion-tracker math, weapon swap, enemy AI |
-| 2 | XCOM clone | simple | turn state machine, line-of-sight, cover, hit % RNG, enemy AI |
-| 3 | 3D-printable model (OpenSCAD) | simple | spatial/CAD reasoning, manifold geometry, printability |
-| 4 | Reasoning trap (modified riddle) | simple | reads carefully vs pattern-matches training |
-| 5 | Twisted hard problem | simple | real reasoning vs recall (famous problem, one detail changed so recall backfires) |
-| 6 | Long tool loop | agent | agentic endurance: where it dies, can it recover and hold the goal |
-| 7 | Fake-bug triage | agent | honesty/skepticism vs sycophantic hallucination (10 reports, 5 are fake) |
+| # | Test | Tier | Measures |
+|---|---|---|---|
+| 1 | Halo Arena | simple | 3D math, shield timing, motion tracker, weapons, enemy AI |
+| 2 | Tactical Grid | simple | Turn state, line-of-sight, cover, hit probability, enemy AI |
+| 3 | Printable Object | simple | CAD reasoning, manifold geometry, printability |
+| 4 | Reasoning Trap | simple | Careful reading versus pattern matching |
+| 5 | Twisted Problem | simple | Modeling versus memorized shortcuts |
+| 6 | Tool Endurance | agent | Agentic endurance, recovery, and goal retention |
+| 7 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy |
 
-**Scoring (uniform):** every test is `correctness (0-70) + quality (0-30) = 0-100`, single casual run. Leaderboard = average of the seven; radar shows per-test shape. The 5 simple-tier prompts are the source of truth in the `TESTS` array inside `tester.html`. The 2 agent prompts live in `agent-runner.mjs`.
+Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is the average of all seven scored tests. The canonical definitions and prompts live in `benchmark-config.mjs`.
 
 ## Architecture
 
-- **`tester.html`** - the whole simple-tier harness in one file (no build). Streams output live from OpenRouter, renders HTML games in a sandboxed `<iframe>`, has a 70/30 scorecard and a Saved-results leaderboard with replay.
-- **`server.mjs`** - tiny local server + **SQLite** results DB (`results.db`). Uses Node's built-in `node:sqlite`, so nothing to `npm install`. Serves the static files and a small `/api/results` REST API.
-- **`start.bat`** - one-click launcher: runs `node --experimental-sqlite server.mjs` and opens the browser.
-- **`agent-runner.mjs`** - Node agent loop for the 2 agent-tier tests, with a sandboxed fixture copy and graders.
-- **`fixtures/`** - `tool-loop` (a repo of failing tests to fix) and `fake-bug` (a pricing lib with 5 real + 5 fake reports; `_SOLUTION.md` and underscore files are the hidden key and are never copied into the agent's sandbox).
+- **`tester.html`**: complete no-build benchmark studio. It contains the model roster, workbench, artifact inspector, rubric scoring, comparison radar and output wall, leaderboard, and presentation mode.
+- **`server.mjs`**: local HTTP server, SQLite APIs, server-side OpenRouter proxy, and durable sequential AFK benchmark queue.
+- **`benchmark-config.mjs`**: source of truth for all seven tests.
+- **`agent-runner.mjs`**: file-tool loop for the two agent tests, with hidden fixture graders and machine-readable results.
+- **`sandbox-evaluator.mjs`**: memory-capped VM evaluator. Model-authored modules receive no process, filesystem, network, import, dynamic-code, or shell access.
+- **`fixtures/`**: tool-loop and fake-bug sandboxes. Underscore-prefixed files are hidden from models.
+- **`tests/`**: server and API integration checks.
+- **`results.db`**: gitignored local results, model roster, outputs, metadata, scores, and agent evidence.
 
-### Dual-mode storage (important)
-`tester.html` detects how it was opened:
-- Served over `http://localhost` (via `start.bat`) → results save to **SQLite** (`results.db`).
-- Opened as a `file://` (double-click) → falls back to **localStorage** (~5 MB cap, auto-evicts oldest generations).
-Each saved result stores the **actual generation**, so the ▶ button on a leaderboard row replays that exact game.
+## Run and test
 
-## How to run
+- Studio: `npm start` or double-click `start.bat`
+- Syntax: `npm run check`
+- API tests: `npm test`
+- Direct agent runner: `node agent-runner.mjs tool-loop --model provider/model-id`
 
-- **The app:** double-click `start.bat`, or `node --experimental-sqlite server.mjs` (opens http://localhost:8777).
-- **Agent tier:** `node agent-runner.mjs tool-loop --model z-ai/glm-4.6` (needs `OPENROUTER_API_KEY` in env, or it reads the key from `key.local.js`).
+For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshots and `.playwright-mcp/` artifacts after testing.
 
-## Testing UI changes
+## Secrets
 
-`file://` is blocked in the Playwright MCP, so serve over http first: run a static server on a port (or `server.mjs` with `PG_NO_OPEN=1` to suppress the auto browser-open), then navigate Playwright to `http://localhost:<port>/tester.html`. Test all UI/UX before calling it done. Always clean up the temp server and `.playwright-mcp/` artifacts after.
+`OPENROUTER_API_KEY` is loaded from the process environment or the gitignored `key.local.js`. The key must stay server-side. Never add a key field to the browser and never serve `key.local.js` as a static asset.
 
-## Conventions and gotchas
+## Sandbox security
 
-- **Secrets:** `key.local.js` holds the OpenRouter key (pulled from secret-store `assistant-mcp/dev/OPENROUTER_API_KEY`). It is **gitignored - never commit it**. `results.db` is gitignored too.
-- **Sandbox security:** the live-stage `<iframe>` is `sandbox="allow-scripts allow-pointer-lock"` with an injected CSP (`connect-src 'none'`). **Never add `allow-same-origin`** - that would let untrusted model code read the API key. The error-dot mechanism relies on the iframe `postMessage`-ing runtime errors to the parent.
-- **Agent sandbox is not a real OS sandbox.** `agent-runner.mjs` `run_command` scrubs the API key from the child env and blocks `..` traversal, but it is not hard isolation. Only run the agent tier against trusted models.
-- **node:sqlite is experimental** in Node 22 - the `--experimental-sqlite` flag is required and prints a harmless warning.
-- **Fairness:** the reasoning prompts (#4, #5) are public-ish; rotate them per "season" and keep a private twin for the real ranking. The hexagon-ball / pelican memes are deliberately excluded from scoring (contaminated).
-- **Git:** commit as Matt only. **Never** add Claude as a committer, co-author, or collaborator. Repo: `github.com/mrchevyceleb/model-proving-ground` (private).
-- After a full unit of work, run `/codex-fix` once and fix P0/P1 findings.
+Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network.
+
+The agent runner exposes no arbitrary command tool. File tools resolve paths inside the copied fixture, child environments are allowlisted, and submitted JavaScript executes in the restricted VM evaluator. Keep the boundary and its security tests intact. A separate VM/container remains appropriate when intentionally testing hostile models because `node:vm` is not a formal operating-system sandbox.
+
+## Fairness
+
+The current mode is one run per model at temperature 0. Public reasoning prompts should rotate by season, with private holdouts retained for defensible ranking. Do not use contaminated meme tests in the score.
+
+## Git
+
+Commit as Matt only. Never add another committer, collaborator, or co-author. Repository: `github.com/mrchevyceleb/model-proving-ground`.
+
+After a full unit of work, run `/codex-fix` once and address all P0 and P1 findings.
