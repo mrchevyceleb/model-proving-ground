@@ -17,14 +17,15 @@ The studio opens at `http://localhost:8777`.
 Requirements:
 
 - Node 22 or newer
-- An OpenRouter key in `OPENROUTER_API_KEY` or the gitignored `key.local.js`
+- An OpenRouter key in `OPENROUTER_API_KEY` or the gitignored `key.local.js` for hosted models
+- Optional: LM Studio with its local server enabled. The default endpoint is `http://127.0.0.1:1234/v1`. Set `PG_LM_STUDIO_URL` to override it.
 - A tool-calling model for the two agent-tier tests
 
 ## Workflow
 
 1. Select **+** beside Model roster.
-2. Search the live OpenRouter catalog and add a model.
-3. Select the model in the left sidebar.
+2. Choose **OpenRouter catalog** for hosted models, or **LM Studio local** to discover models available in LM Studio.
+3. Select the model in the left sidebar. For local models, make sure the model is loaded in LM Studio before running it.
 4. Run one test, or choose **Run all 7 tests**.
 5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart.
 6. Open completed test cards to inspect artifacts and apply the 70/30 scorecard.
@@ -36,8 +37,8 @@ Requirements:
 
 | # | Test | Tier | Capability portrait |
 |---|---|---|---|
-| 1 | Halo Arena | Simple | 3D math, controls, shield timing, motion tracker, weapons, enemy AI |
-| 2 | Tactical Grid | Simple | Turn state, pathing, line-of-sight, cover, hit probability, enemy AI |
+| 1 | Halo Arena | Simple | Three.js 3D FPS vertical slice: controls, shield, radar, weapons, enemy AI |
+| 2 | Tactical Grid | Simple | Three.js tactics vertical slice: turns, LOS, cover, hit %, enemy AI |
 | 3 | Printable Object | Simple | CAD reasoning, manifold geometry, printability, real-world dimensions |
 | 4 | Reasoning Trap | Simple | Careful reading versus memorized pattern completion |
 | 5 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |
@@ -59,7 +60,7 @@ The two agent tests receive deterministic correctness scores from hidden fixture
 
 ### Workbench
 
-The active model, suite progress, spend, runtime, and all seven test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls.
+The active model, suite progress, spend, runtime, and all seven test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls. Printable Object results have a **Download STL** button that converts the generated OpenSCAD server-side into a Bambu Studio-ready `.stl` file. Set `OPENSCAD_PATH` if OpenSCAD is not installed in its standard location.
 
 ### Compare
 
@@ -84,7 +85,7 @@ Results live in `results.db`, which is ignored by Git. Each result stores:
 - Token usage and reported OpenRouter cost
 - Agent grader evidence when applicable
 
-The model roster and ordering also live in SQLite. Browser local storage only remembers interface preferences such as the active view and comparison set.
+The model roster and ordering also live in SQLite. Each pinned model records whether it routes through OpenRouter or LM Studio. Browser local storage only remembers interface preferences such as the active view and comparison set.
 
 ## Security
 
@@ -122,7 +123,7 @@ UI changes must also be tested against the served studio with Playwright. The se
 ## Architecture
 
 - **`tester.html`**: complete benchmark studio UI
-- **`server.mjs`**: static server, SQLite APIs, OpenRouter proxy, and durable AFK job queue
+- **`server.mjs`**: static server, SQLite APIs, OpenRouter and LM Studio-compatible proxies, and durable AFK job queue
 - **`benchmark-config.mjs`**: canonical seven-test battery
 - **`agent-runner.mjs`**: file-tool agent loop and deterministic agent graders
 - **`sandbox-evaluator.mjs`**: restricted VM evaluator for model-authored fixture code

@@ -14,8 +14,8 @@ Do not change the lineup without Matt asking.
 
 | # | Test | Tier | Measures |
 |---|---|---|---|
-| 1 | Halo Arena | simple | 3D math, shield timing, motion tracker, weapons, enemy AI |
-| 2 | Tactical Grid | simple | Turn state, line-of-sight, cover, hit probability, enemy AI |
+| 1 | Halo Arena | simple | Three.js 3D FPS vertical slice: shield timing, motion tracker, weapons, enemy AI |
+| 2 | Tactical Grid | simple | Three.js tactics vertical slice: turn state, LOS, cover, hit probability, enemy AI |
 | 3 | Printable Object | simple | CAD reasoning, manifold geometry, printability |
 | 4 | Reasoning Trap | simple | Careful reading versus pattern matching |
 | 5 | Twisted Problem | simple | Modeling versus memorized shortcuts |
@@ -50,7 +50,7 @@ For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshot
 
 ## Sandbox security
 
-Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network.
+Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. Halo Arena and Tactical Grid may load the pinned Three.js build from `cdn.jsdelivr.net` via `script-src` only; do not open `connect-src` or allow arbitrary CDNs.
 
 The agent runner exposes no arbitrary command tool. File tools resolve paths inside the copied fixture, child environments are allowlisted, and submitted JavaScript executes in the restricted VM evaluator. Keep the boundary and its security tests intact. A separate VM/container remains appropriate when intentionally testing hostile models because `node:vm` is not a formal operating-system sandbox.
 
