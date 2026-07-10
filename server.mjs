@@ -5,15 +5,17 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { exec, spawn } from "child_process";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig } from "./benchmark-config.mjs";
+import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
 const DB_PATH = process.env.PG_DB_PATH || path.join(__dirname, "results.db");
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
+const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
 
 function loadKey(){
@@ -42,13 +44,15 @@ db.exec(`CREATE TABLE IF NOT EXISTS models(
   sort_order INTEGER NOT NULL DEFAULT 0,
   archived INTEGER NOT NULL DEFAULT 0
 )`);
+const modelColumns=new Set(db.prepare("PRAGMA table_info(models)").all().map(row=>row.name));
+if(!modelColumns.has("source")) db.exec("ALTER TABLE models ADD COLUMN source TEXT NOT NULL DEFAULT 'openrouter'");
 
 const RESULT_COLUMNS = {
   test_id:"TEXT", model_id:"INTEGER", status:"TEXT DEFAULT 'complete'",
   correctness:"INTEGER", quality:"INTEGER", scored:"INTEGER NOT NULL DEFAULT 0",
   duration_ms:"INTEGER", error:"TEXT", finish_reason:"TEXT", usage_json:"TEXT",
   rubric_json:"TEXT", batch_id:"TEXT", started:"INTEGER", completed:"INTEGER",
-  benchmark_version:"TEXT"
+  benchmark_version:"TEXT", source:"TEXT NOT NULL DEFAULT 'auto'"
 };
 const currentColumns=new Set(db.prepare("PRAGMA table_info(results)").all().map(row=>row.name));
 for(const[name,type]of Object.entries(RESULT_COLUMNS)){
@@ -167,6 +171,9 @@ function readBody(req, maxBytes=1_000_000){
   });
 }
 function routeMatch(pathname, pattern){ return pathname.match(pattern); }
+function safeDownloadPart(value,fallback="artifact"){
+  return String(value||"").replace(/[^a-z0-9_.-]+/gi,"-").replace(/^-+|-+$/g,"").slice(0,120)||fallback;
+}
 function clampInt(value, min, max){
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(min, Math.min(max, Math.round(number))) : null;
@@ -174,6 +181,150 @@ function clampInt(value, min, max){
 function dateStamp(timestamp=Date.now()){
   const date = new Date(timestamp);
   return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
+}
+function cleanOpenScadOutput(raw){
+  let value=String(raw||"").trim();
+  const tagged=[...value.matchAll(/```(?:openscad|scad)\s*\n([\s\S]*?)```/gi)].map(match=>match[1]);
+  const blocks=[...value.matchAll(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g)].map(match=>match[1]);
+  const candidates=tagged.length?tagged:blocks;
+  if(candidates.length)value=candidates.sort((a,b)=>b.length-a.length)[0].trim();
+  else value=value.replace(/^```[a-zA-Z0-9_-]*\s*\n?/,'').replace(/\n?```\s*$/,'').trim();
+  return value;
+}
+function cleanHtmlArtifact(raw){
+  let value=String(raw||"").trim();
+  const tagged=[...value.matchAll(/```(?:html)?\s*\n([\s\S]*?)```/gi)].map(match=>match[1]);
+  if(tagged.length)value=tagged.sort((a,b)=>b.length-a.length)[0].trim();
+  else value=value.replace(/^```[a-zA-Z0-9_-]*\s*\n?/,'').replace(/\n?```\s*$/,'').trim();
+  const lower=value.toLowerCase();
+  let start=lower.indexOf("<!doctype");
+  if(start<0)start=lower.indexOf("<html");
+  const end=lower.lastIndexOf("</html>");
+  if(start>=0&&end>start)value=value.slice(start,end+7);
+  return value.trim();
+}
+// Same policy as tester.html injectSandbox: Three.js CDN scripts only, no network APIs.
+const ARTIFACT_CSP="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'";
+function playableHtmlDocument(raw){
+  let html=cleanHtmlArtifact(raw);
+  if(!html){
+    const error=new Error("This result has no HTML artifact to play");
+    error.status=409;
+    throw error;
+  }
+  const cspMeta=`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
+  const banner=`<div id="__pg_play_banner" style="position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;background:rgba(16,16,20,.92);color:#f2efe8;border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:8px 14px;font:12px/1.2 system-ui,sans-serif;pointer-events:none;opacity:.92">Playing generated artifact · click the page to capture mouse</div><script>setTimeout(function(){var b=document.getElementById('__pg_play_banner');if(b)b.remove()},4500)<\/script>`;
+  if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+cspMeta);
+  else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${cspMeta}</head>`);
+  else html=`<!DOCTYPE html><html><head>${cspMeta}<meta charset="utf-8"></head><body>${html}</body></html>`;
+  if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,match=>match+banner);
+  else html+=banner;
+  return html;
+}
+function openScadIdentifiers(source){
+  const identifiers=[];
+  for(let index=0,state="code";index<source.length;index++){
+    const char=source[index],next=source[index+1];
+    if(state==="line-comment"){if(char==="\n")state="code";continue}
+    if(state==="block-comment"){if(char==="*"&&next==="/"){state="code";index++}continue}
+    if(state==="string"){
+      if(char==="\\"){index++;continue}
+      if(char==='"')state="code";
+      continue;
+    }
+    if(char==='"'){state="string";continue}
+    if(char==="/"&&next==="/"){state="line-comment";index++;continue}
+    if(char==="/"&&next==="*"){state="block-comment";index++;continue}
+    if(/[A-Za-z_]/.test(char)){
+      let end=index+1;while(end<source.length&&/[A-Za-z0-9_]/.test(source[end]))end++;
+      identifiers.push(source.slice(index,end).toLowerCase());index=end-1;
+    }
+  }
+  return identifiers;
+}
+function assertSelfContainedOpenScad(code){
+  const fileReaders=new Set(["include","use","import","surface","import_dxf","import_stl","dxf_dim","dxf_cross"]);
+  const blocked=openScadIdentifiers(code).find(identifier=>fileReaders.has(identifier));
+  if(blocked){const error=new Error(`STL export only supports self-contained OpenSCAD. The ${blocked} file operation is blocked.`);error.status=400;throw error}
+}
+function openScadExecutable(){
+  if(process.env.OPENSCAD_PATH?.trim()) return process.env.OPENSCAD_PATH.trim();
+  const candidates=process.platform==="win32"?[
+    path.join(process.env.ProgramFiles||"C:\\Program Files","OpenSCAD","openscad.exe"),
+    path.join(process.env["ProgramFiles(x86)"]||"C:\\Program Files (x86)","OpenSCAD","openscad.exe"),
+    "openscad.exe"
+  ]:process.platform==="darwin"?["/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD","openscad"]:["openscad"];
+  return candidates.find(candidate=>!candidate.includes(path.sep)||fs.existsSync(candidate))||candidates[0];
+}
+function openScadEnv(cwd){
+  const env={};
+  for(const key of ["PATH","Path","PATHEXT","SystemRoot","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","HOME","USERPROFILE","LANG","LC_ALL"]){
+    if(process.env[key]!=null)env[key]=process.env[key];
+  }
+  env.OPENSCADPATH=cwd;
+  env.QT_QPA_PLATFORM="offscreen";
+  return env;
+}
+const activeOpenScadChildren=new Set();
+async function terminateProcessTree(child){
+  if(!child?.pid)return;
+  if(process.platform==="win32"){
+    await new Promise(resolve=>{
+      const killer=spawn("taskkill",["/PID",String(child.pid),"/T","/F"],{stdio:"ignore",windowsHide:true});
+      killer.on("error",resolve);killer.on("close",resolve);
+    });
+  }else{
+    try{process.kill(-child.pid,"SIGTERM")}catch{try{child.kill("SIGTERM")}catch{}}
+    await new Promise(resolve=>setTimeout(resolve,750));
+    if(child.exitCode==null&&child.signalCode==null){try{process.kill(-child.pid,"SIGKILL")}catch{try{child.kill("SIGKILL")}catch{}}}
+  }
+}
+function runOpenScad(executable,args,cwd){
+  return new Promise((resolve,reject)=>{
+    let child;
+    try{child=spawn(executable,args,{cwd,env:openScadEnv(cwd),stdio:["ignore","ignore","pipe"],windowsHide:true,detached:process.platform!=="win32"});}
+    catch(error){reject(error);return}
+    activeOpenScadChildren.add(child);
+    let stderr="",timedOut=false,settled=false,forceTimer;
+    const finish=(error,result)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(forceTimer);activeOpenScadChildren.delete(child);if(error)reject(error);else resolve(result)};
+    const timer=setTimeout(async()=>{
+      timedOut=true;await terminateProcessTree(child);
+      forceTimer=setTimeout(()=>finish(new Error("OpenSCAD conversion timed out after 90 seconds")),5000);
+    },90_000);
+    child.stderr.on("data",chunk=>{stderr=(stderr+chunk.toString()).slice(-32_768)});
+    child.on("error",error=>finish(error));
+    child.on("close",(code,signal)=>timedOut?finish(new Error("OpenSCAD conversion timed out after 90 seconds")):finish(null,{code,signal,stderr}));
+  });
+}
+async function convertOpenScadToStl(source){
+  const code=cleanOpenScadOutput(source);
+  if(!code) throw new Error("This result has no OpenSCAD output to convert");
+  if(Buffer.byteLength(code,"utf8")>2_000_000) throw new Error("OpenSCAD output is too large to convert");
+  assertSelfContainedOpenScad(code);
+  const directory=fs.mkdtempSync(path.join(tmpdir(),"model-proving-ground-stl-"));
+  const inputPath=path.join(directory,"model.scad"),outputPath=path.join(directory,"model.stl");
+  try{
+    fs.writeFileSync(inputPath,code,"utf8");
+    const run=await runOpenScad(openScadExecutable(),["-o",outputPath,inputPath],directory);
+    if(run.code!==0) throw new Error(`OpenSCAD could not render this model${run.stderr.trim()?`: ${run.stderr.trim().slice(-800)}`:""}`);
+    const stat=fs.statSync(outputPath);
+    if(!stat.size) throw new Error("OpenSCAD produced an empty STL");
+    if(stat.size>25_000_000) throw new Error("OpenSCAD produced an STL larger than the 25 MB export limit");
+    return fs.readFileSync(outputPath);
+  }finally{try{fs.rmSync(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{}}
+}
+const stlCache=new Map(),stlConversions=new Map();
+let pendingStlConversions=0,stlConversionTail=Promise.resolve();
+function cachedStl(source){
+  const key=createHash("sha256").update(String(source||"")).digest("hex");
+  if(stlCache.has(key))return Promise.resolve(stlCache.get(key));
+  if(stlConversions.has(key))return stlConversions.get(key);
+  if(pendingStlConversions>=8){const error=new Error("STL exporter is busy. Try again in a moment.");error.status=429;throw error}
+  pendingStlConversions++;
+  const conversion=stlConversionTail.catch(()=>{}).then(()=>convertOpenScadToStl(source)).then(stl=>{
+    stlCache.set(key,stl);while(stlCache.size>8)stlCache.delete(stlCache.keys().next().value);return stl;
+  }).finally(()=>{pendingStlConversions--;stlConversions.delete(key)});
+  stlConversionTail=conversion;stlConversions.set(key,conversion);return conversion;
 }
 function parseJson(value, fallback=null){ try{ return value ? JSON.parse(value) : fallback; }catch{ return fallback; } }
 function publicResult(row, includeOutput=false){
@@ -192,6 +343,7 @@ function publicResult(row, includeOutput=false){
 function getModel(id){ return db.prepare("SELECT * FROM models WHERE id=? AND archived=0").get(Number(id)); }
 
 let catalogCache = { at:0, models:[] };
+let localCatalogCache = { at:0, models:[] };
 async function fetchCatalog(){
   if(Date.now()-catalogCache.at < 5*60_000 && catalogCache.models.length) return catalogCache.models;
   const headers = OPENROUTER_KEY ? { Authorization:`Bearer ${OPENROUTER_KEY}` } : {};
@@ -214,6 +366,24 @@ async function fetchCatalog(){
     architecture:model.architecture?.modality || "text->text"
   })).filter(model=>model.id && model.architecture.endsWith("->text")).sort((a,b)=>a.name.localeCompare(b.name));
   catalogCache = { at:Date.now(), models };
+  return models;
+}
+async function fetchLocalCatalog(){
+  if(Date.now()-localCatalogCache.at < 15_000 && localCatalogCache.models.length) return localCatalogCache.models;
+  let response;
+  try{
+    response=await fetch(`${LM_STUDIO_API}/models`, { signal:AbortSignal.timeout(5_000) });
+  }catch{
+    throw new Error(`LM Studio is not reachable at ${LM_STUDIO_API}. Start LM Studio's local server, then try again.`);
+  }
+  if(!response.ok) throw new Error(`LM Studio model catalog HTTP ${response.status}`);
+  const payload=await response.json();
+  const models=(payload.data||[]).map(model=>({
+    id:String(model.id||""),name:model.name||model.id,provider:"LM Studio",source:"lm-studio",
+    contextLength:model.context_length||null,promptPrice:null,completionPrice:null,
+    supportedParameters:model.supported_parameters||[],agentReady:false,architecture:"text->text"
+  })).filter(model=>model.id).sort((a,b)=>a.name.localeCompare(b.name));
+  localCatalogCache={at:Date.now(),models};
   return models;
 }
 
@@ -251,7 +421,7 @@ function persistItem(job,item){
 function loadPersistedJob(id){
   const row=db.prepare("SELECT * FROM jobs WHERE id=?").get(id);
   if(!row)return null;
-  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.color,m.created AS model_created,m.sort_order,m.archived
+  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.source,m.color,m.created AS model_created,m.sort_order,m.archived
     FROM job_items ji JOIN models m ON m.id=ji.model_id WHERE ji.job_id=? ORDER BY ji.position`).all(id);
   const items=[];
   for(const itemRow of itemRows){
@@ -259,7 +429,7 @@ function loadPersistedJob(id){
     if(!test)continue;
     items.push({
       resultId:Number(itemRow.result_id),
-      model:{ id:Number(itemRow.model_id),openrouter_id:itemRow.openrouter_id,display_name:itemRow.display_name,provider:itemRow.provider,color:itemRow.color,created:itemRow.model_created,sort_order:itemRow.sort_order,archived:itemRow.archived },
+      model:{ id:Number(itemRow.model_id),openrouter_id:itemRow.openrouter_id,display_name:itemRow.display_name,provider:itemRow.provider,source:itemRow.source||"openrouter",color:itemRow.color,created:itemRow.model_created,sort_order:itemRow.sort_order,archived:itemRow.archived },
       test,status:itemRow.status,error:itemRow.error||null,started:itemRow.started||null,completed:itemRow.completed||null
     });
   }
@@ -301,66 +471,285 @@ for(const row of db.prepare("SELECT id FROM jobs WHERE status='queued' ORDER BY 
   if(job){jobs.set(job.id,job);jobQueue.push(job);}
 }
 
+function expandedCompletionBudget(testMaxTokens, usage={}, currentMaxTokens){
+  const used=Number(usage.completion_tokens||currentMaxTokens||testMaxTokens)||testMaxTokens;
+  const reasoningTok=Number(usage.completion_tokens_details?.reasoning_tokens||0);
+  // Never lower thinking. Only grow the shared completion budget so full reasoning still has room to finish the answer.
+  const needed=Math.max(currentMaxTokens*2, used+Math.max(testMaxTokens,16_000), reasoningTok+testMaxTokens);
+  return Math.min(Math.max(needed, currentMaxTokens+1), 131_072);
+}
+
+function reasoningTokenCount(usage={}, reasoningChars=0){
+  return Math.max(Number(usage.completion_tokens_details?.reasoning_tokens||0), Number(reasoningChars||0));
+}
+function burnedBudgetOnReasoning(finishReason, usage={}, reasoningChars=0){
+  // Some providers stream reasoning deltas; others only report reasoning_tokens in usage.
+  return finishReason==="length" && reasoningTokenCount(usage, reasoningChars)>0;
+}
+function extractDeltaText(value){
+  if(typeof value==="string") return value;
+  if(Array.isArray(value)) return value.map(part=>part?.text||"").join("");
+  return "";
+}
+// Some reasoning models stream the entire completion under delta.reasoning and leave
+// delta.content empty. Prefer content, but salvage a graded deliverable from reasoning
+// when content is empty so full-thinking runs are not discarded.
+function salvageOutputFromReasoning(reasoningText, test){
+  const text=String(reasoningText||"").trim();
+  if(!text) return "";
+  if(test.outputType==="html"){
+    const fenced=[...text.matchAll(/```(?:html)?\s*\n([\s\S]*?)```/gi)].map(match=>match[1].trim());
+    const best=fenced.sort((a,b)=>b.length-a.length)[0]||"";
+    if(best && /<html|<!doctype html/i.test(best)) return best;
+    const doc=text.match(/<!DOCTYPE html[\s\S]*<\/html>/i)||text.match(/<html[\s\S]*<\/html>/i);
+    if(doc) return doc[0].trim();
+    return best;
+  }
+  if(test.outputType==="openscad"){
+    const cleaned=cleanOpenScadOutput(text);
+    if(cleaned && /(?:module\s+|function\s+|cube\s*\(|cylinder\s*\(|difference\s*\(|union\s*\(|linear_extrude\s*\()/i.test(cleaned)) return cleaned;
+    return "";
+  }
+  // Text / reason tests: only a finished writeup is salvageable. A length-truncated
+  // thinking dump is not a graded answer.
+  return "";
+}
+function finalizeSimpleOutput(content, reasoningText, test, finishReason=null){
+  if(String(content||"").trim()) return { output:content, salvagedFromReasoning:false };
+  if(test.outputType==="text"){
+    const writeup=String(reasoningText||"").trim();
+    if(writeup && finishReason && finishReason!=="length"){
+      return { output:writeup, salvagedFromReasoning:true };
+    }
+    return { output:"", salvagedFromReasoning:false };
+  }
+  const salvaged=salvageOutputFromReasoning(reasoningText, test);
+  if(salvaged.trim()) return { output:salvaged, salvagedFromReasoning:true };
+  return { output:"", salvagedFromReasoning:false };
+}
+
+async function streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, parentSignal){
+  const local=model.source==="lm-studio";
+  const endpoint=local?`${LM_STUDIO_API}/chat/completions`:`${OPENROUTER_API}/chat/completions`;
+  // Intentionally do NOT send reasoning.effort=low or reasoning.max_tokens caps.
+  // Matt wants every model at full thinking depth. We only raise total max_tokens.
+  const response=await fetch(endpoint,{
+    method:"POST",
+    headers:{ ...(local?{}:{ Authorization:`Bearer ${OPENROUTER_KEY}` }), "Content-Type":"application/json" },
+    signal:AbortSignal.any([parentSignal,AbortSignal.timeout(20*60_000)]),
+    body:JSON.stringify({
+      model:model.openrouter_id,
+      messages,
+      temperature:0,
+      max_tokens:maxTokens,
+      stream:true,
+      ...(local?{}:{stream_options:{ include_usage:true }})
+    })
+  });
+  if(!response.ok){
+    const detail=(await response.text()).slice(0,1000);
+    throw new Error(`${local?"LM Studio":"OpenRouter"} HTTP ${response.status}: ${detail}`);
+  }
+  const reader=response.body.getReader();
+  const decoder=new TextDecoder();
+  let buffer="",output="",reasoningText="",finishReason=null,usage={};
+  const processLine=line=>{
+    const trimmed=line.trim();
+    if(!trimmed.startsWith("data:")) return;
+    const payload=trimmed.slice(5).trim();
+    if(!payload||payload==="[DONE]") return;
+    let event;
+    try{ event=JSON.parse(payload); }catch{ return; }
+    if(event.error) throw new Error(event.error.message||JSON.stringify(event.error));
+    const choice=event.choices?.[0];
+    output+=extractDeltaText(choice?.delta?.content);
+    // OpenRouter reasoning models may stream thinking under several field names.
+    const reasoning=choice?.delta?.reasoning ?? choice?.delta?.reasoning_content ?? choice?.delta?.reasoning_text;
+    reasoningText+=extractDeltaText(reasoning);
+    if(choice?.finish_reason) finishReason=choice.finish_reason;
+    if(event.usage) usage=event.usage;
+  };
+  for(;;){
+    const{done,value}=await reader.read();
+    if(done) break;
+    buffer+=decoder.decode(value,{stream:true});
+    let newline;
+    while((newline=buffer.indexOf("\n"))>=0){
+      processLine(buffer.slice(0,newline));
+      buffer=buffer.slice(newline+1);
+    }
+    onProgress({ phase:"generating", chars:output.length, reasoningChars:reasoningText.length, elapsedMs:Date.now()-started, maxTokens });
+  }
+  if(buffer.trim()) processLine(buffer);
+  const finalized=finalizeSimpleOutput(output, reasoningText, test, finishReason);
+  return{
+    output:finalized.output,
+    finishReason,
+    usage,
+    reasoningChars:reasoningText.length,
+    maxTokens,
+    salvagedFromReasoning:finalized.salvagedFromReasoning
+  };
+}
+
+function artifactLooksTruncated(output, test, finishReason=null){
+  const text=String(output||"").trim();
+  if(!text) return false;
+  if(test.outputType==="html"){
+    const hasClose=/<\/html>/i.test(text);
+    const openScript=(text.match(/<script\b/gi)||[]).length;
+    const closeScript=(text.match(/<\/script>/gi)||[]).length;
+    if(finishReason==="length" && !hasClose) return true;
+    if(!hasClose && text.length>200) return true;
+    if(openScript>closeScript) return true;
+    if(finishReason==="length" && /[,\(\{\[=.]\s*$/.test(text)) return true;
+    return false;
+  }
+  if(test.outputType==="openscad"){
+    const opens=(text.match(/\{/g)||[]).length;
+    const closes=(text.match(/\}/g)||[]).length;
+    if(finishReason==="length") return true;
+    if(opens>closes) return true;
+    if(/[,\(\{\[=]\s*$/.test(text)) return true;
+    return false;
+  }
+  if(test.outputType==="text" && finishReason==="length"){
+    if(text.length<48) return true;
+    // Incomplete mid-sentence writeups are worth one continue; finished short answers are not.
+    if(/[,:;]\s*$/.test(text) || /\b(the|a|an|to|of|and|or|with)\s*$/i.test(text)) return true;
+  }
+  return false;
+}
+function stitchContinuation(partial, continuation, test){
+  const head=String(partial||"");
+  let tail=String(continuation||"").trim();
+  if(!tail) return head;
+  if(!head) return tail;
+  tail=tail.replace(/^```[a-zA-Z0-9_-]*\s*\n?/,"").replace(/\n?```\s*$/,"");
+  // If the model restarts and returns a complete artifact, prefer that complete file.
+  if(test.outputType==="html"){
+    const restarted=cleanHtmlArtifact(tail);
+    if(restarted && /<\/html>/i.test(restarted) && restarted.length>=Math.min(head.length,800)) return restarted;
+  }
+  if(test.outputType==="openscad"){
+    const restarted=cleanOpenScadOutput(tail);
+    if(restarted && restarted.length>=Math.min(head.length,400)){
+      const opens=(restarted.match(/\{/g)||[]).length;
+      const closes=(restarted.match(/\}/g)||[]).length;
+      if(closes>=opens) return restarted;
+    }
+  }
+  // Overlap stitch so a repeated tail does not duplicate.
+  const maxOverlap=Math.min(500, head.length, tail.length);
+  for(let n=maxOverlap;n>=12;n-=1){
+    if(head.slice(-n)===tail.slice(0,n)) return head+tail.slice(n);
+  }
+  return head+tail;
+}
+function mergeUsage(a={}, b={}){
+  const keys=["prompt_tokens","completion_tokens","total_tokens","cost"];
+  const out={ ...b, ...a };
+  for(const key of keys){
+    const left=Number(a[key]||0), right=Number(b[key]||0);
+    if(left||right) out[key]=left+right;
+  }
+  const leftReason=Number(a.completion_tokens_details?.reasoning_tokens||0);
+  const rightReason=Number(b.completion_tokens_details?.reasoning_tokens||0);
+  if(leftReason||rightReason){
+    out.completion_tokens_details={
+      ...(b.completion_tokens_details||{}),
+      ...(a.completion_tokens_details||{}),
+      reasoning_tokens:leftReason+rightReason
+    };
+  }
+  return out;
+}
+
 async function runSimpleTest(model, test, onProgress){
   const started=Date.now();
+  // One parent controller covers every attempt so Cancel still works between retries.
   const controller=new AbortController();
   activeControllers.add(controller);
+  let maxTokens=test.maxTokens;
+  let attempt=0;
+  let last={ output:"",finishReason:null,usage:{},reasoningChars:0,maxTokens,salvagedFromReasoning:false };
+  const baseMessages=buildPromptBlueprint(test.id).messages;
+  const nudge=REASONING_RETRY_NUDGE[test.category]||REASONING_RETRY_NUDGE.Build;
+  let continuedFromTruncation=false;
+
   try{
-    const response=await fetch(`${OPENROUTER_API}/chat/completions`,{
-      method:"POST",
-      headers:{ Authorization:`Bearer ${OPENROUTER_KEY}`, "Content-Type":"application/json" },
-      signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20*60_000)]),
-      body:JSON.stringify({
-        model:model.openrouter_id,
-        messages:[{ role:"user", content:test.prompt }],
-        temperature:0,
-        max_tokens:test.maxTokens,
-        stream:true,
-        stream_options:{ include_usage:true }
-      })
-    });
-    if(!response.ok){
-      const detail=(await response.text()).slice(0,1000);
-      throw new Error(`OpenRouter HTTP ${response.status}: ${detail}`);
-    }
-    const reader=response.body.getReader();
-    const decoder=new TextDecoder();
-    let buffer="",output="",reasoningChars=0,finishReason=null,usage={};
-    const processLine=line=>{
-      const trimmed=line.trim();
-      if(!trimmed.startsWith("data:")) return;
-      const payload=trimmed.slice(5).trim();
-      if(!payload||payload==="[DONE]") return;
-      let event;
-      try{ event=JSON.parse(payload); }catch{ return; }
-      if(event.error) throw new Error(event.error.message||JSON.stringify(event.error));
-      const choice=event.choices?.[0];
-      const content=choice?.delta?.content;
-      if(typeof content==="string") output+=content;
-      else if(Array.isArray(content)) output+=content.map(part=>part?.text||"").join("");
-      const reasoning=choice?.delta?.reasoning;
-      if(typeof reasoning==="string") reasoningChars+=reasoning.length;
-      if(choice?.finish_reason) finishReason=choice.finish_reason;
-      if(event.usage) usage=event.usage;
-    };
-    for(;;){
-      const{done,value}=await reader.read();
-      if(done) break;
-      buffer+=decoder.decode(value,{stream:true});
-      let newline;
-      while((newline=buffer.indexOf("\n"))>=0){
-        processLine(buffer.slice(0,newline));
-        buffer=buffer.slice(newline+1);
+    // Full thinking stays on. Prefer content, but accept a deliverable salvaged from the
+    // reasoning channel when a model never writes delta.content. If both are empty after a
+    // length finish, expand max_tokens and retry with a delivery nudge. Never lower effort.
+    while(attempt<2){
+      attempt+=1;
+      const messages=attempt===1
+        ? baseMessages
+        : [...baseMessages, { role:"user", content:nudge }];
+      onProgress({
+        phase:attempt===1?"generating":"retrying after reasoning budget",
+        chars:0,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started,maxTokens,attempt
+      });
+      last=await streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, controller.signal);
+      if(last.output.trim()) break;
+      if(burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars) && attempt<2){
+        maxTokens=expandedCompletionBudget(test.maxTokens, last.usage, maxTokens);
+        continue;
       }
-      onProgress({ phase:"generating", chars:output.length, reasoningChars, elapsedMs:Date.now()-started });
+      break;
     }
-    if(buffer.trim()) processLine(buffer);
-    if(!output.trim()){
-      const error=new Error(`Model returned no output (finish=${finishReason||"unknown"}, reasoningChars=${reasoningChars})`);
-      error.runMeta={ finishReason,usage,durationMs:Date.now()-started,reasoningChars };
-      throw error;
+
+    // One continue pass for token-ceiling truncations mid-artifact. Still full thinking.
+    if(last.output.trim() && artifactLooksTruncated(last.output, test, last.finishReason)){
+      continuedFromTruncation=true;
+      const contMax=Math.min(Math.max(test.maxTokens, 32_768), 131_072);
+      onProgress({
+        phase:"continuing truncated artifact",
+        chars:last.output.length,
+        reasoningChars:last.reasoningChars||0,
+        elapsedMs:Date.now()-started,
+        maxTokens:contMax,
+        attempt
+      });
+      const cont=await streamSimpleCompletion(model, test, {
+        maxTokens:contMax,
+        messages:[
+          ...baseMessages,
+          { role:"assistant", content:last.output },
+          { role:"user", content:truncationContinueNudge(test.outputType, last.output.slice(-1200)) }
+        ]
+      }, onProgress, started, controller.signal);
+      last={
+        output:stitchContinuation(last.output, cont.output, test),
+        finishReason:cont.finishReason||last.finishReason,
+        usage:mergeUsage(last.usage, cont.usage),
+        reasoningChars:(last.reasoningChars||0)+(cont.reasoningChars||0),
+        maxTokens:contMax,
+        salvagedFromReasoning:Boolean(last.salvagedFromReasoning||cont.salvagedFromReasoning)
+      };
     }
-    return{ output,finishReason,usage,durationMs:Date.now()-started };
+
+    if(last.output.trim()){
+      return{
+        output:last.output,
+        finishReason:last.finishReason,
+        usage:last.usage,
+        durationMs:Date.now()-started,
+        reasoningChars:last.reasoningChars,
+        attempts:attempt,
+        maxTokens:last.maxTokens||maxTokens,
+        salvagedFromReasoning:Boolean(last.salvagedFromReasoning),
+        continuedFromTruncation
+      };
+    }
+
+    const burned=burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars);
+    const reason=burned
+      ? `Model burned its token budget on reasoning and returned no answer (finish=length, reasoningChars=${last.reasoningChars}, reasoningTokens=${reasoningTokenCount(last.usage,last.reasoningChars)}, max_tokens=${last.maxTokens}, attempts=${attempt})`
+      : `Model returned no output (finish=${last.finishReason||"unknown"}, reasoningChars=${last.reasoningChars}, attempts=${attempt})`;
+    const error=new Error(reason);
+    error.runMeta={ finishReason:last.finishReason,usage:last.usage,durationMs:Date.now()-started,reasoningChars:last.reasoningChars,attempts:attempt,maxTokens:last.maxTokens };
+    throw error;
   }finally{
     activeControllers.delete(controller);
   }
@@ -377,7 +766,8 @@ function agentChildEnv(){
 function runAgentTest(model, test, onProgress){
   return new Promise((resolve, reject)=>{
     const started=Date.now();
-    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", model.openrouter_id, "--max-steps", String(test.maxSteps)];
+    const endpoint=model.source==="lm-studio"?`${LM_STUDIO_API}/chat/completions`:`${OPENROUTER_API}/chat/completions`;
+    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", model.openrouter_id, "--endpoint", endpoint, ...(model.source==="lm-studio"?["--local"]:[]), "--max-steps", String(test.maxSteps)];
     const child=spawn(process.execPath,args,{
       cwd:__dirname,
       env:agentChildEnv(),
@@ -486,11 +876,17 @@ async function processJob(job){
         :await runSimpleTest(item.model,item.test,onProgress);
       const correctness=Number.isFinite(result.correctness)?result.correctness:null;
       item.status="complete";item.completed=Date.now();
+      const runRubric=result.metadata?{agent:result.metadata}:{};
+      if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
+      if(result.attempts>1) runRubric.attempts=result.attempts;
+      if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
+      if(result.salvagedFromReasoning) runRubric.salvagedFromReasoning=true;
+      if(result.continuedFromTruncation) runRubric.continuedFromTruncation=true;
       updateResultStatus(item.resultId,{
         status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
         quality:null,qual:"",score:"",scored:0,duration_ms:result.durationMs,
         finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
-        rubric_json:result.metadata?JSON.stringify({agent:result.metadata}):null,completed:item.completed,error:null
+        rubric_json:Object.keys(runRubric).length?JSON.stringify(runRubric):null,completed:item.completed,error:null
       });
     }catch(error){
       item.completed=Date.now();
@@ -501,10 +897,14 @@ async function processJob(job){
         item.error=job.cancelRequested?"Cancelled by user":error.message;
         item.status=job.cancelRequested?"cancelled":"error";
         const runMeta=error.runMeta||{};
+        const errRubric={};
+        if(runMeta.reasoningChars) errRubric.reasoningChars=runMeta.reasoningChars;
+        if(runMeta.attempts) errRubric.attempts=runMeta.attempts;
+        if(runMeta.maxTokens) errRubric.maxTokens=runMeta.maxTokens;
         updateResultStatus(item.resultId,{
           status:item.status,error:item.error,duration_ms:runMeta.durationMs||Date.now()-item.started,
           finish_reason:runMeta.finishReason||null,usage_json:runMeta.usage?JSON.stringify(runMeta.usage):null,
-          rubric_json:runMeta.reasoningChars?JSON.stringify({reasoningChars:runMeta.reasoningChars}):null,completed:item.completed
+          rubric_json:Object.keys(errRubric).length?JSON.stringify(errRubric):null,completed:item.completed
         });
       }
     }
@@ -537,9 +937,21 @@ async function handleApi(req,res,url){
     if(req.method==="GET" && pathname==="/api/config"){
       return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY) });
     }
+    if(req.method==="GET" && pathname==="/api/tests/prompts"){
+      // Operator-only (loopback server). Returns the EXACT messages + params the
+      // LLM receives for each test, rebuilt from the same source of truth the
+      // simple runner (server) and agent runner (agent-runner.mjs) use.
+      const blueprints = {};
+      for(const test of TESTS) blueprints[test.id] = buildPromptBlueprint(test.id);
+      return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints });
+    }
     if(req.method==="GET" && pathname==="/api/catalog"){
       const models=await fetchCatalog();
-      return sendJson(res,200,{ models, fetchedAt:catalogCache.at });
+      return sendJson(res,200,{ models, fetchedAt:catalogCache.at, source:"openrouter" });
+    }
+    if(req.method==="GET" && pathname==="/api/local-catalog"){
+      const models=await fetchLocalCatalog();
+      return sendJson(res,200,{ models, fetchedAt:localCatalogCache.at, source:"lm-studio", endpoint:LM_STUDIO_API });
     }
     if(req.method==="GET" && pathname==="/api/models"){
       const rows=db.prepare(`SELECT m.*,
@@ -550,19 +962,39 @@ async function handleApi(req,res,url){
     }
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
-      const openrouterId=String(body.openrouterId || "").trim();
-      if(!/^[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/.test(openrouterId)) return sendJson(res,400,{ error:"Enter a valid OpenRouter model id" });
-      const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=?").get(openrouterId);
-      const displayName=String(body.displayName || openrouterId.split("/").at(-1)).trim().slice(0,100);
-      const provider=String(body.provider || openrouterId.split("/")[0]).trim().slice(0,60);
+      const source=["lm-studio","manual"].includes(body.source)?body.source:"openrouter";
+      if(source==="manual"){
+        const displayName=String(body.displayName||"").trim();
+        if(!displayName || displayName.length>100 || /[ -]/.test(displayName)) return sendJson(res,400,{ error:"Enter a model name" });
+        const modelId=`manual/${legacySlug(displayName)}`;
+        const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=?").get(modelId);
+        if(existing&&existing.source!==source) return sendJson(res,409,{ error:"That model name is already in use from another source" });
+        const provider=String(body.provider||existing?.provider||"Manual").trim().slice(0,60)||"Manual";
+        const color=String(body.color||existing?.color||COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count%COLORS.length]);
+        if(existing){
+          db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=? WHERE id=?").run(displayName,provider,source,color,existing.id);
+          return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(existing.id));
+        }
+        const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
+        const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order) VALUES(?,?,?,?,?,?,?)")
+          .run(modelId,displayName,provider,source,color,Date.now(),next);
+        return sendJson(res,201,db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid)));
+      }
+      const modelId=String(body.modelId ?? body.openrouterId ?? "").trim();
+      if(!modelId || modelId.length>200 || /[\u0000-\u001f\u007f]/.test(modelId)) return sendJson(res,400,{ error:source==="lm-studio"?"Enter a valid LM Studio model id":"Enter a valid OpenRouter model id" });
+      if(source==="openrouter"&&!/^[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/.test(modelId)) return sendJson(res,400,{ error:"Enter a valid OpenRouter model id" });
+      const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=?").get(modelId);
+      if(existing&&existing.source!==source) return sendJson(res,409,{ error:"That model id is already pinned from another source" });
+      const displayName=String(body.displayName || modelId.split("/").at(-1)).trim().slice(0,100);
+      const provider=String(body.provider || (source==="lm-studio"?"LM Studio":modelId.split("/")[0])).trim().slice(0,60);
       const color=String(body.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
       if(existing){
-        db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,color=? WHERE id=?").run(displayName,provider,color,existing.id);
+        db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=? WHERE id=?").run(displayName,provider,source,color,existing.id);
         return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(existing.id));
       }
       const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-      const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,color,created,sort_order) VALUES(?,?,?,?,?,?)")
-        .run(openrouterId,displayName,provider,color,Date.now(),next);
+      const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order) VALUES(?,?,?,?,?,?,?)")
+        .run(modelId,displayName,provider,source,color,Date.now(),next);
       return sendJson(res,201,db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid)));
     }
     let match=routeMatch(pathname,/^\/api\/models\/(\d+)$/);
@@ -583,6 +1015,25 @@ async function handleApi(req,res,url){
       db.prepare("UPDATE models SET archived=1 WHERE id=?").run(model.id);
       return sendJson(res,200,{ ok:true });
     }
+    if(req.method==="POST" && pathname==="/api/results"){
+      const body=await readBody(req,5_000_000);
+      const modelId=clampInt(body.modelId,1,Number.MAX_SAFE_INTEGER);
+      const test=TEST_BY_ID[String(body.testId||"").trim()];
+      if(!modelId||!test) return sendJson(res,400,{ error:"Select a model and a test" });
+      const model=getModel(modelId);
+      if(!model) return sendJson(res,404,{ error:"Model not found" });
+      const output=String(body.output||"");
+      if(!output.trim()) return sendJson(res,400,{ error:"Paste the model output to document" });
+      if(output.length>4_000_000) return sendJson(res,400,{ error:"Output is too large (4 MB max)" });
+      const now=Date.now(),cost=Number(body.cost);
+      const durationMs=clampInt(body.durationMs,0,Number.MAX_SAFE_INTEGER);
+      const correctness=clampInt(body.correctness,0,70);
+      const usage={cost:Number.isFinite(cost)&&cost>0?cost:null};
+      const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,"complete",durationMs,JSON.stringify(usage),String(body.notes||"").slice(0,4000),BENCHMARK_VERSION,"manual",now,now);
+      if(correctness!=null) db.prepare("UPDATE results SET correctness=? WHERE id=?").run(correctness,Number(info.lastInsertRowid));
+      return sendJson(res,201,publicResult(db.prepare("SELECT * FROM results WHERE id=?").get(Number(info.lastInsertRowid)),true));
+    }
     if(req.method==="GET" && pathname==="/api/results"){
       const filters=[]; const values=[];
       if(url.searchParams.get("modelId")){ filters.push("model_id=?"); values.push(Number(url.searchParams.get("modelId"))); }
@@ -590,6 +1041,39 @@ async function handleApi(req,res,url){
       const limit=clampInt(url.searchParams.get("limit") || 1000,1,5000);
       const rows=db.prepare(`SELECT * FROM results ${filters.length?"WHERE "+filters.join(" AND "):""} ORDER BY created DESC,id DESC LIMIT ?`).all(...values,limit);
       return sendJson(res,200,rows.map(row=>publicResult(row)));
+    }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/stl$/);
+    if(match && req.method==="GET"){
+      const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
+      if(!row) return sendJson(res,404,{ error:"result not found" });
+      if(row.test_id!=="print3d" || row.type!=="openscad") return sendJson(res,400,{ error:"Only Printable Object results can be exported as STL" });
+      if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the Printable Object run before exporting an STL" });
+      const stl=await cachedStl(row.output);
+      const model=db.prepare("SELECT openrouter_id FROM models WHERE id=?").get(row.model_id);
+      const filename=`printable-object__${safeDownloadPart(model?.openrouter_id||row.model,"model")}__${safeDownloadPart(row.date||dateStamp(),dateStamp())}.stl`;
+      res.writeHead(200,{"Content-Type":"model/stl","Content-Length":stl.length,"Content-Disposition":`attachment; filename="${filename}"`,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
+      return res.end(stl);
+    }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/play$/);
+    if(match && req.method==="GET"){
+      // Full-tab play page for HTML artifacts. Modal iframes cannot reliably do
+      // pointer-lock FPS controls; this is the real judging surface.
+      const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
+      if(!row) return sendJson(res,404,{ error:"result not found" });
+      const test=TEST_BY_ID[row.test_id];
+      if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
+      if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
+      const html=playableHtmlDocument(row.output);
+      const body=Buffer.from(html,"utf8");
+      res.writeHead(200,{
+        "Content-Type":"text/html; charset=utf-8",
+        "Content-Length":body.length,
+        "Content-Security-Policy":ARTIFACT_CSP,
+        "Cache-Control":"no-store",
+        "X-Content-Type-Options":"nosniff",
+        "Referrer-Policy":"no-referrer"
+      });
+      return res.end(body);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)$/);
     if(match && req.method==="GET"){
@@ -617,11 +1101,12 @@ async function handleApi(req,res,url){
       return sendJson(res,200,{ ok:true });
     }
     if(req.method==="POST" && pathname==="/api/jobs"){
-      if(!OPENROUTER_KEY) return sendJson(res,503,{ error:"OpenRouter key is not configured" });
       const body=await readBody(req);
       const modelIds=Array.isArray(body.modelIds) ? [...new Set(body.modelIds.map(Number))] : [Number(body.modelId)];
       const models=modelIds.map(getModel).filter(Boolean);
       if(!models.length || models.length!==modelIds.length) return sendJson(res,400,{ error:"Select a valid model" });
+      if(models.some(model=>model.source==="manual")) return sendJson(res,400,{ error:"Manual models can't be auto-run. Use Document result instead." });
+      if(models.some(model=>model.source!=="lm-studio")&&!OPENROUTER_KEY) return sendJson(res,503,{ error:"OpenRouter key is not configured" });
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : TESTS.map(test=>test.id);
       const tests=requested.map(id=>TEST_BY_ID[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
@@ -652,7 +1137,7 @@ async function handleApi(req,res,url){
     return sendJson(res,404,{ error:"API route not found" });
   }catch(error){
     console.error(`[api] ${req.method} ${pathname}:`,error);
-    if(!res.headersSent) return sendJson(res,error.message==="invalid JSON body"?400:500,{ error:error.message });
+    if(!res.headersSent) return sendJson(res,error.status||(error.message==="invalid JSON body"?400:500),{ error:error.message });
     res.end();
   }
 }
@@ -682,6 +1167,7 @@ server.listen(PORT,"127.0.0.1",()=>{
   console.log(`  Open:       http://localhost:${actualPort}`);
   console.log(`  Results DB: ${DB_PATH}`);
   console.log(`  OpenRouter: ${OPENROUTER_KEY ? "ready" : "key missing"}`);
+  console.log(`  LM Studio:  ${LM_STUDIO_API}`);
   console.log("  (close this window to stop the server)\n");
   if(jobQueue.length)console.log(`  Resuming ${jobQueue.length} durable benchmark job(s).\n`);
   processQueue();
@@ -693,6 +1179,7 @@ function shutdown(){
   shuttingDown=true;
   for(const controller of activeControllers)controller.abort();
   for(const child of activeAgentChildren)child.kill();
+  for(const child of activeOpenScadChildren)terminateProcessTree(child);
   try{
     db.exec("BEGIN IMMEDIATE");
     db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL,completed=NULL WHERE status='running'").run();

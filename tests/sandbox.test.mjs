@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { AGENT_TOOL_SCHEMA } from "../benchmark-config.mjs";
 
 const root=path.resolve(import.meta.dirname,"..");
 const evaluator=path.join(root,"sandbox-evaluator.mjs");
@@ -62,9 +63,19 @@ test("fake-bug grading runs in the restricted evaluator and returns machine-read
 });
 
 test("the model-facing agent toolset has no arbitrary command executor",()=>{
+  // Inspect the ACTUAL schema object (the tool definitions live in
+  // benchmark-config.mjs now), not just source text. A dangerous tool added
+  // there must fail this test regardless of where it is referenced.
+  const names=AGENT_TOOL_SCHEMA.map(tool=>tool.function.name);
+  const dangerous=names.filter(name=>/command|exec|spawn|shell|eval|system|process/i.test(name));
+  assert.deepEqual(dangerous,[],`dangerous tool names present: ${dangerous.join(", ")}`);
+  const allowed=new Set(["list_files","read_file","write_file","run_tests","done"]);
+  const unknown=names.filter(name=>!allowed.has(name));
+  assert.deepEqual(unknown,[],`unexpected tool names: ${unknown.join(", ")}`);
+  assert.ok(names.includes("run_tests"),"run_tests safe tool must be present");
+  // The runner imports this schema verbatim and never builds a shell-based tool.
   const runner=fs.readFileSync(path.join(root,"agent-runner.mjs"),"utf8");
-  assert.doesNotMatch(runner,/name:\s*"run_command"/);
-  assert.match(runner,/name:\s*"run_tests"/);
+  assert.match(runner,/AGENT_TOOL_SCHEMA as TOOL_SCHEMA/);
   assert.match(runner,/shell:false/);
   const server=fs.readFileSync(path.join(root,"server.mjs"),"utf8");
   assert.match(server,/env:agentChildEnv\(\)/);

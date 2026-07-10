@@ -3,13 +3,30 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
+import { TEST_BY_ID, AGENT_SYSTEM_PROMPT, AGENT_TOOL_SCHEMA, buildPromptBlueprint } from "../benchmark-config.mjs";
 
 const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),"model-proving-ground-"));
 const dbPath=path.join(tempDir,"test-results.db");
 const port=18877+Math.floor(Math.random()*500);
+const lmPort=19377+Math.floor(Math.random()*500);
 let server;
+let lmServer;
+let localAuthHeader;
+const lmCallCounts=new Map();
+const lmMaxTokensByCall=[];
+const openScadAvailable=(()=>{
+  const configured=process.env.OPENSCAD_PATH?.trim();
+  if(configured&&fs.existsSync(configured))return true;
+  const candidates=process.platform==="win32"?[
+    path.join(process.env.ProgramFiles||"C:\\Program Files","OpenSCAD","openscad.exe"),
+    path.join(process.env["ProgramFiles(x86)"]||"C:\\Program Files (x86)","OpenSCAD","openscad.exe")
+  ]:process.platform==="darwin"?["/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD"]:[];
+  if(candidates.some(candidate=>fs.existsSync(candidate)))return true;
+  return spawnSync(process.platform==="win32"?"where":"which",[process.platform==="win32"?"openscad.exe":"openscad"],{stdio:"ignore"}).status===0;
+})();
 
 function seedLegacyDatabase(){
   const database=new DatabaseSync(dbPath);
@@ -42,10 +59,10 @@ async function waitForServer(){
   throw new Error("server did not start");
 }
 
-async function startServer(){
+async function startServer({pauseQueue=true}={}){
   server=spawn(process.execPath,["--experimental-sqlite","server.mjs"],{
     cwd:path.resolve(import.meta.dirname,".."),
-    env:{...process.env,PG_PORT:String(port),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:"1",OPENROUTER_API_KEY:"sk-or-test-local"},
+    env:{...process.env,PG_PORT:String(port),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:pauseQueue?"1":"0",PG_LM_STUDIO_URL:`http://127.0.0.1:${lmPort}/v1`,OPENROUTER_API_KEY:"sk-or-test-local"},
     stdio:["ignore","pipe","pipe"]
   });
   await waitForServer();
@@ -57,8 +74,72 @@ async function stopServer(){
   await new Promise(resolve=>child.once("close",resolve));
 }
 
-test.before(async()=>{seedLegacyDatabase();await startServer()});
-test.after(async()=>{await stopServer();fs.rmSync(tempDir,{recursive:true,force:true})});
+test.before(async()=>{
+  seedLegacyDatabase();
+  lmServer=createServer((req,res)=>{
+    if(req.method==="GET"&&req.url==="/v1/models"){
+      const body=JSON.stringify({data:[
+        {id:"local/qwen-test",object:"model",owned_by:"lm-studio"},
+        {id:"local/reasoner-budget",object:"model",owned_by:"lm-studio"},
+        {id:"local/reasoner-content-in-reasoning",object:"model",owned_by:"lm-studio"},
+        {id:"local/truncated-html",object:"model",owned_by:"lm-studio"}
+      ]});
+      res.writeHead(200,{"Content-Type":"application/json"});res.end(body);return;
+    }
+    if(req.method==="POST"&&req.url==="/v1/chat/completions"){
+      localAuthHeader=req.headers.authorization;
+      let raw="";
+      req.on("data",chunk=>raw+=chunk);
+      req.on("end",()=>{
+        let body={};
+        try{body=JSON.parse(raw||"{}")}catch{}
+        const model=body.model||"local/qwen-test";
+        const call=Number(lmCallCounts.get(model)||0)+1;
+        lmCallCounts.set(model,call);
+        lmMaxTokensByCall.push({model,call,max_tokens:body.max_tokens});
+        res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+        if(model==="local/reasoner-budget"&&call===1){
+          // First attempt: burn the whole budget on reasoning and emit no content.
+          res.write(`data: ${JSON.stringify({choices:[{delta:{reasoning:"thinking ".repeat(20)}}]})}\n\n`);
+          res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"length"}],usage:{prompt_tokens:10,completion_tokens:body.max_tokens||1800,total_tokens:(body.max_tokens||1800)+10,completion_tokens_details:{reasoning_tokens:body.max_tokens||1800}}})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/reasoner-content-in-reasoning"){
+          // Some models put the whole deliverable in the reasoning channel and leave content empty.
+          res.write(`data: ${JSON.stringify({choices:[{delta:{reasoning:"Planning the stand...\n```openscad\ncube([20,20,20]);\n```\n"}}]})}\n\n`);
+          res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:4,completion_tokens:12,total_tokens:16}})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/truncated-html"){
+          // First call: truncated mid-file. Second call: only the remainder.
+          if(call===1){
+            const partial="<!DOCTYPE html><html><head><title>slice</title></head><body><h1>partial";
+            res.write("data: " + JSON.stringify({choices:[{delta:{content:partial}}]}) + "\n\n");
+            res.write("data: " + JSON.stringify({choices:[{delta:{},finish_reason:"length"}],usage:{prompt_tokens:5,completion_tokens:40,total_tokens:45}}) + "\n\n");
+            res.end("data: [DONE]\n\n");
+            return;
+          }
+          const rest="</h1><script>console.log('done')</script></body></html>";
+          res.write("data: " + JSON.stringify({choices:[{delta:{content:rest}}]}) + "\n\n");
+          res.write("data: " + JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:8,completion_tokens:20,total_tokens:28}}) + "\n\n");
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        const content=model==="local/reasoner-budget"?"Recovered answer after reasoning budget retry":"Local fixture output";
+        res.write(`data: ${JSON.stringify({choices:[{delta:{content}}]})}\n\n`);
+        res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:2,completion_tokens:3,total_tokens:5}})}\n\n`);
+        res.end("data: [DONE]\n\n");
+      });
+      return;
+    }
+    res.writeHead(404);res.end();
+  });
+  await new Promise(resolve=>lmServer.listen(lmPort,"127.0.0.1",resolve));
+  await startServer();
+});
+test.after(async()=>{await stopServer();await new Promise(resolve=>lmServer.close(resolve));fs.rmSync(tempDir,{recursive:true,force:true})});
 
 test("health and public config expose a ready seven-test suite",async()=>{
   const health=await request("/api/health");
@@ -68,6 +149,46 @@ test("health and public config expose a ready seven-test suite",async()=>{
   assert.equal(config.body.tests.length,7);
   assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","agent","agent"]);
   assert.equal(config.body.tests.some(item=>"prompt" in item),false);
+});
+
+test("/api/tests/prompts returns the exact bytes each model receives",async()=>{
+  const {response,body}=await request("/api/tests/prompts");
+  assert.equal(response.status,200);
+  // Every test has a blueprint.
+  for(const id of Object.keys(TEST_BY_ID)) assert.equal(typeof body.tests[id],"object",`${id} blueprint missing`);
+  // Simple tests: one user message whose content is the literal prompt, no system, no tools.
+  const halo=body.tests["halo"];
+  assert.equal(halo.kind,"simple");
+  assert.deepEqual(halo.messages,[{role:"user",content:TEST_BY_ID["halo"].prompt}]);
+  assert.equal(halo.system,null);
+  assert.equal(halo.tools.length,0);
+  // Agent tests: system + user seed, tools, and params matching the runner exactly.
+  const toolLoop=body.tests["tool-loop"];
+  assert.equal(toolLoop.kind,"agent");
+  assert.equal(toolLoop.system,AGENT_SYSTEM_PROMPT);
+  assert.deepEqual(toolLoop.system,AGENT_SYSTEM_PROMPT);
+  assert.deepEqual(toolLoop.tools,AGENT_TOOL_SCHEMA);
+  assert.deepEqual(toolLoop.messages,[{role:"system",content:AGENT_SYSTEM_PROMPT},{role:"user",content:TEST_BY_ID["tool-loop"].agentPrompt}]);
+  assert.equal(toolLoop.params.tool_choice,"auto");
+  assert.equal(toolLoop.params.temperature,0);
+});
+
+test("buildPromptBlueprint is the single source of truth shared with the runner",()=>{
+  // The server endpoint and agent-runner.mjs both derive from this function /
+  // these constants, so the studio can never drift from what the model receives.
+  for(const id of Object.keys(TEST_BY_ID)){
+    const blueprint=buildPromptBlueprint(id);
+    const test=TEST_BY_ID[id];
+    if(test.tier==="agent"){
+      assert.equal(blueprint.system,AGENT_SYSTEM_PROMPT);
+      assert.deepEqual(blueprint.tools,AGENT_TOOL_SCHEMA);
+      assert.deepEqual(blueprint.messages[0],{role:"system",content:AGENT_SYSTEM_PROMPT});
+      assert.deepEqual(blueprint.messages[1],{role:"user",content:test.agentPrompt});
+    }else{
+      assert.equal(blueprint.system,null);
+      assert.deepEqual(blueprint.messages,[{role:"user",content:test.prompt}]);
+    }
+  }
 });
 
 test("legacy SQLite rows are idempotently migrated into the model roster and score system",async()=>{
@@ -93,6 +214,17 @@ test("model registry creates, lists, and safely reuses exact model ids",async()=
   const listed=await request("/api/models");
   assert.equal(listed.body.length,2);
   assert.equal(listed.body.find(model=>model.openrouter_id==="example/cheap-model").display_name,"Cheap Model 2");
+});
+
+test("LM Studio catalog and local model registry are available",async()=>{
+  const catalog=await request("/api/local-catalog");
+  assert.equal(catalog.response.status,200);
+  assert.equal(catalog.body.source,"lm-studio");
+  assert.equal(catalog.body.models[0].id,"local/qwen-test");
+  const created=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/qwen-test",displayName:"Local Qwen Test"})});
+  assert.equal(created.response.status,201);
+  assert.equal(created.body.source,"lm-studio");
+  assert.equal(created.body.openrouter_id,"local/qwen-test");
 });
 
 test("jobs reject bad selections before contacting OpenRouter",async()=>{
@@ -123,6 +255,51 @@ test("result detail and rubric scoring preserve stored agent metadata",async()=>
   assert.equal(scored.body.rubric.quality,21);
 });
 
+test("HTML artifacts can be opened as a full-tab browser player",async()=>{
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="example/cheap-model");
+  const database=new DatabaseSync(dbPath);
+  const info=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Halo Arena","2026-07-10","html","```html\n<!DOCTYPE html><html><head><title>slice</title></head><body><h1>play me</h1><script src=\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js\"></script></body></html>\n```",Date.now(),"halo",model.id,"complete",0);
+  const blocked=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Reasoning Trap","2026-07-10","text","father",Date.now(),"riddle",model.id,"complete",0);
+  database.close();
+  const play=await fetch(`http://127.0.0.1:${port}/api/results/${info.lastInsertRowid}/play`);
+  const html=await play.text();
+  assert.equal(play.status,200,html);
+  assert.match(play.headers.get("content-type")||"",/text\/html/i);
+  assert.match(play.headers.get("content-security-policy")||"",/connect-src 'none'/);
+  assert.match(html,/play me/);
+  assert.match(html,/cdn\.jsdelivr\.net/);
+  assert.match(html,/Playing generated artifact|__pg_play_banner/);
+  const wrong=await fetch(`http://127.0.0.1:${port}/api/results/${blocked.lastInsertRowid}/play`);
+  assert.equal(wrong.status,400);
+});
+
+test("Printable Object results export as Bambu Studio-ready STL",{skip:!openScadAvailable},async()=>{
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="example/cheap-model");
+  const database=new DatabaseSync(dbPath);
+  const info=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Printable Object","2026-07-10","openscad","```openscad\ncube([20,20,20]);\n```",Date.now(),"print3d",model.id,"complete",0);
+  database.close();
+  const response=await fetch(`http://127.0.0.1:${port}/api/results/${info.lastInsertRowid}/stl`);
+  const body=await response.arrayBuffer();
+  assert.equal(response.status,200,Buffer.from(body).toString("utf8"));
+  assert.equal(response.headers.get("content-type"),"model/stl");
+  assert.match(response.headers.get("content-disposition")||"",/\.stl/i);
+  assert.ok(body.byteLength>84);
+
+  const blockedDatabase=new DatabaseSync(dbPath);
+  const blocked=blockedDatabase.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Printable Object","bad\r\nname","openscad",'import/**/("C:/private.stl");',Date.now(),"print3d",model.id,"complete",0);
+  blockedDatabase.close();
+  const blockedResponse=await fetch(`http://127.0.0.1:${port}/api/results/${blocked.lastInsertRowid}/stl`);
+  assert.equal(blockedResponse.status,400);
+  assert.match((await blockedResponse.json()).error,/file operation is blocked/i);
+
+  const wrongType=await fetch(`http://127.0.0.1:${port}/api/results/1/stl`);
+  assert.equal(wrongType.status,400);
+});
+
 test("queued jobs survive a restart, reconcile running work, and can be cancelled",async()=>{
   const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="example/cheap-model");
   const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["riddle"]})});
@@ -146,6 +323,98 @@ test("queued jobs survive a restart, reconcile running work, and can be cancelle
   assert.equal((await request(`/api/results/${resultId}`)).body.status,"cancelled");
 });
 
+test("local benchmark jobs route to the LM Studio-compatible endpoint",async()=>{
+  const model=(await request("/api/models")).body.find(item=>item.source==="lm-studio"&&item.openrouter_id==="local/qwen-test");
+  await stopServer();
+  await startServer({pauseQueue:false});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["riddle"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+5000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error||"local job did not complete");
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.equal(result.body.output,"Local fixture output");
+  assert.equal(result.body.usage.total_tokens,5);
+  assert.equal(localAuthHeader,undefined);
+});
+
+test("truncated HTML builds get one automatic continuation pass",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/truncated-html",displayName:"Local Truncated HTML"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  lmMaxTokensByCall.length=0;
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/truncated-html");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+8000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request("/api/jobs/"+job.id)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error||"truncated continuation job did not complete");
+  const result=await request("/api/results/"+job.items[0].resultId);
+  assert.match(result.body.output,/<\/html>/i);
+  assert.match(result.body.output,/console\.log\('done'\)/);
+  assert.equal(result.body.rubric.continuedFromTruncation,true);
+  assert.equal(lmCallCounts.get("local/truncated-html"),2);
+});
+
+test("simple tests salvage a deliverable from the reasoning channel when content is empty",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/reasoner-content-in-reasoning",displayName:"Local Reasoner Content Channel"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  lmMaxTokensByCall.length=0;
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/reasoner-content-in-reasoning");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["print3d"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+8000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error||"reasoning-channel salvage job did not complete");
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.match(result.body.output,/cube\(\[20,\s*20,\s*20\]\)/);
+  assert.equal(result.body.rubric.salvagedFromReasoning,true);
+  assert.equal(lmCallCounts.get("local/reasoner-content-in-reasoning"),1);
+});
+
+test("simple tests auto-retry when reasoning burns the whole token budget",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/reasoner-budget",displayName:"Local Reasoner Budget"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  lmMaxTokensByCall.length=0;
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/reasoner-budget");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["riddle"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+8000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error||"reasoner retry job did not complete");
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.equal(result.body.output,"Recovered answer after reasoning budget retry");
+  assert.equal(result.body.rubric.attempts,2);
+  assert.equal(lmCallCounts.get("local/reasoner-budget"),2);
+  const reasonerCalls=lmMaxTokensByCall.filter(entry=>entry.model==="local/reasoner-budget");
+  assert.equal(reasonerCalls.length,2);
+  assert.ok(reasonerCalls[1].max_tokens>reasonerCalls[0].max_tokens,`expected expanded budget, got ${JSON.stringify(reasonerCalls)}`);
+});
+
 test("the static server only exposes the studio, never local secrets",async()=>{
   const root=await fetch(`http://127.0.0.1:${port}/`);
   assert.equal(root.status,200);
@@ -154,4 +423,61 @@ test("the static server only exposes the studio, never local secrets",async()=>{
   assert.equal(secret.status,404);
   const database=await fetch(`http://127.0.0.1:${port}/results.db`);
   assert.equal(database.status,404);
+});
+
+test("manual models can be added without an OpenRouter id and never hit the queue",async()=>{
+  const created=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Claude Opus 4.5",provider:"Anthropic"})});
+  assert.equal(created.response.status,201);
+  assert.equal(created.body.source,"manual");
+  assert.equal(created.body.display_name,"Claude Opus 4.5");
+  assert.match(created.body.openrouter_id,/^manual\//);
+  // Re-adding the same name unarchives + updates instead of duplicating.
+  const again=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Claude Opus 4.5"})});
+  assert.equal(again.response.status,200);
+  assert.equal(again.body.id,created.body.id);
+  // The run queue rejects manual models with a clear message.
+  const queued=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[created.body.id],testIds:["halo"]})});
+  assert.equal(queued.response.status,400);
+  assert.match(queued.body.error,/manual/i);
+});
+
+test("POST /api/results documents a manual result that flows through scoring",async()=>{
+  const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Manual Build Model",provider:"Manual"})});
+  const created=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"halo",output:"<!DOCTYPE html><html><body><h1>manual halo</h1></body></html>",cost:0.42,durationMs:38000,notes:"Ran through my own CLI"})});
+  assert.equal(created.response.status,201);
+  assert.equal(created.body.status,"complete");
+  assert.equal(created.body.scored,0);
+  assert.equal(created.body.source,"manual");
+  assert.equal(created.body.type,"html");
+  assert.equal(created.body.model_id,model.body.id);
+  assert.equal(created.body.test_id,"halo");
+  assert.equal(created.body.usage.cost,0.42);
+  assert.equal(created.body.duration_ms,38000);
+  assert.ok(created.body.has_output);
+  // It appears in the results list and can be scored via the existing rubric endpoint.
+  const listed=await request("/api/results");
+  assert.ok(listed.body.some(row=>row.id===created.body.id&&row.source==="manual"));
+  const scored=await request(`/api/results/${created.body.id}`,{method:"PATCH",body:JSON.stringify({correctness:60,quality:25,rubric:{checked:[0,1,2]}})});
+  assert.equal(scored.body.score,"85");
+  assert.equal(scored.body.scored,1);
+});
+
+test("POST /api/results rejects missing model/test or empty output",async()=>{
+  const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Manual Reject Model"})});
+  const badTest=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"nope",output:"x"})});
+  assert.equal(badTest.response.status,400);
+  const badOutput=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"halo",output:"   "})});
+  assert.equal(badOutput.response.status,400);
+  assert.match(badOutput.body.error,/paste/i);
+  const badModel=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:999999,testId:"halo",output:"x"})});
+  assert.equal(badModel.response.status,404);
+});
+
+test("POST /api/results stores agent-test manual results with a provided correctness",async()=>{
+  const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Manual Agent Model"})});
+  const created=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"tool-loop",output:"agent transcript log",correctness:48})});
+  assert.equal(created.response.status,201);
+  assert.equal(created.body.type,"agent-log");
+  assert.equal(created.body.source,"manual");
+  assert.equal(created.body.correctness,48);
 });

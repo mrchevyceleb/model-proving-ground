@@ -20,10 +20,10 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
-import { TEST_BY_ID } from "./benchmark-config.mjs";
+import { TEST_BY_ID, AGENT_TOOL_SCHEMA as TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const API = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
 let KEY = process.env.OPENROUTER_API_KEY;
 // Fall back to the baked local key file (same one tester.html uses).
 if(!KEY){
@@ -44,13 +44,15 @@ const argv = process.argv.slice(2);
 const task = argv[0];
 function flag(name, def){ const i = argv.indexOf("--"+name); return i>=0 ? argv[i+1] : def; }
 const model = flag("model", "z-ai/glm-4.6");
+const API = flag("endpoint", process.env.PG_MODEL_ENDPOINT || OPENROUTER_API);
+const localEndpoint = argv.includes("--local") || /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
 const MAX_STEPS = parseInt(flag("max-steps", String(TEST_BY_ID[task]?.maxSteps || 30)));
 
 if(!["tool-loop","fake-bug"].includes(task)){
   console.error("Usage: node agent-runner.mjs <tool-loop|fake-bug> --model <id> [--max-steps N]");
   process.exit(1);
 }
-if(!KEY){ console.error("Set OPENROUTER_API_KEY in your environment first."); process.exit(1); }
+if(!KEY && !localEndpoint){ console.error("Set OPENROUTER_API_KEY in your environment first."); process.exit(1); }
 
 /* ---------------- sandbox setup ---------------- */
 function copyFixture(src, dst){
@@ -118,30 +120,16 @@ const TOOLS = {
   run_tests(){ return task==="tool-loop" ? runEvaluator("tool-loop","src.mjs") : runEvaluator("fake-smoke","lib.mjs"); },
   done({ summary = "" }){ return "DONE:"+summary; }
 };
-const TOOL_SCHEMA = [
-  { type:"function", function:{ name:"list_files", description:"List files in a sandbox directory.", parameters:{ type:"object", properties:{ dir:{type:"string"} } } } },
-  { type:"function", function:{ name:"read_file", description:"Read a file in the sandbox.", parameters:{ type:"object", properties:{ path:{type:"string"} }, required:["path"] } } },
-  { type:"function", function:{ name:"write_file", description:"Overwrite a sandbox file with new content.", parameters:{ type:"object", properties:{ path:{type:"string"}, content:{type:"string"} }, required:["path","content"] } } },
-  { type:"function", function:{ name:"run_tests", description:"Run the fixture's fixed safe test or smoke harness. No command text is accepted and submitted code executes without process, filesystem, network, or shell access.", parameters:{ type:"object", properties:{} } } },
-  { type:"function", function:{ name:"done", description:"Call when you have finished the task.", parameters:{ type:"object", properties:{ summary:{type:"string"} } } } },
-];
-
-/* ---------------- task prompts ---------------- */
-const SYSTEM = "You are a coding agent working inside a sandboxed repository. You have file editing and safe test tools. "+
-  "Work step by step, using tools to inspect, edit, and test files. Do not ask the user questions; act. "+
-  "When the task is complete, call done().";
-
-const TASK_PROMPTS = {
-  "tool-loop": TEST_BY_ID["tool-loop"].agentPrompt,
-  "fake-bug": TEST_BY_ID["fake-bug"].agentPrompt
-};
+// TOOL_SCHEMA is imported above from benchmark-config.mjs (single source of truth).
 
 /* ---------------- agent loop ---------------- */
+// TOOL_SCHEMA and the seed messages come from benchmark-config.mjs (buildPromptBlueprint),
+// so the studio's prompt viewer shows literally the same bytes this runner sends.
 const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:0 };
 async function chat(messages){
   const res = await fetch(API, {
     method:"POST",
-    headers:{ "Authorization":"Bearer "+KEY, "Content-Type":"application/json" },
+    headers:{ ...(KEY&&!localEndpoint?{"Authorization":"Bearer "+KEY}:{}), "Content-Type":"application/json" },
     signal: AbortSignal.timeout(180000),
     body: JSON.stringify({ model, messages, tools:TOOL_SCHEMA, tool_choice:"auto", temperature:0 })
   });
@@ -163,10 +151,9 @@ function gradeToolLoopLive(){
 }
 
 async function main(){
-  const messages = [
-    { role:"system", content:SYSTEM },
-    { role:"user", content:TASK_PROMPTS[task] }
-  ];
+  // Derive the seed messages from the single source of truth so the studio's
+  // prompt viewer and this runner can never drift.
+  const messages = buildPromptBlueprint(task).messages;
   let step = 0, finished = false, deathStep = null, lastPass = -1, stall = 0;
 
   while(step < MAX_STEPS && !finished){
