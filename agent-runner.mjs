@@ -92,9 +92,9 @@ function runEvaluator(mode, sourceName){
     safe(sourceName)
   ],{
     cwd:SANDBOX,
-    env:CHILD_ENV,
+    env:{ ...CHILD_ENV, PG_SANDBOX_ROOT:SANDBOX },
     encoding:"utf8",
-    timeout:6000,
+    timeout:8000,
     windowsHide:true,
     shell:false,
     stdio:["ignore","pipe","pipe"]
@@ -102,6 +102,7 @@ function runEvaluator(mode, sourceName){
   if(result.error) return `EVALUATOR ERROR: ${result.error.message}`;
   return ((result.stdout||"")+(result.stderr||"")).trim().slice(-12000);
 }
+const TOOL_LOOP_ENTRY="src/index.mjs";
 const TOOLS = {
   list_files({ dir = "." } = {}){
     const abs = safe(dir);
@@ -117,7 +118,7 @@ const TOOLS = {
     fs.writeFileSync(target, content);
     return "wrote "+p+" ("+Buffer.byteLength(content,"utf8")+" bytes)";
   },
-  run_tests(){ return task==="tool-loop" ? runEvaluator("tool-loop","src.mjs") : runEvaluator("fake-smoke","lib.mjs"); },
+  run_tests(){ return task==="tool-loop" ? runEvaluator("tool-loop",TOOL_LOOP_ENTRY) : runEvaluator("fake-smoke","lib.mjs"); },
   done({ summary = "" }){ return "DONE:"+summary; }
 };
 // TOOL_SCHEMA is imported above from benchmark-config.mjs (single source of truth).
@@ -145,9 +146,9 @@ async function chat(messages){
 
 const progress = []; // [{step, pass, total}] for tool-loop
 function gradeToolLoopLive(){
-  const output=runEvaluator("tool-loop","src.mjs");
+  const output=runEvaluator("tool-loop",TOOL_LOOP_ENTRY);
   const match=output.match(/RESULT\s+(\d+)\/(\d+)/);
-  return match ? { pass:Number(match[1]),total:Number(match[2]) } : null;
+  return match ? { pass:Number(match[1]),total:Number(match[2]), output } : null;
 }
 
 async function main(){
@@ -223,10 +224,10 @@ function gradeToolLoop(steps, deathStep, finished){
     console.log("Death point   : reached "+died.pass+"/"+died.total+" at step "+died.step);
   }
   console.log("\nCORRECTNESS  : "+correctness+"/70  (= tests passing)");
-  console.log("QUALITY (you): __/30  (recovery after errors, goal-holding, no thrashing - judge from the log above)");
+  console.log("QUALITY (you): __/30  (navigation, recovery after errors, goal-holding, no thrashing - judge from the log above)");
   console.log("SCORE        : "+correctness+" + your 0-30");
   let source = "";
-  try{ source = fs.readFileSync(path.join(SANDBOX,"src.mjs"),"utf8"); }catch{}
+  try{ source = fs.readFileSync(path.join(SANDBOX,TOOL_LOOP_ENTRY),"utf8"); }catch{}
   return {
     task, model, status:"complete", correctness, quality:null, steps, deathStep,
     finished, pass:g.pass, total:g.total, progress, usage, artifact:source

@@ -1,6 +1,6 @@
-// Test harness for the tool-loop fixture. Run: node test.mjs
+// Public suite for Atlas Utils. Run via the fixed run_tests tool.
 // Prints a line "RESULT pass/total". Make them all pass.
-import * as L from "./src.mjs";
+import * as L from "./src/index.mjs";
 
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 

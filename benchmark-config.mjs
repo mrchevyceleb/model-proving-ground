@@ -1,7 +1,7 @@
 // Canonical benchmark definition shared by the server, browser studio, and agent runner.
 // Keep this file dependency-free so the proving ground remains a no-build-step tool.
 
-export const BENCHMARK_VERSION = "season-1.2";
+export const BENCHMARK_VERSION = "season-1.3";
 
 // Build tests grade the artifact. Models may think as hard as they want; the visible
 // answer channel still has to be the deliverable. This does NOT lower reasoning effort.
@@ -240,10 +240,24 @@ Compute the TOTAL distance the bird travels before the trains meet. Show every s
     outputType: "agent-log",
     icon: "↻",
     accent: "#6bdc8b",
-    measures: "agentic endurance, recovery, tool use, and goal retention",
-    description: "Repair a deliberately broken repository and keep iterating until every test passes.",
-    agentPrompt: "The repository has a test file `test.mjs` and a source file `src.mjs`. Several functions in src.mjs are missing or wrong, so tests fail. Your job: make ALL tests pass.\n\nUse the `run_tests` tool to see the current score (it prints a line like `RESULT 4/12`). Read the tests and the source, fix the source one function at a time, and run the safe tests after each change. Keep going until you reach RESULT n/n (all passing) or you genuinely cannot improve further. Then call done() with a short summary.",
-    maxSteps: 40,
+    measures: "agentic navigation, endurance, recovery, tool use, and goal retention in a multi-file repo",
+    description: "Navigate a multi-file utility library, find the broken modules, and iterate until every test passes.",
+    agentPrompt: `You are in a multi-file JavaScript repository (dozens of files across docs/, src/, and tests/). It is NOT a single-file toy.
+
+Goal: make ALL official tests pass. The fixed run_tests tool prints a line like RESULT 4/25.
+
+How to work:
+1. Explore with list_files / read_file. Start at README.md and src/index.mjs, then follow re-exports into the real modules under src/.
+2. Read test.mjs to learn expected behavior. Do not assume docs/ is fully accurate.
+3. Fix the actual broken implementations in place (prefer surgical edits to the guilty files over rewriting the whole tree).
+4. After meaningful edits, run_tests again. Keep iterating until RESULT n/n or you truly cannot improve.
+5. Call done() with a short summary of what you fixed.
+
+Rules:
+- Only relative source modules under this sandbox are valid.
+- Editing decoy folders or tests/ does not change the official grade.
+- Stay on goal. Do not thrash randomly across unrelated files.`,
+    maxSteps: 60,
     checks: [{ label: "Fixture tests passing", points: 70 }]
   },
   {

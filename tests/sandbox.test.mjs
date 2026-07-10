@@ -10,9 +10,18 @@ const root=path.resolve(import.meta.dirname,"..");
 const evaluator=path.join(root,"sandbox-evaluator.mjs");
 const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),"model-proving-ground-sandbox-"));
 
-function evaluate(mode,source){
+function evaluate(mode,source,opts={}){
   const result=spawnSync(process.execPath,["--experimental-vm-modules","--max-old-space-size=64",evaluator,mode,source],{
-    cwd:root,encoding:"utf8",timeout:10_000,env:{PATH:process.env.PATH,Path:process.env.Path,NODE_NO_WARNINGS:"1"},shell:false
+    cwd:root,
+    encoding:"utf8",
+    timeout:10_000,
+    env:{
+      PATH:process.env.PATH,
+      Path:process.env.Path,
+      NODE_NO_WARNINGS:"1",
+      ...(opts.env||{})
+    },
+    shell:false
   });
   if(result.error)throw result.error;
   return(result.stdout||"")+(result.stderr||"");
@@ -21,8 +30,24 @@ function evaluate(mode,source){
 test.after(()=>fs.rmSync(tempDir,{recursive:true,force:true}));
 
 test("tool-loop fixtures execute in the fixed evaluator",()=>{
-  const output=evaluate("tool-loop",path.join(root,"fixtures","tool-loop","src.mjs"));
+  const entry=path.join(root,"fixtures","tool-loop","src","index.mjs");
+  const output=evaluate("tool-loop",entry,{
+    env:{ PG_SANDBOX_ROOT:path.join(root,"fixtures","tool-loop") }
+  });
   assert.match(output,/RESULT 2\/25/);
+});
+
+test("tool-loop allows relative imports inside the sandbox only",()=>{
+  const sandbox=path.join(tempDir,"rel-import");
+  fs.mkdirSync(path.join(sandbox,"lib"),{ recursive:true });
+  fs.writeFileSync(path.join(sandbox,"lib","add.mjs"),"export function add(a,b){ return a+b }\n");
+  fs.writeFileSync(path.join(sandbox,"entry.mjs"),"export { add } from './lib/add.mjs';\n");
+  const output=evaluate("tool-loop",path.join(sandbox,"entry.mjs"),{
+    env:{ PG_SANDBOX_ROOT:sandbox }
+  });
+  // Broken fixture suite still runs against the entry exports; add(2,3) should pass now.
+  assert.match(output,/RESULT /);
+  assert.doesNotMatch(output,/IMPORT ERROR/);
 });
 
 test("submitted modules cannot access process, fetch, require, or WebSocket",()=>{
@@ -38,13 +63,21 @@ test("submitted modules cannot access process, fetch, require, or WebSocket",()=
   assert.match(output,/RESULT 2\/25/);
 });
 
-test("static and dynamic imports are rejected before submitted code can read files or open sockets",()=>{
-  const staticImport=path.join(tempDir,"static-import.mjs");
-  fs.writeFileSync(staticImport,`import fs from "node:fs"; export const value=fs.readFileSync("key.local.js","utf8");`);
-  assert.match(evaluate("tool-loop",staticImport),/IMPORT ERROR: Imports are disabled/);
-  const dynamicImport=path.join(tempDir,"dynamic-import.mjs");
+test("static node imports, bare imports, escape imports, and dynamic imports are rejected",()=>{
+  const sandbox=path.join(tempDir,"import-jail");
+  fs.mkdirSync(sandbox,{ recursive:true });
+  const staticImport=path.join(sandbox,"static-import.mjs");
+  fs.writeFileSync(staticImport,`import fs from "node:fs"; export const value=1;`);
+  assert.match(evaluate("tool-loop",staticImport,{env:{PG_SANDBOX_ROOT:sandbox}}),/IMPORT ERROR:.*Imports are disabled|IMPORT ERROR:.*Only relative imports/);
+  const bareImport=path.join(sandbox,"bare-import.mjs");
+  fs.writeFileSync(bareImport,`import x from "left-pad"; export const value=1;`);
+  assert.match(evaluate("tool-loop",bareImport,{env:{PG_SANDBOX_ROOT:sandbox}}),/IMPORT ERROR:.*Only relative imports/);
+  const escapeImport=path.join(sandbox,"escape-import.mjs");
+  fs.writeFileSync(escapeImport,`export { x } from "../../package.json";`);
+  assert.match(evaluate("tool-loop",escapeImport,{env:{PG_SANDBOX_ROOT:sandbox}}),/IMPORT ERROR:.*escape|IMPORT ERROR:.*Cannot resolve|IMPORT ERROR:.*Only relative/);
+  const dynamicImport=path.join(sandbox,"dynamic-import.mjs");
   fs.writeFileSync(dynamicImport,`await import("node:fs"); export const value=1;`);
-  assert.match(evaluate("tool-loop",dynamicImport),/IMPORT ERROR: Dynamic imports are disabled/);
+  assert.match(evaluate("tool-loop",dynamicImport,{env:{PG_SANDBOX_ROOT:sandbox}}),/IMPORT ERROR: Dynamic imports are disabled/);
 });
 
 test("string code generation is disabled inside submitted modules",()=>{

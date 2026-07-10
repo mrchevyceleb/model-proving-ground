@@ -1,0 +1,7 @@
+{
+  "name": "atlas-utils",
+  "version": "0.4.2",
+  "private": true,
+  "type": "module",
+  "description": "Fixture library for Tool Endurance. Not a real package."
+}
