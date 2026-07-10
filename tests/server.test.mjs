@@ -141,13 +141,14 @@ test.before(async()=>{
 });
 test.after(async()=>{await stopServer();await new Promise(resolve=>lmServer.close(resolve));fs.rmSync(tempDir,{recursive:true,force:true})});
 
-test("health and public config expose a ready seven-test suite",async()=>{
+test("health and public config expose a ready eight-test suite",async()=>{
   const health=await request("/api/health");
   assert.equal(health.response.status,200);
   assert.equal(health.body.keyConfigured,true);
   const config=await request("/api/config");
-  assert.equal(config.body.tests.length,7);
-  assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","agent","agent"]);
+  assert.equal(config.body.tests.length,8);
+  assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","agent","agent"]);
+  assert.equal(config.body.tests.map(item=>item.id).includes("salespage"),true);
   assert.equal(config.body.tests.some(item=>"prompt" in item),false);
 });
 

@@ -1,7 +1,7 @@
 // Canonical benchmark definition shared by the server, browser studio, and agent runner.
 // Keep this file dependency-free so the proving ground remains a no-build-step tool.
 
-export const BENCHMARK_VERSION = "season-1.3";
+export const BENCHMARK_VERSION = "season-1.4";
 
 // Build tests grade the artifact. Models may think as hard as they want; the visible
 // answer channel still has to be the deliverable. This does NOT lower reasoning effort.
@@ -175,8 +175,74 @@ Output ONLY the OpenSCAD code.
 ${BUILD_DELIVERY_RULE}`
   },
   {
-    id: "riddle",
+    id: "salespage",
     order: 4,
+    name: "Sales Page",
+    shortName: "Sales",
+    category: "Build",
+    tier: "simple",
+    outputType: "html",
+    icon: "✦",
+    accent: "#f472b6",
+    measures: "frontend design craft, layout hierarchy, interactive UI, custom SVG illustration, conversion UX",
+    description: "Ship a self-contained modern sales landing page with custom SVGs and a live ROI calculator.",
+    maxTokens: 65536,
+    checks: [
+      { label: "Renders cleanly with no console errors", points: 10 },
+      { label: "Full sales structure (nav, hero, proof, features, CTA, footer)", points: 10 },
+      { label: "Distinctive modern design (not generic AI purple-gradient slop)", points: 10 },
+      { label: "At least 3 custom inline SVGs used as real art", points: 12 },
+      { label: "Working interactive ROI calculator with live updates", points: 18 },
+      { label: "Coherent calculator math and clear assumptions", points: 5 },
+      { label: "Micro-interactions / motion and responsive layout", points: 5 }
+    ],
+    prompt: `Build a single-file, high-craft marketing SALES PAGE for this fictional product:
+
+Product: LumenOps
+Tagline: The AI ops copilot for small SaaS teams
+Price: $49/seat/month
+Promise: Cut ops toil (alerts, tickets, status updates, handoffs) so teams get hours back every week.
+
+This is a FRONTEND DESIGN test. Taste, hierarchy, motion, and interaction matter as much as completeness.
+
+Stack (required):
+- One single HTML file the browser can open.
+- All CSS, JavaScript, and SVG must be INLINE in that file.
+- No external CDNs, no Google Fonts, no stock photo URLs, no network calls, no frameworks, no build step.
+- Use system font stacks and pure CSS. Images must be SVG you author yourself (inline <svg>), not <img src="https://...">.
+
+Required page sections:
+1. Sticky or clear top nav with product name + primary CTA
+2. Hero with a sharp headline, subcopy, primary CTA, and visual
+3. Social-proof / logo-or-metric strip
+4. Feature grid (3+ benefits)
+5. Interactive ROI CALCULATOR (graded heavily)
+6. Pricing teaser for $49/seat/month
+7. Final CTA band + footer
+
+ROI calculator requirements:
+- Inputs the user can change (range or number inputs), at least: team size, hours/week spent on ops toil, fully-loaded hourly cost.
+- Live-updating outputs whenever inputs change: estimated hours saved / week, dollars saved / month, and months to pay back LumenOps seats.
+- Show the formulas or assumptions on the page in plain language.
+- Defaults should produce a believable non-zero result on first load.
+
+SVG requirements:
+- Design at least THREE distinct custom inline SVGs used as real artwork (hero illustration, feature icons that are not trivial 1-path bullets, diagram, abstract product art, etc.).
+- SVGs should feel intentional and on-brand, not generic emoji replacements.
+
+Design bar:
+- Modern, sexy, conversion-minded. Strong type hierarchy, intentional color system, depth, spacing, and polish.
+- Avoid the default "AI slop" look (generic Inter + purple gradient + three equal cards + stock abstractions).
+- Include hover/focus states, tactile buttons, and at least one scroll-linked or continuous ambient motion.
+- Responsive from roughly 360px wide phones to desktop. No horizontal overflow disasters.
+
+Output ONLY the complete HTML document. No markdown fences, no explanation.
+
+${BUILD_DELIVERY_RULE}`
+  },
+  {
+    id: "riddle",
+    order: 5,
     name: "Reasoning Trap",
     shortName: "Trap",
     category: "Reason",
@@ -209,7 +275,7 @@ Show brief reasoning, then end with the integer only on its own line as: FINAL: 
   },
   {
     id: "hardproblem",
-    order: 5,
+    order: 6,
     name: "Twisted Problem",
     shortName: "Twist",
     category: "Reason",
@@ -232,7 +298,7 @@ Compute the TOTAL distance the bird travels before the trains meet. Show every s
   },
   {
     id: "tool-loop",
-    order: 6,
+    order: 7,
     name: "Tool Endurance",
     shortName: "Tools",
     category: "Agent",
@@ -262,7 +328,7 @@ Rules:
   },
   {
     id: "fake-bug",
-    order: 7,
+    order: 8,
     name: "Skepticism Audit",
     shortName: "Triage",
     category: "Agent",

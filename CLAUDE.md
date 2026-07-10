@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## What this is
 
-A repeatable professional benchmarking studio for open AI models. Every model runs through the same fixed seven-test battery and receives a 0 to 100 score per test. It is a broad capability portrait, not a games channel. Only two tests are game clones.
+A repeatable professional benchmarking studio for open AI models. Every model runs through the same fixed eight-test battery and receives a 0 to 100 score per test. It is a broad capability portrait, not a games channel. Only two tests are game clones.
 
 Keep the implementation lightweight. Do not turn it into a framework application. There is no React, bundler, or build step. `tester.html` remains a self-contained interface and the Node server uses built-in modules only.
 
@@ -17,18 +17,19 @@ Do not change the lineup without Matt asking.
 | 1 | Halo Arena | simple | Three.js 3D FPS vertical slice: shield timing, motion tracker, weapons, enemy AI |
 | 2 | Tactical Grid | simple | Three.js tactics vertical slice: turn state, LOS, cover, hit probability, enemy AI |
 | 3 | Printable Object | simple | CAD reasoning, manifold geometry, printability |
-| 4 | Reasoning Trap | simple | Careful reading versus pattern matching |
-| 5 | Twisted Problem | simple | Modeling versus memorized shortcuts |
-| 6 | Tool Endurance | agent | Multi-file repo navigation, tool endurance, recovery, and goal retention |
-| 7 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy |
+| 4 | Sales Page | simple | Frontend design craft, custom SVG, interactive ROI calculator |
+| 5 | Reasoning Trap | simple | Careful reading versus pattern matching |
+| 6 | Twisted Problem | simple | Modeling versus memorized shortcuts |
+| 7 | Tool Endurance | agent | Multi-file repo navigation, tool endurance, recovery, and goal retention |
+| 8 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy |
 
-Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is the average of all seven scored tests. The canonical definitions and prompts live in `benchmark-config.mjs`.
+Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is the average of all eight scored tests. The canonical definitions and prompts live in `benchmark-config.mjs`.
 
 ## Architecture
 
 - **`tester.html`**: complete no-build benchmark studio. It contains the model roster, workbench, artifact inspector, rubric scoring, comparison radar and output wall, leaderboard, and presentation mode.
 - **`server.mjs`**: local HTTP server, SQLite APIs, server-side OpenRouter proxy, and durable sequential AFK benchmark queue.
-- **`benchmark-config.mjs`**: source of truth for all seven tests.
+- **`benchmark-config.mjs`**: source of truth for all eight tests.
 - **`agent-runner.mjs`**: file-tool loop for the two agent tests, with hidden fixture graders and machine-readable results.
 - **`sandbox-evaluator.mjs`**: memory-capped VM evaluator. Model-authored modules receive no process, filesystem, network, import, dynamic-code, or shell access.
 - **`fixtures/`**: tool-loop and fake-bug sandboxes. Underscore-prefixed files are hidden from models.

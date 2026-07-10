@@ -1,6 +1,6 @@
 # Model Proving Ground
 
-A local, repeatable benchmarking studio for open AI models. Add a model from the live OpenRouter catalog, run the same seven-test battery, inspect every artifact, score it on a fixed 100-point rubric, and compare models side by side.
+A local, repeatable benchmarking studio for open AI models. Add a model from the live OpenRouter catalog, run the same eight-test battery, inspect every artifact, score it on a fixed 100-point rubric, and compare models side by side.
 
 The studio is intentionally lightweight. There is no framework, bundler, or build step. The interface is one self-contained `tester.html` file backed by a small Node server and SQLite database.
 
@@ -26,24 +26,25 @@ Requirements:
 1. Select **+** beside Model roster.
 2. Choose **OpenRouter catalog** for hosted models, or **LM Studio local** to discover models available in LM Studio.
 3. Select the model in the left sidebar. For local models, make sure the model is loaded in LM Studio before running it.
-4. Run one test, or choose **Run all 7 tests**.
+4. Run one test, or choose **Run all 8 tests**.
 5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart.
 6. Open completed test cards to inspect artifacts and apply the 70/30 scorecard.
 7. Mark two or more models for **Compare** to see score shapes and outputs side by side.
 8. Use **Ranks** for the season leaderboard.
 9. Select **Present** for a clean video-friendly view.
 
-## The seven tests
+## The eight tests
 
 | # | Test | Tier | Capability portrait |
 |---|---|---|---|
 | 1 | Halo Arena | Simple | Three.js 3D FPS vertical slice: controls, shield, radar, weapons, enemy AI |
 | 2 | Tactical Grid | Simple | Three.js tactics vertical slice: turns, LOS, cover, hit %, enemy AI |
 | 3 | Printable Object | Simple | CAD reasoning, manifold geometry, printability, real-world dimensions |
-| 4 | Reasoning Trap | Simple | Careful reading versus memorized pattern completion |
-| 5 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |
-| 6 | Tool Endurance | Agent | Multi-file repo navigation, tool use, recovery, and goal retention |
-| 7 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy |
+| 4 | Sales Page | Simple | Frontend design craft, custom SVG illustration, interactive ROI calculator |
+| 5 | Reasoning Trap | Simple | Careful reading versus memorized pattern completion |
+| 6 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |
+| 7 | Tool Endurance | Agent | Multi-file repo navigation, tool use, recovery, and goal retention |
+| 8 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy |
 
 The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs).
 
@@ -54,17 +55,17 @@ Every test uses the same 0 to 100 structure:
 - **Correctness, 0 to 70:** objective requirements and behavior
 - **Quality, 0 to 30:** craft, rigor, recovery, clarity, and polish
 
-The two agent tests receive deterministic correctness scores from hidden fixture graders. Quality remains a human judgment. A model receives an official leaderboard average only when all seven tests are scored.
+The two agent tests receive deterministic correctness scores from hidden fixture graders. Quality remains a human judgment. A model receives an official leaderboard average only when all eight tests are scored.
 
 ## Views
 
 ### Workbench
 
-The active model, suite progress, spend, runtime, and all seven test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls. Printable Object results have a **Download STL** button that converts the generated OpenSCAD server-side into a Bambu Studio-ready `.stl` file. Set `OPENSCAD_PATH` if OpenSCAD is not installed in its standard location.
+The active model, suite progress, spend, runtime, and all eight test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls. Printable Object results have a **Download STL** button that converts the generated OpenSCAD server-side into a Bambu Studio-ready `.stl` file. Set `OPENSCAD_PATH` if OpenSCAD is not installed in its standard location.
 
 ### Compare
 
-Two to four selected models plotted on the same seven-axis radar chart, with a score matrix and synchronized artifact wall for test-by-test output review.
+Two to four selected models plotted on the same eight-axis radar chart, with a score matrix and synchronized artifact wall for test-by-test output review.
 
 ### Ranks
 
@@ -124,7 +125,7 @@ UI changes must also be tested against the served studio with Playwright. The se
 
 - **`tester.html`**: complete benchmark studio UI
 - **`server.mjs`**: static server, SQLite APIs, OpenRouter and LM Studio-compatible proxies, and durable AFK job queue
-- **`benchmark-config.mjs`**: canonical seven-test battery
+- **`benchmark-config.mjs`**: canonical eight-test battery
 - **`agent-runner.mjs`**: file-tool agent loop and deterministic agent graders
 - **`sandbox-evaluator.mjs`**: restricted VM evaluator for model-authored fixture code
 - **`fixtures/`**: hidden-answer agent test fixtures
