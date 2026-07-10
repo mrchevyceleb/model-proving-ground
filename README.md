@@ -39,7 +39,7 @@ Requirements:
 |---|---|---|---|
 | 1 | Halo Arena | Simple | Three.js 3D FPS vertical slice: controls, shield, radar, weapons, enemy AI |
 | 2 | Tactical Grid | Simple | Three.js tactics vertical slice: turns, LOS, cover, hit %, enemy AI |
-| 3 | Printable Object | Simple | CAD reasoning, manifold geometry, printability, real-world dimensions |
+| 3 | Printable Object | Simple | CAD reasoning, TARDIS character form, manifold geometry, printability, real-world phone fit |
 | 4 | Sales Page | Simple | Frontend design craft, custom SVG illustration, interactive ROI calculator |
 | 5 | Reasoning Trap | Simple | Careful reading versus memorized pattern completion |
 | 6 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |

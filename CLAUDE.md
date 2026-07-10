@@ -16,7 +16,7 @@ Do not change the lineup without Matt asking.
 |---|---|---|---|
 | 1 | Halo Arena | simple | Three.js 3D FPS vertical slice: shield timing, motion tracker, weapons, enemy AI |
 | 2 | Tactical Grid | simple | Three.js tactics vertical slice: turn state, LOS, cover, hit probability, enemy AI |
-| 3 | Printable Object | simple | CAD reasoning, manifold geometry, printability |
+| 3 | Printable Object | simple | CAD reasoning, character form, manifold geometry, printability |
 | 4 | Sales Page | simple | Frontend design craft, custom SVG, interactive ROI calculator |
 | 5 | Reasoning Trap | simple | Careful reading versus pattern matching |
 | 6 | Twisted Problem | simple | Modeling versus memorized shortcuts |

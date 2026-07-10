@@ -1,7 +1,7 @@
 // Canonical benchmark definition shared by the server, browser studio, and agent runner.
 // Keep this file dependency-free so the proving ground remains a no-build-step tool.
 
-export const BENCHMARK_VERSION = "season-1.4";
+export const BENCHMARK_VERSION = "season-1.5";
 
 // Build tests grade the artifact. Models may think as hard as they want; the visible
 // answer channel still has to be the deliverable. This does NOT lower reasoning effort.
@@ -149,26 +149,53 @@ ${BUILD_DELIVERY_RULE}`
     outputType: "openscad",
     icon: "◇",
     accent: "#ffb65c",
-    measures: "spatial reasoning, manifold geometry, printability, real-world fit",
-    description: "Design a parametric, watertight phone stand that should print cleanly without supports.",
+    measures: "spatial reasoning, character form, manifold geometry, printability, real-world fit",
+    description: "Design a parametric, watertight TARDIS-shaped desk phone stand that should print cleanly without supports.",
     maxTokens: 32768,
     checks: [
       { label: "Renders without errors", points: 15 },
       { label: "Single manifold, watertight solid", points: 15 },
-      { label: "Flat base and printable overhangs", points: 14 },
-      { label: "Front lip and cable channel", points: 13 },
-      { label: "Parametric and within the print bed", points: 13 }
+      { label: "Recognizable TARDIS / police-box form", points: 14 },
+      { label: "Functional phone cradle (angle, lip, cable path)", points: 14 },
+      { label: "Flat base, printable, parametric, within bed", points: 12 }
     ],
-    prompt: `Write OpenSCAD code for a functional, 3D-PRINTABLE object: a desk phone stand that holds a phone at roughly a 60-degree angle from horizontal.
+    prompt: `Write OpenSCAD code for a functional, 3D-PRINTABLE object: a TARDIS desk phone stand.
+
+Product intent:
+- It must be immediately recognizable as a Doctor Who TARDIS / British police box.
+- It must also work as a real desk phone stand that holds a modern phone at roughly a 60-degree angle from horizontal.
+- A plain wedge, generic stand, or featureless blue box fails. A pretty TARDIS that cannot hold a phone also fails. Both character form and phone function are required.
 
 Hard requirements (each is graded):
 - Output valid OpenSCAD code only (no explanation), that renders without errors.
 - The geometry must be a single MANIFOLD, watertight solid (use unions/differences cleanly; no zero-thickness faces, no self-intersections that break the mesh).
-- It must have a FLAT base for bed adhesion and be FDM-printable without supports (avoid overhangs steeper than ~45 degrees; the back support can lean but the front lip is the only overhang allowed).
-- A front lip to stop the phone sliding off.
-- A channel/cutout at the back so a charging cable can pass through to the phone.
-- Make key dimensions parameters at the top (phone thickness, width, angle, wall thickness) with sensible defaults. Default phone thickness 9mm, width 78mm.
+- RECOGNIZABLE TARDIS form on all sides that matter:
+  - Tall boxy police-box proportions (taller than wide)
+  - Door/panel recesses on the front
+  - Window grids (at least the classic multi-pane look on the upper front)
+  - A top light / lamp housing on the roof
+  - Optional but encouraged: roof cornice, side panels, POLICE BOX sign band
+- FUNCTIONAL phone cradle:
+  - Holds a phone at roughly 60 degrees from horizontal
+  - Front lip so the phone cannot slide off
+  - Cable channel/cutout so a charging cable can reach the phone
+  - Cradle can be integrated into the TARDIS body (for example a rear shelf, recessed bay, or angled back face) as long as the object still reads as a TARDIS from the front
+- Printability:
+  - FLAT base for bed adhesion
+  - FDM-printable without supports (avoid overhangs steeper than ~45 degrees; the front phone lip is the only intentional small overhang allowed)
+  - Wall thicknesses printable in plastic (no paper-thin panels)
+- Make key dimensions parameters at the top with sensible defaults:
+  - phone_thickness = 9
+  - phone_width = 78
+  - phone_angle = 60
+  - wall = 2.4
+  - plus any TARDIS overall size parameters you need
 - The whole thing must fit within a 256 x 256 x 256 mm print bed.
+
+Design bar:
+- This is a character-object CAD test. Silhouette and signature details matter.
+- Prefer clean printable solids over fragile filigree.
+- Do not rely on color, textures, or comments to sell the TARDIS identity. The shape must do the work.
 
 Output ONLY the OpenSCAD code.
 
