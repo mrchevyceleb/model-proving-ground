@@ -1,0 +1,15 @@
+{
+  "name": "model-proving-ground",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local, repeatable OpenRouter model benchmark studio",
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-sqlite server.mjs",
+    "test": "node --experimental-sqlite --test tests/*.test.mjs",
+    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check sandbox-evaluator.mjs && node --check benchmark-config.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
