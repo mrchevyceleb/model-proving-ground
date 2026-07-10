@@ -19,7 +19,7 @@ Do not change the lineup without Matt asking.
 | 3 | Printable Object | simple | CAD reasoning, manifold geometry, printability |
 | 4 | Reasoning Trap | simple | Careful reading versus pattern matching |
 | 5 | Twisted Problem | simple | Modeling versus memorized shortcuts |
-| 6 | Tool Endurance | agent | Agentic endurance, recovery, and goal retention |
+| 6 | Tool Endurance | agent | Multi-file repo navigation, tool endurance, recovery, and goal retention |
 | 7 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy |
 
 Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is the average of all seven scored tests. The canonical definitions and prompts live in `benchmark-config.mjs`.

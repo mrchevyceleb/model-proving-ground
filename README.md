@@ -42,7 +42,7 @@ Requirements:
 | 3 | Printable Object | Simple | CAD reasoning, manifold geometry, printability, real-world dimensions |
 | 4 | Reasoning Trap | Simple | Careful reading versus memorized pattern completion |
 | 5 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |
-| 6 | Tool Endurance | Agent | Tool use, recovery, iteration, and goal retention |
+| 6 | Tool Endurance | Agent | Multi-file repo navigation, tool use, recovery, and goal retention |
 | 7 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy |
 
 The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs).
