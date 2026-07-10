@@ -3,6 +3,7 @@
 ## Benchmark engine
 - [x] Centralize the seven benchmark definitions
 - [x] Move OpenRouter access behind the local server
+- [x] Add LM Studio local model discovery and routing
 - [x] Add persistent model registry and catalog search
 - [x] Add queued full-suite and single-test jobs
 - [x] Integrate both agent-tier runners into saved results
@@ -17,6 +18,17 @@
 - [x] Build leaderboard, score matrix, and radar charts
 - [x] Build video-friendly presentation mode
 - [x] Finish responsive, accessible, playful interactions
+
+## Manual entry (document your own runs)
+- [x] Add a Manual / external model source (no OpenRouter id or queue)
+- [x] Add a universal Document result button and POST /api/results
+- [x] Paste output for any of the seven tests, with optional cost and duration
+- [x] Editable correctness field for manual agent-test results (no auto-grader)
+- [x] MANUAL badges in roster, hero, and leaderboard; manual models blocked from the run queue
+
+## Export workflow
+- [x] Convert Printable Object OpenSCAD output to a Bambu Studio-ready STL download
+- [x] Keep STL conversion server-side and block external file references
 
 ## Verification
 - [x] Add server/API smoke tests

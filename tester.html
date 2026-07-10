@@ -148,6 +148,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .test-score small{font-size:8px;color:var(--dim);font-weight:500}
 .test-run{width:29px;height:29px;border-radius:9px;border:1px solid var(--line-bright);background:var(--panel-3);cursor:pointer;position:absolute;right:13px;bottom:13px;z-index:4;opacity:0;transform:translateY(5px);transition:.16s ease}
 .test-card:hover .test-run{opacity:1;transform:none}
+.test-prompt{position:absolute;left:13px;bottom:13px;z-index:4;border:1px solid var(--line-bright);background:var(--panel-3);border-radius:9px;padding:5px 9px;cursor:pointer;font:9px var(--mono);color:var(--muted);opacity:0;transform:translateY(5px);transition:.16s ease;display:flex;align-items:center;gap:5px}
+.test-card:hover .test-prompt{opacity:1;transform:none}
+.test-card:focus-within .test-prompt{opacity:1;transform:none}
+@media(hover:none){.test-prompt{opacity:1;transform:none}}
+.test-prompt:hover{color:var(--ink);background:var(--panel-2);border-color:var(--inspect-color,var(--line-bright))}
 .test-run:hover{background:var(--acid);color:#111018;border-color:var(--acid)}
 .category-spacer{display:none}
 .job-banner{margin-bottom:16px;border:1px solid rgba(255,182,92,.35);background:rgba(255,182,92,.07);border-radius:15px;padding:13px 15px;display:flex;align-items:center;gap:12px}
@@ -212,14 +217,31 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .modal-head{padding:20px 22px 15px;display:flex;gap:12px;align-items:flex-start;border-bottom:1px solid var(--line)}
 .modal-head h2{font-size:21px;margin:4px 0}.modal-head p{color:var(--muted);font-size:11px;margin:0}
 .close-btn{margin-left:auto;border:1px solid var(--line);background:var(--panel-3);width:34px;height:34px;border-radius:10px;cursor:pointer}
+.catalog-sources{display:flex;gap:7px;padding:14px 20px 0;border-bottom:1px solid var(--line)}
+.catalog-source{border:1px solid transparent;border-radius:9px 9px 0 0;background:transparent;color:var(--muted);padding:9px 11px;font-size:10px;cursor:pointer}
+.catalog-source:hover{color:var(--ink);background:var(--panel-2)}.catalog-source.active{color:var(--acid);border-color:var(--line-bright);border-bottom-color:#17151f;background:#17151f}
 .catalog-search{padding:16px 20px 10px;display:flex;gap:8px}
 .catalog-search input{flex:1;border:1px solid var(--line-bright);background:#100f16;color:var(--ink);border-radius:12px;padding:12px 14px;font-size:13px}
 .catalog-meta{padding:0 21px 10px;color:var(--muted);font:9px var(--mono)}
 .catalog-list{overflow:auto;padding:0 12px 16px}
 .catalog-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:12px 10px;border-bottom:1px solid var(--line);border-radius:11px}
 .catalog-row:hover{background:var(--panel-2)}
-.catalog-row b{font-size:12px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.catalog-row .slug{font:9px var(--mono);color:var(--muted);margin-top:4px}.agent-badge{display:inline-block;margin-left:6px;padding:2px 5px;border-radius:5px;background:rgba(107,220,139,.1);color:var(--good);font:8px var(--mono);vertical-align:1px}.catalog-price{font:9px/1.5 var(--mono);text-align:right;color:var(--muted);white-space:nowrap}.catalog-price strong{color:var(--good)}
+.catalog-row b{font-size:12px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.catalog-row .slug{font:9px var(--mono);color:var(--muted);margin-top:4px}.source-badge{display:inline-block;margin-left:6px;padding:2px 5px;border-radius:5px;background:rgba(66,215,200,.1);color:var(--cyan);font:8px var(--mono);vertical-align:1px}.agent-badge{display:inline-block;margin-left:6px;padding:2px 5px;border-radius:5px;background:rgba(107,220,139,.1);color:var(--good);font:8px var(--mono);vertical-align:1px}.catalog-price{font:9px/1.5 var(--mono);text-align:right;color:var(--muted);white-space:nowrap}.catalog-price strong{color:var(--good)}
 .tiny-add{border:1px solid var(--line-bright);background:var(--panel-3);border-radius:9px;padding:8px 11px;cursor:pointer;font-size:10px}.tiny-add:hover{background:var(--acid);color:#101014;border-color:var(--acid)}
+.manual-correctness{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.manual-correctness span{font:9px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.6px}.manual-correctness input{width:64px;border:1px solid var(--line-bright);background:#100f16;color:var(--ink);border-radius:9px;padding:7px 9px;font:800 18px var(--mono);text-align:center}
+/* Manual entry: model form + result modal */
+.manual-model-form{padding:20px;display:grid;gap:14px}
+.manual-form-hint{color:var(--muted);font-size:11px;line-height:1.55;margin:0}
+.manual-field{display:grid;gap:6px}
+.manual-field>span{font:9px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.manual-field input,.manual-field select,.manual-field textarea{border:1px solid var(--line-bright);background:#100f16;color:var(--ink);border-radius:12px;padding:11px 14px;font-size:13px;font-family:var(--sans);width:100%}
+.manual-field textarea{resize:vertical;line-height:1.5}
+.manual-output-field{flex:1;display:flex;flex-direction:column}
+.manual-output{min-height:200px;font:12px/1.5 var(--mono) !important;tab-size:2}
+.manual-meta-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.manual-result-body{padding:16px 20px 20px;overflow:auto;display:flex;flex-direction:column;gap:12px;flex:1}
+.source-badge.manual{background:rgba(255,182,92,.12);color:var(--amber)}
+@media(max-width:590px){.manual-meta-row{grid-template-columns:1fr}}
 .inspector{width:min(1440px,97vw);height:min(850px,94vh)}
 .inspector-head{padding:14px 18px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
 .inspector-badge{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:color-mix(in srgb,var(--inspect-color),transparent 86%);color:var(--inspect-color);font:800 19px var(--mono)}
@@ -232,6 +254,15 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .artifact-frame{width:100%;height:100%;border:0;background:#fff;display:block}
 .artifact-pre{width:100%;height:100%;margin:0;overflow:auto;padding:22px;color:#d8d4df;font:11px/1.65 var(--mono);white-space:pre-wrap;word-break:break-word}
 .runtime-alert{position:absolute;left:14px;right:14px;top:14px;background:rgba(81,18,25,.94);border:1px solid var(--bad);border-radius:10px;padding:10px 12px;color:#ffc5c5;font:10px var(--mono);z-index:2;display:none}
+.play-cta{position:absolute;inset:0;z-index:3;display:grid;place-items:center;padding:28px;background:radial-gradient(circle at center,rgba(20,18,30,.55),rgba(8,7,12,.92));backdrop-filter:blur(2px)}
+.play-cta-card{width:min(420px,92%);border:1px solid var(--line-bright);background:rgba(18,16,26,.96);border-radius:18px;padding:22px 22px 18px;text-align:center;box-shadow:var(--shadow)}
+.play-cta-card h3{margin:0 0 8px;font-size:18px}
+.play-cta-card p{margin:0 0 16px;color:var(--muted);font-size:12px;line-height:1.5}
+.play-cta-card .primary-btn{width:100%;justify-content:center}
+.play-cta-card .ghost{margin-top:10px;border:0;background:transparent;color:var(--muted);font-size:11px;cursor:pointer}
+.play-cta-card .ghost:hover{color:var(--ink)}
+.tab-btn.play-tab{background:color-mix(in srgb,var(--acid),transparent 88%);color:var(--acid);border:1px solid color-mix(in srgb,var(--acid),transparent 55%)}
+.tab-btn.play-tab:hover{background:var(--acid);color:#101014}
 .score-panel{border-left:1px solid var(--line);background:#17151f;overflow:auto;padding:18px}
 .score-panel h3{font-size:14px;margin:0 0 5px}.score-panel .measure{font-size:10.5px;color:var(--muted);line-height:1.5;margin-bottom:17px}
 .rubric-list{display:grid;gap:7px}
@@ -248,6 +279,33 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .result-meta{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:15px}.result-meta div{background:#111017;border-radius:8px;padding:8px}.result-meta span{display:block;font:8px var(--mono);color:var(--muted);text-transform:uppercase}.result-meta b{display:block;font:10px var(--mono);margin-top:4px;overflow:hidden;text-overflow:ellipsis}
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);z-index:120;background:var(--ink);color:#111018;border-radius:999px;padding:11px 17px;font-size:11px;font-weight:750;opacity:0;pointer-events:none;transition:.22s ease;box-shadow:var(--shadow)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
+/* prompt blueprint viewer */
+.prompt-modal{width:min(920px,97vw);height:min(840px,94vh)}
+.prompt-body{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.blueprint{display:flex;flex-direction:column;height:100%;overflow:auto;background:#0b0a0f}
+.bp-head{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:11px;padding:13px 20px;background:#121118;border-bottom:1px solid var(--line)}
+.bp-kind{font:800 9px var(--mono);text-transform:uppercase;letter-spacing:.8px;padding:4px 8px;border-radius:7px;background:color-mix(in srgb,var(--bp-color,#8b7cff),transparent 84%);color:var(--bp-color,#8b7cff)}
+.bp-head h3{font-size:14px;margin:0}
+.bp-params{margin-left:auto;font:9px var(--mono);color:var(--muted);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bp-copy{border:1px solid var(--line-bright);background:var(--panel-3);border-radius:9px;padding:7px 12px;cursor:pointer;font-size:10px;color:var(--ink);white-space:nowrap}
+.bp-copy:hover{background:var(--acid);color:#101014;border-color:var(--acid)}
+.bp-note{margin:16px 20px 0;font:10.5px/1.55 var(--mono);color:var(--muted);background:var(--panel-2);border:1px solid var(--line);border-radius:11px;padding:12px 14px}
+.bp-section{margin:18px 20px 4px}
+.bp-label{font:700 9px var(--mono);text-transform:uppercase;letter-spacing:.9px;color:var(--dim);margin-bottom:9px;display:flex;align-items:center;gap:8px}
+.bp-label .bp-count{color:var(--muted);font-weight:500}
+.bp-msg{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:10px;background:var(--panel)}
+.bp-msg-head{display:flex;align-items:center;gap:8px;padding:8px 13px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+.bp-role{font:800 9px var(--mono);text-transform:uppercase;letter-spacing:.7px;padding:3px 8px;border-radius:6px}
+.bp-role.system{background:rgba(123,124,255,.16);color:#9b9cff}
+.bp-role.user{background:rgba(232,255,101,.14);color:var(--acid)}
+.bp-role.tool{background:rgba(66,215,200,.14);color:var(--cyan)}
+.bp-msg pre{margin:0;padding:16px;overflow:auto;max-height:440px;color:#d8d4df;font:11px/1.65 var(--mono);white-space:pre-wrap;word-break:break-word}
+.bp-tool{padding:9px 13px;border:1px solid var(--line);border-radius:10px;margin-bottom:7px;background:var(--panel-2)}
+.bp-tool-head{display:flex;gap:11px;align-items:baseline}
+.bp-tool b{font:800 11px var(--mono);color:var(--ink);white-space:nowrap}
+.bp-tool span{font-size:10.5px;color:var(--muted);line-height:1.4}
+.bp-tool-schema{margin:8px 0 0;padding:10px 12px;overflow:auto;max-height:160px;color:#9b99a8;font:9.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;background:#0b0a0f;border:1px solid var(--line);border-radius:8px}
+.bp-empty{padding:40px;text-align:center;color:var(--muted);font-size:12px}
 .pop{position:fixed;pointer-events:none;z-index:130;font-size:23px;animation:pop 900ms ease-out forwards}
 @keyframes pop{to{transform:translateY(-80px) rotate(28deg) scale(1.4);opacity:0}}
 .present-exit{display:none;position:fixed;right:17px;top:15px;z-index:90;border:1px solid var(--line-bright);background:rgba(12,11,18,.8);backdrop-filter:blur(8px);border-radius:10px;padding:8px 11px;cursor:pointer;color:var(--muted);font-size:10px}
@@ -266,7 +324,7 @@ body.presenting .suite-bar{margin-top:18px}
 body.presenting .compare-header,body.presenting .leader-header{margin-top:0}
 body.presenting .compare-overview{grid-template-columns:420px 1fr}
 @media(max-width:1200px){.test-grid{grid-template-columns:repeat(3,minmax(190px,1fr))}.model-hero{grid-template-columns:1fr}.metric-stack{grid-template-columns:repeat(3,1fr)}.metric-card.wide{grid-column:auto}.compare-overview,.leader-grid{grid-template-columns:1fr}.method-card{position:static}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(340px,1fr))}}
-@media(max-width:900px){:root{--sidebar:280px}.app-shell{display:block}.sidebar{position:fixed;left:0;transform:translateX(-102%);transition:.25s ease;box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:none}.mobile-menu{display:block}.topbar{padding:0 16px}.view{padding:20px 16px 40px}.test-grid{grid-template-columns:repeat(2,minmax(170px,1fr))}.inspector-body{grid-template-columns:1fr}.score-panel{border-left:0;border-top:1px solid var(--line);max-height:46vh}.inspector{height:96vh}.artifact-panel{min-height:44vh}.compare-header,.leader-header{align-items:flex-start;flex-direction:column}.compare-header p,.leader-header p{text-align:left;margin:0}.modal-backdrop{padding:8px}.sidebar-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:19}body.sidebar-open .sidebar-scrim{display:block}}
+@media(max-width:900px){:root{--sidebar:280px}.app-shell{display:block}.sidebar{position:fixed;left:0;transform:translateX(-102%);transition:.25s ease;box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:none}.mobile-menu{display:block}.topbar{padding:0 16px}.view{padding:20px 16px 40px}.test-grid{grid-template-columns:repeat(2,minmax(170px,1fr))}.inspector-body{grid-template-columns:1fr}.score-panel{border-left:0;border-top:1px solid var(--line);max-height:46vh}.inspector{height:96vh}.prompt-modal{height:96vh;width:100%}.artifact-panel{min-height:44vh}.compare-header,.leader-header{align-items:flex-start;flex-direction:column}.compare-header p,.leader-header p{text-align:left;margin:0}.modal-backdrop{padding:8px}.sidebar-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:19}body.sidebar-open .sidebar-scrim{display:block}}
 @media(max-width:590px){.status-pill{display:none}.view-heading h1{font-size:14px}.top-action span{display:none}.test-grid{grid-template-columns:1fr}.model-hero{display:block}.metric-stack{margin-top:10px;grid-template-columns:1fr 1fr}.metric-card.wide{grid-column:1/-1}.hero-copy h2{font-size:27px}.suite-bar .right{display:none}.catalog-row{grid-template-columns:1fr auto}.catalog-price{display:none}.compare-overview{display:block}.radar-card{margin-bottom:12px}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(300px,1fr))}.leader-grid{display:block}.method-card{margin-top:12px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
 </style>
@@ -307,23 +365,49 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 
 <div class="modal-backdrop" id="catalogModal" role="dialog" aria-modal="true" aria-labelledby="catalogTitle">
   <div class="modal">
-    <div class="modal-head"><div><span class="eyebrow">OpenRouter catalog</span><h2 id="catalogTitle">Add a model specimen</h2><p>Search the live catalog, compare pricing, then pin a model to your roster.</p></div><button class="close-btn" data-close="catalogModal" aria-label="Close">×</button></div>
+    <div class="modal-head"><div><span class="eyebrow" id="catalogEyebrow">OpenRouter catalog</span><h2 id="catalogTitle">Add a model specimen</h2><p id="catalogDescription">Search the live catalog, compare pricing, then pin a model to your roster.</p></div><button class="close-btn" data-close="catalogModal" aria-label="Close">×</button></div>
+    <div class="catalog-sources"><button class="catalog-source active" data-catalog-source="openrouter">OpenRouter catalog</button><button class="catalog-source" data-catalog-source="lm-studio">LM Studio local</button><button class="catalog-source" data-catalog-source="manual">Manual / external</button></div>
     <div class="catalog-search"><input id="catalogSearch" type="search" placeholder="Search model name or paste provider/model-id" autocomplete="off"><button class="primary-btn" id="addExactBtn">Add exact ID</button></div>
     <div class="catalog-meta" id="catalogMeta">Loading live catalog...</div>
     <div class="catalog-list" id="catalogList"></div>
   </div>
 </div>
 
+<div class="modal-backdrop" id="manualResultModal" role="dialog" aria-modal="true" aria-labelledby="manualResultTitle">
+  <div class="modal">
+    <div class="modal-head"><div><span class="eyebrow">Manual entry</span><h2 id="manualResultTitle">Document a result</h2><p>You ran this model yourself. Paste the output, then score it with the rubric.</p></div><button class="close-btn" data-close="manualResultModal" aria-label="Close">×</button></div>
+    <div class="manual-result-body">
+      <label class="manual-field"><span>Test</span><select id="manualResultTest" class="select-control"></select></label>
+      <p class="manual-form-hint" id="manualResultHint"></p>
+      <label class="manual-field manual-output-field"><span>Model output · paste here</span><textarea id="manualResultOutput" class="manual-output" placeholder="Paste the full output the model produced..." spellcheck="false"></textarea></label>
+      <div class="manual-meta-row">
+        <label class="manual-field"><span>Cost in $ (optional)</span><input id="manualResultCost" type="number" step="0.0001" min="0" placeholder="e.g. 0.05"></label>
+        <label class="manual-field"><span>Duration in seconds (optional)</span><input id="manualResultDuration" type="number" step="1" min="0" placeholder="e.g. 42"></label>
+      </div>
+      <label class="manual-field"><span>Notes (optional)</span><textarea id="manualResultNotes" placeholder="How did it go? What did you run it through?" rows="2"></textarea></label>
+      <button class="primary-btn" id="manualResultSave">Save and score</button>
+    </div>
+  </div>
+</div>
 <div class="modal-backdrop" id="inspectorModal" role="dialog" aria-modal="true" aria-labelledby="inspectorHeading">
   <div class="modal inspector" id="inspectorShell">
     <div class="inspector-head" id="inspectorHead"></div>
     <div class="inspector-tabs">
       <button class="tab-btn active" data-inspector-tab="artifact">Artifact</button>
       <button class="tab-btn" data-inspector-tab="raw">Raw output</button>
+      <button class="tab-btn" data-inspector-tab="prompt">Prompt</button>
       <span style="flex:1"></span>
+      <button class="tab-btn play-tab" id="openArtifactTab" hidden title="Open the playable artifact in a full browser tab">↗ Open in browser</button>
       <button class="tab-btn" id="downloadArtifact">↓ Download</button>
     </div>
     <div class="inspector-body"><div class="artifact-panel" id="artifactPanel"></div><aside class="score-panel" id="scorePanel"></aside></div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="promptModal" role="dialog" aria-modal="true" aria-labelledby="promptHeading">
+  <div class="modal prompt-modal">
+    <div class="inspector-head" id="promptHead"></div>
+    <div class="prompt-body" id="promptBody"></div>
   </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -332,9 +416,13 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 "use strict";
 const $=id=>document.getElementById(id);
 const state={
-  config:null,models:[],results:[],catalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
-  inspectorId:null,inspectorResult:null,inspectorTab:"artifact",compareTestId:"halo",filter:"all",catalogLoaded:false
+  config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
+  inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",
+  promptBlueprints:{}
 };
+// Expose state on window for local debugging and Playwright checks.
+// The studio is loopback-only, so this is a dev affordance, not a leak.
+if(typeof window!=="undefined") window.state=state;
 const detailCache=new Map();
 const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
 const formatMoney=value=>Number(value||0)<.0001?"<$0.0001":"$"+Number(value||0).toFixed(4);
@@ -377,11 +465,11 @@ function renderGlobalStatus(){
 }
 function renderRoster(){
   const list=$("modelList");
-  if(!state.models.length){list.innerHTML=`<div class="empty-roster"><b>No specimens yet.</b><br>Use the + button to add your first OpenRouter model.</div>`;return}
+  if(!state.models.length){list.innerHTML=`<div class="empty-roster"><b>No specimens yet.</b><br>Use the + button to add an OpenRouter or LM Studio model.</div>`;return}
   list.innerHTML=state.models.map(model=>{
     const stats=modelStats(model.id),active=Number(model.id)===Number(state.activeModelId),compared=state.compareIds.includes(Number(model.id));
     return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}">
-      <i class="model-swatch"></i><div><div class="model-name">${escapeHtml(model.display_name)}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div></div>
+      <i class="model-swatch"></i><div><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div></div>
       <div class="model-score">${stats.average??"··"}<small>${stats.scored.length}/7</small></div>
       <button class="compare-toggle ${compared?"on":""}" data-compare-id="${model.id}" title="${compared?"Remove from":"Add to"} comparison">${compared?"✓":"+"}</button>
     </div>`}).join("");
@@ -410,13 +498,13 @@ async function reorderModels(sourceId,targetId){
 }
 function renderWorkbench(){
   const root=$("workbenchView"),model=activeModel();
-  if(!model){root.innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">M+</div><span class="eyebrow">Your proving ground is ready</span><h2>Add the first model specimen</h2><p>Build a roster from the live OpenRouter catalog, then send any model through the same fixed seven-test battery.</p><button class="primary-btn" data-open-catalog>Add a model</button></div></div>`;bindCommon(root);return}
+  if(!model){root.innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">M+</div><span class="eyebrow">Your proving ground is ready</span><h2>Add the first model specimen</h2><p>Build a roster from OpenRouter or a local LM Studio server, then send any model through the same fixed seven-test battery.</p><button class="primary-btn" data-open-catalog>Add a model</button></div></div>`;bindCommon(root);return}
   const stats=modelStats(model.id),activeJob=state.jobs.find(job=>(job.status==="running"||job.status==="queued"||job.status==="cancelling")&&job.items.some(item=>Number(item.modelId)===Number(model.id)&&(item.status==="running"||item.status==="queued")));
   const tests=state.config.tests.filter(test=>state.filter==="all"||test.category.toLowerCase()===state.filter);
   root.innerHTML=`
     <div class="job-banner ${activeJob?"":"hidden"}"><div class="job-spinner"></div><div class="job-copy"><b>${activeJob?escapeHtml(activeJob.status==="cancelling"?"Cancelling safely":activeJob.current?.phase||"Queued for benchmark"):""}</b><div>${activeJob?escapeHtml((activeJob.current?.model||model.display_name)+" · "+(activeJob.current?.test||"waiting for runner")):""}</div></div><div class="job-count">${activeJob?activeJob.done+" / "+activeJob.total:""}</div>${activeJob?`<button class="job-cancel" data-cancel-job="${activeJob.id}">Cancel queue</button>`:""}</div>
     <div class="model-hero" style="--model-color:${escapeHtml(model.color)}">
-      <article class="hero-card"><div class="hero-copy"><div class="provider">${escapeHtml(model.provider)} specimen · season 01</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||!state.config.keyConfigured?"disabled":""}>${activeJob?"Suite running...":"Run all 7 tests"}</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button></div></div></article>
+      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · season 01</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${activeJob?"Suite running...":model.source==="manual"?"Document results":"Run all 7 tests"}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button></div></div></article>
       <div class="metric-stack">
         <article class="metric-card"><div class="metric-label">Average score</div><div class="metric-value">${stats.average??"··"}<small> / 100</small></div></article>
         <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / 7</small></div></article>
@@ -426,12 +514,14 @@ function renderWorkbench(){
     <div class="suite-bar"><div><span class="eyebrow">Fixed battery · 70 correctness + 30 quality</span><h3>Seven capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
     <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>`;
   bindCommon(root);
-  root.querySelector("[data-run-suite]")?.addEventListener("click",()=>runBenchmarks([model.id],state.config.tests.map(test=>test.id)));
+  root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{if(model.source==="manual")openDocumentResult();else runBenchmarks([model.id],state.config.tests.map(test=>test.id))});
+  root.querySelector("[data-document-result]")?.addEventListener("click",()=>openDocumentResult());
   root.querySelector("[data-toggle-active-compare]")?.addEventListener("click",()=>toggleCompare(Number(model.id)));
   root.querySelector("[data-cancel-job]")?.addEventListener("click",()=>cancelJob(activeJob.id));
   root.querySelectorAll("[data-filter]").forEach(button=>button.addEventListener("click",()=>{state.filter=button.dataset.filter;renderWorkbench()}));
-  root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run"))openLatestResult(model.id,card.dataset.testId)}));
-  root.querySelectorAll(".test-run").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();runBenchmarks([model.id],[button.dataset.runTest])}));
+  root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run")&&!event.target.closest(".test-prompt"))openLatestResult(model.id,card.dataset.testId)}));
+  root.querySelectorAll(".test-run").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();if(model.source==="manual")openDocumentResult(button.dataset.runTest);else runBenchmarks([model.id],[button.dataset.runTest])}));
+  root.querySelectorAll(".test-prompt").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();openPrompt(button.dataset.promptTest)}));
 }
 function renderTestCard(model,test){
   const result=latestResult(model.id,test.id),[label,statusClass]=statusLabel(result),score=result?.scored?result.score:"··";
@@ -439,12 +529,15 @@ function renderTestCard(model,test){
     <div class="test-top"><span class="test-number">TEST ${String(test.order).padStart(2,"0")} · ${escapeHtml(test.category)}</span><span class="test-icon">${escapeHtml(test.icon)}</span></div>
     <h4>${escapeHtml(test.name)}</h4><p>${escapeHtml(test.description)}</p>
     <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span><span class="test-score">${score}<small>/100</small></span></div>
+    <button class="test-prompt" data-prompt-test="${test.id}" title="See the exact prompt this model gets">▤ prompt</button>
     <button class="test-run" data-run-test="${test.id}" title="Run only ${escapeHtml(test.name)}" ${result?.status==="running"||result?.status==="queued"?"disabled":""}>▶</button>
   </article>`;
 }
 function bindCommon(root){root.querySelectorAll("[data-open-catalog]").forEach(button=>button.addEventListener("click",openCatalog))}
+function canRunModel(model){return model&&model.source!=="manual"&&(model.source==="lm-studio"||Boolean(state.config.keyConfigured))}
 async function runBenchmarks(modelIds,testIds){
-  if(!state.config.keyConfigured){toast("OpenRouter key is not configured");return}
+  const unavailable=modelIds.map(modelById).find(model=>!canRunModel(model));
+  if(unavailable){toast("OpenRouter key is not configured for this model");return}
   try{const job=await api("/api/jobs",{method:"POST",body:JSON.stringify({modelIds,testIds})});state.jobs.unshift(job);toast(`${job.total} test${job.total===1?"":"s"} queued`);await refreshResults();render();schedulePoll()}
   catch(error){toast(error.message)}
 }
@@ -509,7 +602,7 @@ function renderLeaderboard(){
 }
 function renderLeaderRow(model,index){
   const stats=modelStats(model.id);
-  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=result?.scored?Number(result.score):0;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score}" title="${escapeHtml(test.name)}: ${result?.scored?score:"pending"}"></i>`}).join("")}</div></td><td>${stats.scored.length}/7 ${stats.official?"· official":"· partial"}</td><td class="leader-total ${stats.average==null?"pending":""}">${stats.average??"··"}</td></tr>`;
+  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=result?.scored?Number(result.score):0;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score}" title="${escapeHtml(test.name)}: ${result?.scored?score:"pending"}"></i>`}).join("")}</div></td><td>${stats.scored.length}/7 ${stats.official?"· official":"· partial"}</td><td class="leader-total ${stats.average==null?"pending":""}">${stats.average??"··"}</td></tr>`;
 }
 async function openLatestResult(modelId,testId){
   const result=latestResult(modelId,testId);
@@ -532,56 +625,247 @@ function cleanOutput(raw,type){
   return value;
 }
 function injectSandbox(html){
-  const csp=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
+  // script-src allows only the pinned Three.js CDN used by Halo Arena / Tactical Grid.
+  // connect-src stays 'none' so generated code still cannot fetch, XHR, or open sockets.
+  // Keep this host in sync with THREE_JS_CDN in benchmark-config.mjs.
+  const csp=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
   const hook=`<script>(function(){function r(t,m){try{parent.postMessage({__pgArtifactError:true,type:t,msg:String(m)},'*')}catch(e){}}window.addEventListener('error',function(e){r('error',(e.message||'error')+' line '+e.lineno)});window.addEventListener('unhandledrejection',function(e){r('promise',e.reason&&e.reason.message||e.reason)});var c=console.error;console.error=function(){r('console',Array.prototype.join.call(arguments,' '));c.apply(console,arguments)}})();<\/script>`;
   if(/<head[^>]*>/i.test(html))return html.replace(/<head[^>]*>/i,match=>match+csp+hook);
   if(/<html[^>]*>/i.test(html))return html.replace(/<html[^>]*>/i,match=>match+`<head>${csp}${hook}</head>`);
   return csp+hook+html;
 }
+/* ---------------- exact prompt viewer ---------------- */
+// buildPromptBlueprint lives server-side (/api/tests/prompts). These helpers
+// render that exact payload so Matt can see the literal bytes a model received.
+function blueprintJson(testId){
+  const b=state.promptBlueprints?.[testId];
+  if(!b) return "";
+  // Mirror the actual request body shape: temperature, max_tokens / tool_choice,
+  // and tools all live at the top level. `model`, `stream`, and `stream_options`
+  // are runtime transport fields (not part of the prompt) so they are omitted.
+  const body={ messages:b.messages.map(message=>({role:message.role,content:message.content})) };
+  if(b.tools&&b.tools.length) body.tools=b.tools;
+  body.temperature=0;
+  if(b.kind==="simple"){ if(b.params?.max_tokens!=null) body.max_tokens=b.params.max_tokens; }
+  else body.tool_choice="auto";
+  return JSON.stringify(body,null,2);
+}
+function fallbackCopy(text){const ta=document.createElement("textarea");ta.value=text;ta.style.position="fixed";ta.style.opacity="0";document.body.appendChild(ta);ta.select();try{document.execCommand("copy");toast("Prompt copied as JSON")}catch{toast("Copy failed - select the text manually")}finally{ta.remove()}}
+function renderPromptBlueprint(test){
+  const b=state.promptBlueprints?.[test?.id];
+  if(!b) return `<div class="bp-empty">Prompt details are unavailable for this test.</div>`;
+  const params=Object.entries(b.params).map(([key,value])=>`${escapeHtml(key)} ${escapeHtml(String(value))}`).join("  ·  ");
+  const messages=b.messages.map(message=>
+    `<div class="bp-msg"><div class="bp-msg-head"><span class="bp-role ${escapeHtml(message.role)}">${escapeHtml(message.role)}</span></div><pre>${escapeHtml(message.content)}</pre></div>`
+  ).join("");
+  const tools=b.tools.length
+    ? `<div class="bp-section"><div class="bp-label">Tools offered to the model <span class="bp-count">${b.tools.length}</span></div>${b.tools.map(tool=>`<div class="bp-tool"><div class="bp-tool-head"><b>${escapeHtml(tool.function.name)}</b><span>${escapeHtml(tool.function.description)}</span></div><pre class="bp-tool-schema">${escapeHtml(JSON.stringify(tool.function.parameters,null,2))}</pre></div>`).join("")}</div>`
+    : "";
+  const heading=`${escapeHtml(test.name)} · ${b.kind==="agent"?"initial prompt (seed)":"prompt"}`;
+  return `<div class="blueprint" style="--bp-color:${escapeHtml(test.accent)}">
+    <div class="bp-head">
+      <span class="bp-kind">${escapeHtml(b.kind)}</span>
+      <h3>${heading}</h3>
+      <span class="bp-params">${escapeHtml(params)}</span>
+      <button class="bp-copy" data-copy-blueprint="${escapeHtml(test.id)}" title="Copy the request body as JSON">⧉ Copy</button>
+    </div>
+    <div class="bp-note">${escapeHtml(b.note)}</div>
+    ${tools}
+    <div class="bp-section"><div class="bp-label">Messages sent to the model <span class="bp-count">${b.messages.length}</span></div>${messages}</div>
+  </div>`;
+}
+function openPrompt(testId){
+  const test=testById(testId);
+  if(!test) return;
+  $("promptHead").innerHTML=`<div class="inspector-badge" style="--bp-color:${escapeHtml(test.accent)};background:color-mix(in srgb,${escapeHtml(test.accent)},transparent 86%);color:${escapeHtml(test.accent)}">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="promptHeading">${escapeHtml(test.name)} · prompt</h2><div>${escapeHtml(test.tier)} test · ${escapeHtml(test.measures)}</div></div><button class="close-btn" data-close="promptModal" aria-label="Close">×</button>`;
+  $("promptHead").querySelector("[data-close]").addEventListener("click",()=>closeModal("promptModal"));
+  $("promptBody").innerHTML=renderPromptBlueprint(test);
+  openModal("promptModal");
+  $("promptHead").querySelector("[data-close]")?.focus();
+}
+function canPlayHtmlArtifact(result,test){
+  return test.outputType==="html" && result.status==="complete" && String(result.output||"").trim().length>0;
+}
+function openArtifactInBrowser(resultId){
+  const url=`/api/results/${Number(resultId)}/play`;
+  const win=window.open(url,"_blank","noopener,noreferrer");
+  if(!win){toast("Popup blocked. Allow popups for this site, then try again.");return}
+  toast("Opened playable artifact in a new tab");
+}
 function renderInspector(){
   const result=state.inspectorResult,test=testById(result.test_id),model=modelById(result.model_id),shell=$("inspectorShell");
   shell.style.setProperty("--inspect-color",test.accent);
-  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)}</h2><div>${escapeHtml(result.status)} · ${formatTime(result.duration_ms)} · ${formatMoney(result.usage?.cost||0)} · ${escapeHtml(result.finish_reason||"complete")}</div></div><div class="inspector-score"><b>${result.scored?result.score:"··"}</b><span>${result.scored?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
+  const downloadButton=$("downloadArtifact"),isStl=test.outputType==="openscad";
+  downloadButton.textContent=isStl?(state.stlDownloadBusy?"◌ Generating STL…":"↓ Download STL"):"↓ Download";
+  downloadButton.title=isStl?"Download a Bambu Studio-ready STL":"Download artifact source";
+  downloadButton.disabled=isStl&&state.stlDownloadBusy;downloadButton.setAttribute("aria-busy",String(isStl&&state.stlDownloadBusy));
+  const openButton=$("openArtifactTab"),playable=canPlayHtmlArtifact(result,test);
+  openButton.hidden=!playable;
+  openButton.disabled=!playable;
+  openButton.onclick=playable?()=>openArtifactInBrowser(result.id):null;
+  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · ${formatTime(result.duration_ms)} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div><div class="inspector-score"><b>${result.scored?result.score:"··"}</b><span>${result.scored?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
   $("inspectorHead").querySelector("[data-close]").addEventListener("click",()=>closeModal("inspectorModal"));
   document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.classList.toggle("active",button.dataset.inspectorTab===state.inspectorTab));
   renderArtifactPanel(result,test);renderScorePanel(result,test);
 }
 function renderArtifactPanel(result,test){
   const panel=$("artifactPanel"),output=cleanOutput(result.output,test.outputType);
+  if(state.inspectorTab==="prompt"){panel.innerHTML=renderPromptBlueprint(test);return}
   if(state.inspectorTab==="raw")panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(result.output)}</pre>`;
-  else if(test.outputType==="html")panel.innerHTML=`<div class="runtime-alert" id="runtimeAlert"></div><iframe class="artifact-frame" id="artifactFrame" sandbox="allow-scripts allow-pointer-lock" title="${escapeHtml(test.name)} artifact"></iframe>`;
+  else if(test.outputType==="html"){
+    const playable=canPlayHtmlArtifact(result,test);
+    panel.innerHTML=`<div class="runtime-alert" id="runtimeAlert"></div>
+      ${playable?`<div class="play-cta" id="playCta"><div class="play-cta-card">
+        <h3>Play this in a real browser tab</h3>
+        <p>FPS and tactics games need full-screen mouse lock and keyboard focus. The tiny modal preview cannot do that reliably.</p>
+        <button class="primary-btn" id="playCtaButton" type="button">↗ Open in browser</button>
+        <button class="ghost" id="playCtaPreview" type="button">Show tiny preview anyway</button>
+      </div></div>`:""}
+      <iframe class="artifact-frame" id="artifactFrame" sandbox="allow-scripts allow-pointer-lock" title="${escapeHtml(test.name)} artifact" ${playable?"hidden":""}></iframe>`;
+    if(playable){
+      $("playCtaButton").addEventListener("click",()=>openArtifactInBrowser(result.id));
+      $("playCtaPreview").addEventListener("click",()=>{
+        $("playCta").hidden=true;
+        const frame=$("artifactFrame");
+        frame.hidden=false;
+        frame.srcdoc=injectSandbox(output);
+      });
+    }else if(state.inspectorTab==="artifact"){
+      $("artifactFrame").srcdoc=injectSandbox(output);
+    }
+  }
   else panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(output)}</pre>`;
-  if(state.inspectorTab==="artifact"&&test.outputType==="html")$("artifactFrame").srcdoc=injectSandbox(output);
 }
 function renderScorePanel(result,test){
-  const rubric=result.rubric||{},checked=new Set(rubric.checked||[]),agent=test.tier==="agent",baseCorrectness=agent?Number(result.correctness||0):test.checks.reduce((sum,check,index)=>sum+(checked.has(index)?check.points:0),0),quality=result.scored?Number(result.quality||0):Number(rubric.quality||0);
+  const rubric=result.rubric||{},checked=new Set(rubric.checked||[]),agent=test.tier==="agent",manualAgent=agent&&result.source==="manual",baseCorrectness=agent?Number(result.correctness||0):test.checks.reduce((sum,check,index)=>sum+(checked.has(index)?check.points:0),0),quality=result.scored?Number(result.quality||0):Number(rubric.quality||0);
   $("scorePanel").innerHTML=`<h3>Score the run</h3><div class="measure">${escapeHtml(test.measures)}</div>
-    ${agent?`<div class="auto-score"><b>${baseCorrectness}/70</b><p>Correctness was measured by the hidden fixture grader. Judge recovery, discipline, and reasoning below.</p></div>`:`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
+    ${agent?(manualAgent?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then judge recovery and reasoning below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness}/70</b><p>Correctness was measured by the hidden fixture grader. Judge recovery, discipline, and reasoning below.</p></div>`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
     <div class="quality-block"><div class="quality-head"><span>Quality and craft</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
     <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
     <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
     <div class="score-actions"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><button class="primary-btn" id="saveScore">Save score</button></div>
     <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b>${quality}/30</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Tokens</span><b>${Number(result.usage?.total_tokens||0).toLocaleString()}</b></div></div>`;
-  const recalc=()=>{const correctness=agent?baseCorrectness:[...document.querySelectorAll("[data-rubric-index]")].reduce((sum,input)=>sum+(input.checked?Number(input.dataset.points):0),0),qualityNow=Number($("qualityRange").value);$("qualityValue").textContent=qualityNow;$("correctnessValue").textContent=correctness+"/70";$("scoreTotal").textContent=correctness+qualityNow;return{correctness,quality:qualityNow}};
-  document.querySelectorAll("[data-rubric-index]").forEach(input=>input.addEventListener("change",recalc));$("qualityRange").addEventListener("input",recalc);
-  $("saveScore").addEventListener("click",async()=>{const scores=recalc(),checkedNow=[...document.querySelectorAll("[data-rubric-index]")].filter(input=>input.checked).map(input=>Number(input.dataset.rubricIndex));try{const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{checked:checkedNow,quality:scores.quality}})});detailCache.delete(result.id);state.inspectorResult={...result,...updated,output:result.output};await refreshResults();render();renderInspector();toast("Score saved") }catch(error){toast(error.message)}});
-  $("rerunTest").addEventListener("click",()=>{closeModal("inspectorModal");runBenchmarks([result.model_id],[result.test_id])});
+  const recalc=()=>{const correctness=agent?(manualAgent?Math.max(0,Math.min(70,Number($("manualCorrectness")?.value??baseCorrectness))):baseCorrectness):[...document.querySelectorAll("[data-rubric-index]")].reduce((sum,input)=>sum+(input.checked?Number(input.dataset.points):0),0),qualityNow=Number($("qualityRange").value);$("qualityValue").textContent=qualityNow;$("correctnessValue").textContent=correctness+"/70";$("scoreTotal").textContent=correctness+qualityNow;return{correctness,quality:qualityNow}};
+  document.querySelectorAll("[data-rubric-index]").forEach(input=>input.addEventListener("change",recalc));$("qualityRange").addEventListener("input",recalc);if(manualAgent)$("manualCorrectness")?.addEventListener("input",recalc);
+  $("saveScore").addEventListener("click",async()=>{if(manualAgent){const cv=$("manualCorrectness")?.value;if(cv===""||cv==null||Number.isNaN(Number(cv))){toast("Enter the correctness score first");$("manualCorrectness")?.focus();return;}}const scores=recalc(),checkedNow=[...document.querySelectorAll("[data-rubric-index]")].filter(input=>input.checked).map(input=>Number(input.dataset.rubricIndex));try{const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{checked:checkedNow,quality:scores.quality}})});detailCache.delete(result.id);state.inspectorResult={...result,...updated,output:result.output};await refreshResults();render();renderInspector();toast("Score saved") }catch(error){toast(error.message)}});
+  $("rerunTest").addEventListener("click",()=>{closeModal("inspectorModal");const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")openDocumentResult(result.test_id);else runBenchmarks([result.model_id],[result.test_id])});
 }
-function downloadCurrentArtifact(){
-  const result=state.inspectorResult;if(!result)return;const test=testById(result.test_id),model=modelById(result.model_id),extensions={html:"html",openscad:"scad",text:"txt","agent-log":"txt"},blob=new Blob([cleanOutput(result.output,test.outputType)],{type:"text/plain"}),link=document.createElement("a");link.href=URL.createObjectURL(blob);link.download=`${test.id}__${(model?.openrouter_id||result.model).replace(/[^a-z0-9_.-]+/gi,"-")}__${result.date}.${extensions[test.outputType]||"txt"}`;link.click();URL.revokeObjectURL(link.href);toast("Artifact downloaded")
+async function downloadCurrentArtifact(){
+  const result=state.inspectorResult;if(!result)return;
+  const test=testById(result.test_id),model=modelById(result.model_id),slug=String(model?.openrouter_id||result.model||"model").replace(/[^a-z0-9_.-]+/gi,"-")||"model";
+  if(test.outputType==="openscad"&&state.stlDownloadBusy)return;
+  let objectUrl=null,link=null;
+  try{
+    let blob,filename;
+    if(test.outputType==="openscad"){
+      state.stlDownloadBusy=true;const downloadButton=$("downloadArtifact");downloadButton.disabled=true;downloadButton.setAttribute("aria-busy","true");downloadButton.textContent="◌ Generating STL…";
+      const response=await fetch(`/api/results/${result.id}/stl`);
+      if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||`STL export failed (HTTP ${response.status})`)}
+      blob=await response.blob();
+      const disposition=response.headers.get("Content-Disposition")||"",serverName=disposition.match(/filename="([a-zA-Z0-9_.-]+)"/)?.[1];
+      filename=serverName||`${test.id}__${slug}__${result.date||"result"}.stl`;
+    }else{
+      const extensions={html:"html",text:"txt","agent-log":"txt"};
+      blob=new Blob([cleanOutput(result.output,test.outputType)],{type:"text/plain"});filename=`${test.id}__${slug}__${result.date||"result"}.${extensions[test.outputType]||"txt"}`;
+    }
+    objectUrl=URL.createObjectURL(blob);link=document.createElement("a");link.href=objectUrl;link.download=filename;document.body.appendChild(link);link.click();toast(test.outputType==="openscad"?"STL downloaded for Bambu Studio":"Artifact downloaded");
+  }catch(error){toast(error.message)}
+  finally{
+    link?.remove();if(objectUrl)setTimeout(()=>URL.revokeObjectURL(objectUrl),10_000);
+    if(test.outputType==="openscad"){
+      state.stlDownloadBusy=false;
+      if(state.inspectorResult?.id===result.id){const downloadButton=$("downloadArtifact");downloadButton.disabled=false;downloadButton.setAttribute("aria-busy","false");downloadButton.textContent="↓ Download STL";}
+    }
+  }
 }
-async function openCatalog(){openModal("catalogModal");$("catalogSearch").focus();if(!state.catalogLoaded){try{const payload=await api("/api/catalog");state.catalog=payload.models;state.catalogLoaded=true;renderCatalog()}catch(error){$("catalogMeta").textContent=error.message}}else renderCatalog()}
+async function loadCatalog(source=state.catalogSource){
+  try{
+    if(source==="lm-studio"){const payload=await api("/api/local-catalog");state.localCatalog=payload.models;state.localCatalogLoaded=true}
+    if(source==="openrouter"&&!state.catalogLoaded){const payload=await api("/api/catalog");state.catalog=payload.models;state.catalogLoaded=true}
+    renderCatalog();
+  }catch(error){$("catalogMeta").textContent=error.message;$("catalogList").innerHTML=`<div class="compare-empty"><h3>Catalog unavailable</h3><p>${escapeHtml(error.message)}</p></div>`}
+}
+async function selectCatalogSource(source){
+  state.catalogSource=source;
+  document.querySelectorAll("[data-catalog-source]").forEach(button=>button.classList.toggle("active",button.dataset.catalogSource===source));
+  const manual=source==="manual";
+  const searchWrap=$("catalogSearch").closest(".catalog-search");
+  if(searchWrap)searchWrap.style.display=manual?"none":"";
+  $("catalogMeta").style.display=manual?"none":"";
+  $("catalogEyebrow").textContent=source==="lm-studio"?"LM Studio local catalog":manual?"Manual / external entry":"OpenRouter catalog";
+  $("catalogDescription").textContent=source==="lm-studio"?"Models available in LM Studio stay on this machine and never use your OpenRouter key.":manual?"Add a model you run yourself (API, CLI, or local). No OpenRouter key or queue needed. Document its results manually.":"Search the live catalog, compare pricing, then pin a model to your roster.";
+  $("catalogSearch").placeholder=source==="lm-studio"?"Search available local models or paste a model id":"Search model name or paste provider/model-id";
+  if(manual){renderManualModelForm();return}
+  await loadCatalog(source);
+}
+function renderManualModelForm(){
+  $("catalogList").innerHTML=`<div class="manual-model-form">
+    <p class="manual-form-hint">Add a model you run yourself. It joins the roster like any other, but can't be auto-run through the queue. Document each test result by pasting the output you got.</p>
+    <label class="manual-field"><span>Model name</span><input id="manualName" type="text" placeholder="e.g. Claude Opus 4.5" maxlength="100" autocomplete="off"></label>
+    <label class="manual-field"><span>Provider (optional)</span><input id="manualProvider" type="text" placeholder="e.g. Anthropic" maxlength="60" autocomplete="off"></label>
+    <button class="primary-btn" id="manualAddBtn">+ Add manual model</button>
+  </div>`;
+  $("manualAddBtn").addEventListener("click",async()=>{
+    const name=$("manualName").value.trim();
+    if(!name){toast("Enter a model name");$("manualName").focus();return}
+    const provider=$("manualProvider").value.trim();
+    try{const model=await api("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:name,provider})});await refreshModels();state.activeModelId=model.id;localStorage.setItem("pg_active_model",model.id);closeModal("catalogModal");render();toast(`${model.display_name} added`)}catch(error){toast(error.message)}
+  });
+  $("manualName").focus();
+}
+async function openCatalog(){openModal("catalogModal");$("catalogSearch").focus();await selectCatalogSource(state.catalogSource)}
 function renderCatalog(){
-  const query=$("catalogSearch").value.trim().toLowerCase(),existing=new Set(state.models.map(model=>model.openrouter_id));let matches=state.catalog.filter(model=>!existing.has(model.id)&&(!query||model.id.toLowerCase().includes(query)||model.name.toLowerCase().includes(query)));
+  const source=state.catalogSource,models=source==="lm-studio"?state.localCatalog:state.catalog;
+  const query=$("catalogSearch").value.trim().toLowerCase(),existing=new Set(state.models.filter(model=>model.source===source).map(model=>model.openrouter_id));
+  let matches=models.filter(model=>!existing.has(model.id)&&(!query||model.id.toLowerCase().includes(query)||model.name.toLowerCase().includes(query)));
   const priceRank=model=>model.promptPrice==null||model.completionPrice==null?Number.POSITIVE_INFINITY:model.promptPrice+model.completionPrice;
   if(!query)matches.sort((a,b)=>priceRank(a)-priceRank(b));matches=matches.slice(0,80);
-  $("catalogMeta").textContent=`${state.catalog.length.toLocaleString()} live models · ${matches.length} shown · prices per million tokens`;
-  $("catalogList").innerHTML=matches.length?matches.map(model=>{const pricing=model.promptPrice==null||model.completionPrice==null?`<span>variable pricing</span>`:`<strong>$${(model.promptPrice*1e6).toFixed(2)}</strong> in<br>$${(model.completionPrice*1e6).toFixed(2)} out`;return`<div class="catalog-row"><div><b>${escapeHtml(model.name)}${model.agentReady?`<span class="agent-badge">TOOLS</span>`:""}</b><div class="slug">${escapeHtml(model.id)}</div></div><div class="catalog-price">${pricing}</div><button class="tiny-add" data-add-model="${escapeHtml(model.id)}">+ Add</button></div>`}).join(""):`<div class="compare-empty"><h3>No unpinned model matches</h3><p>Paste an exact provider/model-id above to add it directly.</p></div>`;
-  $("catalogList").querySelectorAll("[data-add-model]").forEach(button=>button.addEventListener("click",()=>addModel(button.dataset.addModel)));
+  $("catalogMeta").textContent=source==="lm-studio"?`${models.length} available local models · ${matches.length} shown · endpoint on this machine`:`${models.length.toLocaleString()} live models · ${matches.length} shown · prices per million tokens`;
+  $("catalogList").innerHTML=matches.length?matches.map(model=>{const pricing=source==="lm-studio"?`<span>local · no usage cost</span>`:model.promptPrice==null||model.completionPrice==null?`<span>variable pricing</span>`:`<strong>$${(model.promptPrice*1e6).toFixed(2)}</strong> in<br>$${(model.completionPrice*1e6).toFixed(2)} out`;return`<div class="catalog-row"><div><b>${escapeHtml(model.name)}${source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:""}${model.agentReady?`<span class="agent-badge">TOOLS</span>`:""}</b><div class="slug">${escapeHtml(model.id)}</div></div><div class="catalog-price">${pricing}</div><button class="tiny-add" data-add-model="${escapeHtml(model.id)}">+ Add</button></div>`}).join(""):`<div class="compare-empty"><h3>${source==="lm-studio"?"No local models available":"No unpinned model matches"}</h3><p>${source==="lm-studio"?"Download a model in LM Studio, load it in the local server, then refresh this catalog.":"Paste an exact provider/model-id above to add it directly."}</p></div>`;
+  $("catalogList").querySelectorAll("[data-add-model]").forEach(button=>button.addEventListener("click",()=>addModel(button.dataset.addModel,source)));
 }
-async function addModel(openrouterId){
-  const catalogModel=state.catalog.find(model=>model.id===openrouterId);
-  try{const model=await api("/api/models",{method:"POST",body:JSON.stringify({openrouterId,displayName:catalogModel?.name||openrouterId.split("/").at(-1),provider:catalogModel?.provider})});await refreshModels();state.activeModelId=model.id;localStorage.setItem("pg_active_model",model.id);closeModal("catalogModal");render();toast(`${model.display_name} added`)}catch(error){toast(error.message)}
+async function addModel(modelId,source=state.catalogSource){
+  const sourceCatalog=source==="lm-studio"?state.localCatalog:state.catalog,catalogModel=sourceCatalog.find(model=>model.id===modelId);
+  try{const model=await api("/api/models",{method:"POST",body:JSON.stringify({source,modelId,openrouterId:modelId,displayName:catalogModel?.name||modelId.split("/").at(-1),provider:catalogModel?.provider})});await refreshModels();state.activeModelId=model.id;localStorage.setItem("pg_active_model",model.id);closeModal("catalogModal");render();toast(`${model.display_name} added`)}catch(error){toast(error.message)}
+}
+function openDocumentResult(prefillTestId){
+  const model=activeModel();
+  if(!model){toast("Select a model first");return}
+  $("manualResultTest").innerHTML=state.config.tests.map(test=>`<option value="${test.id}">${String(test.order).padStart(2,"0")} · ${escapeHtml(test.name)} (${escapeHtml(test.tier)})</option>`).join("");
+  if(prefillTestId)$("manualResultTest").value=prefillTestId;
+  else{const unscored=state.config.tests.find(test=>!latestResult(model.id,test.id));$("manualResultTest").value=unscored?unscored.id:state.config.tests[0].id;}
+  $("manualResultOutput").value="";$("manualResultCost").value="";$("manualResultDuration").value="";$("manualResultNotes").value="";
+  updateManualResultHint();
+  openModal("manualResultModal");
+  setTimeout(()=>$("manualResultOutput").focus(),60);
+}
+function updateManualResultHint(){
+  const test=testById($("manualResultTest")?.value),hint=$("manualResultHint");
+  if(!test||!hint)return;
+  hint.textContent=test.tier==="agent"?"Paste the tool-loop transcript or log. You'll enter the correctness score yourself (no auto-grader runs for manual entries).":"Paste the exact output the model produced for this test (HTML, OpenSCAD, or text). Markdown code fences are stripped automatically.";
+}
+async function saveManualResult(){
+  const model=activeModel();
+  if(!model){toast("Select a model first");return}
+  const btn=$("manualResultSave");
+  if(btn?.dataset.busy)return;
+  if(btn){btn.dataset.busy="1";btn.disabled=true;btn.textContent="Saving...";}
+  const testId=$("manualResultTest").value,output=$("manualResultOutput").value;
+  if(!output.trim()){toast("Paste the model output first");$("manualResultOutput").focus();if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Save and score";}return}
+  const cost=parseFloat($("manualResultCost").value),durationRaw=$("manualResultDuration").value.trim();
+  const durationMs=durationRaw?Math.round(parseFloat(durationRaw)*1000):null;
+  const payload={modelId:model.id,testId,output,notes:$("manualResultNotes").value};
+  if(Number.isFinite(cost)&&cost>0)payload.cost=cost;
+  if(durationMs!=null&&durationMs>0)payload.durationMs=durationMs;
+  try{
+    const created=await api("/api/results",{method:"POST",body:JSON.stringify(payload)});
+    detailCache.delete(created.id);
+    if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Save and score";}
+    closeModal("manualResultModal");
+    await refreshResults();render();
+    state.inspectorId=created.id;state.inspectorResult=created;state.inspectorTab="artifact";renderInspector();openModal("inspectorModal");
+    toast("Result documented · score it now");
+  }catch(error){toast(error.message);if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Save and score";}}
 }
 function openModal(id){$(id).classList.add("open");document.body.style.overflow="hidden"}
 function closeModal(id){$(id).classList.remove("open");if(!document.querySelector(".modal-backdrop.open"))document.body.style.overflow=""}
@@ -596,12 +880,13 @@ function exportResults(){
 async function init(){
   try{
     state.config=await api("/api/config");
+    try{state.promptBlueprints=(await api("/api/tests/prompts")).tests||{}}catch(error){state.promptBlueprints={};console.warn("prompt blueprint load failed",error);toast("Could not load test prompts - viewer will be limited")}
     const savedView=localStorage.getItem("pg_view");if(["workbench","compare","leaderboard"].includes(savedView))state.view=savedView;
     state.activeModelId=Number(localStorage.getItem("pg_active_model"))||null;
     try{state.compareIds=JSON.parse(localStorage.getItem("pg_compare")||"[]").map(Number)}catch{}
     await Promise.all([refreshModels(),refreshResults(),refreshJobs()]);
     if(!state.activeModelId&&state.models.length)state.activeModelId=state.models[0].id;
-    $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured server-side":"OpenRouter key missing";
+    $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio local ready · OpenRouter key missing";
     const phrases=state.config.tests.map(test=>`<b>${String(test.order).padStart(2,"0")}</b>${escapeHtml(test.name)} · ${escapeHtml(test.measures)}`).join(" &nbsp;&nbsp; ");$("tickerTrack").innerHTML=phrases+" &nbsp;&nbsp; "+phrases;
     setView(state.view);schedulePoll();
   }catch(error){$("workbenchView").innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">!</div><h2>Studio could not start</h2><p>${escapeHtml(error.message)}</p></div></div>`;toast(error.message)}
@@ -610,9 +895,12 @@ document.querySelectorAll(".nav-btn").forEach(button=>button.addEventListener("c
 $("addModelBtn").addEventListener("click",openCatalog);$("refreshBtn").addEventListener("click",refreshAll);$("exportBtn").addEventListener("click",exportResults);$("presentBtn").addEventListener("click",()=>document.body.classList.add("presenting"));$("presentExit").addEventListener("click",()=>document.body.classList.remove("presenting"));
 $("mobileMenu").addEventListener("click",()=>document.body.classList.add("sidebar-open"));$("sidebarScrim").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
 document.querySelectorAll("[data-close]").forEach(button=>button.addEventListener("click",()=>closeModal(button.dataset.close)));
+$("manualResultSave").addEventListener("click",saveManualResult);
+$("manualResultTest").addEventListener("change",updateManualResultHint);
 document.querySelectorAll(".modal-backdrop").forEach(backdrop=>backdrop.addEventListener("mousedown",event=>{if(event.target===backdrop)closeModal(backdrop.id)}));
-$("catalogSearch").addEventListener("input",renderCatalog);$("addExactBtn").addEventListener("click",()=>{const value=$("catalogSearch").value.trim();if(value)addModel(value);else toast("Paste a provider/model-id first")});
+$("catalogSearch").addEventListener("input",renderCatalog);document.querySelectorAll("[data-catalog-source]").forEach(button=>button.addEventListener("click",()=>selectCatalogSource(button.dataset.catalogSource)));$("addExactBtn").addEventListener("click",()=>{const value=$("catalogSearch").value.trim();if(value)addModel(value,state.catalogSource);else toast(state.catalogSource==="lm-studio"?"Paste a local LM Studio model id first":"Paste a provider/model-id first")});
 document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEventListener("click",()=>{state.inspectorTab=button.dataset.inspectorTab;renderInspector()}));$("downloadArtifact").addEventListener("click",downloadCurrentArtifact);
+document.addEventListener("click",event=>{const copyBtn=event.target.closest("[data-copy-blueprint]");if(!copyBtn)return;const text=blueprintJson(copyBtn.dataset.copyBlueprint);if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast("Prompt copied as JSON")).catch(()=>fallbackCopy(text));else fallbackCopy(text)});
 window.addEventListener("message",event=>{if(event.data?.__pgArtifactError){const alert=$("runtimeAlert");if(alert){alert.style.display="block";alert.textContent=`Runtime ${event.data.type}: ${event.data.msg}`}}});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"){document.body.classList.remove("presenting","sidebar-open");document.querySelectorAll(".modal-backdrop.open").forEach(modal=>closeModal(modal.id))}});
 document.addEventListener("click",event=>{if(event.target.closest("button,input,select,textarea,a,.model-card,.test-card"))return;const symbols=["✦","◈","✺","◇","+","⌁"],pop=document.createElement("div");pop.className="pop";pop.textContent=symbols[Math.floor(Math.random()*symbols.length)];pop.style.left=event.clientX-8+"px";pop.style.top=event.clientY-8+"px";pop.style.color=["#e8ff65","#42d7c8","#ff7890","#8b7cff"][Math.floor(Math.random()*4)];document.body.appendChild(pop);setTimeout(()=>pop.remove(),900)});
