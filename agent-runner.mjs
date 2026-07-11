@@ -131,7 +131,8 @@ async function chat(messages){
   const res = await fetch(API, {
     method:"POST",
     headers:{ ...(KEY&&!localEndpoint?{"Authorization":"Bearer "+KEY}:{}), "Content-Type":"application/json" },
-    signal: AbortSignal.timeout(180000),
+    // Per-step LLM call timeout. Frontier models may think for several minutes per tool turn.
+    signal: AbortSignal.timeout(Number(process.env.PG_AGENT_STEP_TIMEOUT_MS || 15*60_000)),
     body: JSON.stringify({ model, messages, tools:TOOL_SCHEMA, tool_choice:"auto", temperature:0 })
   });
   if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()).slice(0,500));

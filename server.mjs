@@ -17,6 +17,11 @@ const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
+// Frontier / full-thinking models can reason for a long time before any code streams.
+// GLM 5.2 Halo/TARDIS both died on the old 20-minute wall mid-run. Keep these large.
+// Override with PG_SIMPLE_TIMEOUT_MS / PG_AGENT_TIMEOUT_MS (milliseconds) if needed.
+const SIMPLE_COMPLETION_TIMEOUT_MS = Number(process.env.PG_SIMPLE_TIMEOUT_MS || 90*60_000);
+const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_000);
 
 function loadKey(){
   if(process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY.trim();
@@ -536,7 +541,7 @@ async function streamSimpleCompletion(model, test, { maxTokens, messages }, onPr
   const response=await fetch(endpoint,{
     method:"POST",
     headers:{ ...(local?{}:{ Authorization:`Bearer ${OPENROUTER_KEY}` }), "Content-Type":"application/json" },
-    signal:AbortSignal.any([parentSignal,AbortSignal.timeout(20*60_000)]),
+    signal:AbortSignal.any([parentSignal,AbortSignal.timeout(SIMPLE_COMPLETION_TIMEOUT_MS)]),
     body:JSON.stringify({
       model:model.openrouter_id,
       messages,
@@ -781,8 +786,8 @@ function runAgentTest(model, test, onProgress){
       child.kill();
       activeAgentChildren.delete(child);
       settled=true;
-      reject(new Error(`Agent test timed out after 25 minutes`));
-    },25*60_000);
+      reject(new Error(`Agent test timed out after ${Math.round(AGENT_TEST_TIMEOUT_MS/60000)} minutes`));
+    },AGENT_TEST_TIMEOUT_MS);
     const consume=(chunk,isError=false)=>{
       const text=chunk.toString();
       if(isError) stderr=(stderr+text).slice(-200_000);
