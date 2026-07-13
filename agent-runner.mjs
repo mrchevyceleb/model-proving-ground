@@ -47,6 +47,7 @@ const model = flag("model", "z-ai/glm-4.6");
 const API = flag("endpoint", process.env.PG_MODEL_ENDPOINT || OPENROUTER_API);
 const localEndpoint = argv.includes("--local") || /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
 const MAX_STEPS = parseInt(flag("max-steps", String(TEST_BY_ID[task]?.maxSteps || 30)));
+const REASONING_LEVEL = flag("reasoning", null);
 
 if(!["tool-loop","fake-bug"].includes(task)){
   console.error("Usage: node agent-runner.mjs <tool-loop|fake-bug> --model <id> [--max-steps N]");
@@ -133,7 +134,7 @@ async function chat(messages){
     headers:{ ...(KEY&&!localEndpoint?{"Authorization":"Bearer "+KEY}:{}), "Content-Type":"application/json" },
     // Per-step LLM call timeout. Frontier models may think for several minutes per tool turn.
     signal: AbortSignal.timeout(Number(process.env.PG_AGENT_STEP_TIMEOUT_MS || 15*60_000)),
-    body: JSON.stringify({ model, messages, tools:TOOL_SCHEMA, tool_choice:"auto", temperature:0 })
+    body: JSON.stringify({ model, messages, tools:TOOL_SCHEMA, tool_choice:"auto", temperature:0, ...(REASONING_LEVEL?{reasoning:{effort:REASONING_LEVEL}}:{}) })
   });
   if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()).slice(0,500));
   const data = await res.json();

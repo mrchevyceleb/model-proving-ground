@@ -61,6 +61,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .compare-toggle{position:absolute;right:7px;top:6px;width:20px;height:20px;border:0;border-radius:7px;background:transparent;color:transparent;cursor:pointer}
 .model-card:hover .compare-toggle,.compare-toggle.on{color:var(--muted);background:#292633}
 .compare-toggle.on{color:#101014;background:var(--acid)}
+.model-delete{position:absolute;right:7px;bottom:6px;width:20px;height:20px;border:0;border-radius:7px;background:transparent;color:transparent;cursor:pointer;transition:.16s ease}
+.model-card:hover .model-delete{color:var(--muted);background:#292633}
+.model-delete:hover{color:var(--bad)!important;background:rgba(255,108,108,.12)!important}
 .empty-roster{margin:8px 6px;padding:18px 14px;border:1px dashed var(--line-bright);border-radius:15px;color:var(--muted);font-size:12px;line-height:1.55;text-align:center}
 .empty-roster b{color:var(--ink)}
 .sidebar-foot{border-top:1px solid var(--line);padding:14px 16px 17px;background:#0f0e15}
@@ -107,7 +110,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .hero-copy .provider{font:10px var(--mono);letter-spacing:1.3px;text-transform:uppercase;color:var(--model-color)}
 .hero-copy h2{font-size:34px;letter-spacing:-1.2px;margin:9px 0 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hero-copy .model-slug{font:11px var(--mono);color:var(--muted)}
-.hero-actions{display:flex;gap:9px;margin-top:20px;flex-wrap:wrap}
+.hero-actions{display:flex;gap:9px;margin-top:20px;flex-wrap:wrap;align-items:center}
+.reasoning-select{background:var(--panel-3);color:var(--ink);border:1px solid var(--line-bright);border-radius:11px;padding:10px 13px;font-size:12px;cursor:pointer;transition:.16s ease;font-family:var(--mono)}
+.reasoning-select:hover{border-color:var(--model-color,var(--acid));transform:translateY(-2px);background:#2b2835}
+.reasoning-select:focus-visible{outline:2px solid var(--acid);outline-offset:3px}
 .secondary-btn{border:1px solid var(--line-bright);background:var(--panel-3);border-radius:11px;padding:10px 13px;cursor:pointer;font-size:12px;transition:.16s ease}
 .secondary-btn:hover{border-color:var(--model-color,var(--acid));transform:translateY(-2px);background:#2b2835}
 .secondary-btn:disabled{opacity:.38;cursor:not-allowed;transform:none}
@@ -241,6 +247,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .manual-meta-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .manual-result-body{padding:16px 20px 20px;overflow:auto;display:flex;flex-direction:column;gap:12px;flex:1}
 .source-badge.manual{background:rgba(255,182,92,.12);color:var(--amber)}
+.source-badge.reasoning{background:rgba(139,124,255,.12);color:var(--violet)}
 @media(max-width:590px){.manual-meta-row{grid-template-columns:1fr}}
 .inspector{width:min(1440px,97vw);height:min(850px,94vh)}
 .inspector-head{padding:14px 18px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
@@ -483,13 +490,14 @@ function renderRoster(){
   list.innerHTML=state.models.map(model=>{
     const stats=modelStats(model.id),active=Number(model.id)===Number(state.activeModelId),compared=state.compareIds.includes(Number(model.id));
     return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}">
-      <i class="model-swatch"></i><div><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div></div>
+      <i class="model-swatch"></i><div><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${model.reasoning_level?`<span class="source-badge reasoning">${escapeHtml(model.reasoning_level.toUpperCase())}</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div></div>
       <div class="model-score">${stats.average??"··"}<small>${stats.scored.length}/${state.config.tests.length}</small></div>
       <button class="compare-toggle ${compared?"on":""}" data-compare-id="${model.id}" title="${compared?"Remove from":"Add to"} comparison">${compared?"✓":"+"}</button>
+      <button class="model-delete" data-delete-model="${model.id}" title="Remove ${escapeHtml(model.display_name)} from roster">✕</button>
     </div>`}).join("");
   list.querySelectorAll(".model-card").forEach(card=>{
     const select=()=>{state.activeModelId=Number(card.dataset.modelId);localStorage.setItem("pg_active_model",state.activeModelId);render()};
-    card.addEventListener("click",event=>{if(!event.target.closest(".compare-toggle"))select()});
+    card.addEventListener("click",event=>{if(!event.target.closest(".compare-toggle")&&!event.target.closest(".model-delete"))select()});
     card.addEventListener("keydown",event=>{if((event.key==="Enter"||event.key===" ")&&!event.target.closest(".compare-toggle")){event.preventDefault();select()}});
     card.addEventListener("dragstart",event=>{card.classList.add("dragging");event.dataTransfer.setData("text/plain",card.dataset.modelId)});
     card.addEventListener("dragend",()=>card.classList.remove("dragging"));
@@ -497,6 +505,7 @@ function renderRoster(){
     card.addEventListener("drop",async event=>{event.preventDefault();const source=Number(event.dataTransfer.getData("text/plain")),target=Number(card.dataset.modelId);await reorderModels(source,target)});
   });
   list.querySelectorAll(".compare-toggle").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();toggleCompare(Number(button.dataset.compareId))}));
+  list.querySelectorAll(".model-delete").forEach(button=>button.addEventListener("click",async event=>{event.stopPropagation();const id=Number(button.dataset.deleteModel);const model=modelById(id);if(!model)return;if(!confirm(`Remove ${model.display_name} from the roster? Existing results are kept.`))return;try{await api(`/api/models/${id}`,{method:"DELETE"});if(state.activeModelId===id){state.activeModelId=null;localStorage.removeItem("pg_active_model")}state.compareIds=state.compareIds.filter(cid=>cid!==id);await refreshModels();toast(`${model.display_name} removed`)}catch(error){toast(error.message)}}));
 }
 function toggleCompare(id){
   if(state.compareIds.includes(id))state.compareIds=state.compareIds.filter(value=>value!==id);else state.compareIds.push(id);
@@ -518,7 +527,15 @@ function renderWorkbench(){
   root.innerHTML=`
     <div class="job-banner ${activeJob?"":"hidden"}"><div class="job-spinner"></div><div class="job-copy"><b>${activeJob?escapeHtml(activeJob.status==="cancelling"?"Cancelling safely":activeJob.current?.phase||"Queued for benchmark"):""}</b><div>${activeJob?escapeHtml((activeJob.current?.model||model.display_name)+" · "+(activeJob.current?.test||"waiting for runner")):""}</div></div><div class="job-count">${activeJob?activeJob.done+" / "+activeJob.total:""}</div>${activeJob?`<button class="job-cancel" data-cancel-job="${activeJob.id}">Cancel queue</button>`:""}</div>
     <div class="model-hero" style="--model-color:${escapeHtml(model.color)}">
-      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · season 01</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${activeJob?"Suite running...":model.source==="manual"?"Document results":"Run all 8 tests"}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button></div></div></article>
+      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · season 01</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${activeJob?"Suite running...":model.source==="manual"?"Document results":"Run all 8 tests"}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
+  <option value="" ${!model.reasoning_level?"selected":""}>Default thinking</option>
+  <option value="none" ${model.reasoning_level==="none"?"selected":""}>No reasoning</option>
+  <option value="minimal" ${model.reasoning_level==="minimal"?"selected":""}>Minimal</option>
+  <option value="low" ${model.reasoning_level==="low"?"selected":""}>Low</option>
+  <option value="medium" ${model.reasoning_level==="medium"?"selected":""}>Medium</option>
+  <option value="high" ${model.reasoning_level==="high"?"selected":""}>High</option>
+  <option value="xhigh" ${model.reasoning_level==="xhigh"?"selected":""}>XHigh</option>
+</select>`:""}</div></div></article>
       <div class="metric-stack">
         <article class="metric-card"><div class="metric-label">Average score</div><div class="metric-value">${stats.average??"··"}<small> / 100</small></div></article>
         <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / 7</small></div></article>
@@ -531,6 +548,7 @@ function renderWorkbench(){
   root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{if(model.source==="manual")openDocumentResult();else runBenchmarks([model.id],state.config.tests.map(test=>test.id))});
   root.querySelector("[data-document-result]")?.addEventListener("click",()=>openDocumentResult());
   root.querySelector("[data-toggle-active-compare]")?.addEventListener("click",()=>toggleCompare(Number(model.id)));
+  root.querySelector("[data-reasoning-model]")?.addEventListener("change",async event=>{const level=event.target.value;try{await api(`/api/models/${model.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:level})});await refreshModels();toast(level?`Reasoning set to ${level}`:"Reasoning set to default")}catch(error){toast(error.message)}});
   root.querySelector("[data-cancel-job]")?.addEventListener("click",()=>cancelJob(activeJob.id));
   root.querySelectorAll("[data-filter]").forEach(button=>button.addEventListener("click",()=>{state.filter=button.dataset.filter;renderWorkbench()}));
   root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run")&&!event.target.closest(".test-prompt"))openLatestResult(model.id,card.dataset.testId)}));
@@ -662,6 +680,8 @@ function blueprintJson(testId){
   body.temperature=0;
   if(b.kind==="simple"){ if(b.params?.max_tokens!=null) body.max_tokens=b.params.max_tokens; }
   else body.tool_choice="auto";
+  const activeModel=state.models.find(m=>Number(m.id)===Number(state.activeModelId));
+  if(activeModel?.reasoning_level) body.reasoning={effort:activeModel.reasoning_level};
   return JSON.stringify(body,null,2);
 }
 function fallbackCopy(text){const ta=document.createElement("textarea");ta.value=text;ta.style.position="fixed";ta.style.opacity="0";document.body.appendChild(ta);ta.select();try{document.execCommand("copy");toast("Prompt copied as JSON")}catch{toast("Copy failed - select the text manually")}finally{ta.remove()}}

@@ -51,6 +51,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS models(
 )`);
 const modelColumns=new Set(db.prepare("PRAGMA table_info(models)").all().map(row=>row.name));
 if(!modelColumns.has("source")) db.exec("ALTER TABLE models ADD COLUMN source TEXT NOT NULL DEFAULT 'openrouter'");
+if(!modelColumns.has("reasoning_level")) db.exec("ALTER TABLE models ADD COLUMN reasoning_level TEXT");
 
 const RESULT_COLUMNS = {
   test_id:"TEXT", model_id:"INTEGER", status:"TEXT DEFAULT 'complete'",
@@ -426,7 +427,7 @@ function persistItem(job,item){
 function loadPersistedJob(id){
   const row=db.prepare("SELECT * FROM jobs WHERE id=?").get(id);
   if(!row)return null;
-  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.source,m.color,m.created AS model_created,m.sort_order,m.archived
+  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.source,m.color,m.created AS model_created,m.sort_order,m.archived,m.reasoning_level
     FROM job_items ji JOIN models m ON m.id=ji.model_id WHERE ji.job_id=? ORDER BY ji.position`).all(id);
   const items=[];
   for(const itemRow of itemRows){
@@ -434,7 +435,7 @@ function loadPersistedJob(id){
     if(!test)continue;
     items.push({
       resultId:Number(itemRow.result_id),
-      model:{ id:Number(itemRow.model_id),openrouter_id:itemRow.openrouter_id,display_name:itemRow.display_name,provider:itemRow.provider,source:itemRow.source||"openrouter",color:itemRow.color,created:itemRow.model_created,sort_order:itemRow.sort_order,archived:itemRow.archived },
+      model:{ id:Number(itemRow.model_id),openrouter_id:itemRow.openrouter_id,display_name:itemRow.display_name,provider:itemRow.provider,source:itemRow.source||"openrouter",color:itemRow.color,created:itemRow.model_created,sort_order:itemRow.sort_order,archived:itemRow.archived,reasoning_level:itemRow.reasoning_level||null },
       test,status:itemRow.status,error:itemRow.error||null,started:itemRow.started||null,completed:itemRow.completed||null
     });
   }
@@ -536,8 +537,7 @@ function finalizeSimpleOutput(content, reasoningText, test, finishReason=null){
 async function streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, parentSignal){
   const local=model.source==="lm-studio";
   const endpoint=local?`${LM_STUDIO_API}/chat/completions`:`${OPENROUTER_API}/chat/completions`;
-  // Intentionally do NOT send reasoning.effort=low or reasoning.max_tokens caps.
-  // Matt wants every model at full thinking depth. We only raise total max_tokens.
+  const reasoningLevel=model.reasoning_level||null;
   const response=await fetch(endpoint,{
     method:"POST",
     headers:{ ...(local?{}:{ Authorization:`Bearer ${OPENROUTER_KEY}` }), "Content-Type":"application/json" },
@@ -548,7 +548,8 @@ async function streamSimpleCompletion(model, test, { maxTokens, messages }, onPr
       temperature:0,
       max_tokens:maxTokens,
       stream:true,
-      ...(local?{}:{stream_options:{ include_usage:true }})
+      ...(local?{}:{stream_options:{ include_usage:true }}),
+      ...(reasoningLevel?{reasoning:{effort:reasoningLevel}}:{})
     })
   });
   if(!response.ok){
@@ -772,7 +773,7 @@ function runAgentTest(model, test, onProgress){
   return new Promise((resolve, reject)=>{
     const started=Date.now();
     const endpoint=model.source==="lm-studio"?`${LM_STUDIO_API}/chat/completions`:`${OPENROUTER_API}/chat/completions`;
-    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", model.openrouter_id, "--endpoint", endpoint, ...(model.source==="lm-studio"?["--local"]:[]), "--max-steps", String(test.maxSteps)];
+    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", model.openrouter_id, "--endpoint", endpoint, ...(model.source==="lm-studio"?["--local"]:[]), "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[])];
     const child=spawn(process.execPath,args,{
       cwd:__dirname,
       env:agentChildEnv(),
@@ -968,6 +969,8 @@ async function handleApi(req,res,url){
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
       const source=["lm-studio","manual"].includes(body.source)?body.source:"openrouter";
+      const VALID_REASONING=["none","minimal","low","medium","high","xhigh"];
+      const reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       if(source==="manual"){
         const displayName=String(body.displayName||"").trim();
         if(!displayName || displayName.length>100 || /[ -]/.test(displayName)) return sendJson(res,400,{ error:"Enter a model name" });
@@ -977,12 +980,12 @@ async function handleApi(req,res,url){
         const provider=String(body.provider||existing?.provider||"Manual").trim().slice(0,60)||"Manual";
         const color=String(body.color||existing?.color||COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count%COLORS.length]);
         if(existing){
-          db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=? WHERE id=?").run(displayName,provider,source,color,existing.id);
+          db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
           return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(existing.id));
         }
         const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-        const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order) VALUES(?,?,?,?,?,?,?)")
-          .run(modelId,displayName,provider,source,color,Date.now(),next);
+        const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level) VALUES(?,?,?,?,?,?,?,?)")
+          .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel);
         return sendJson(res,201,db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid)));
       }
       const modelId=String(body.modelId ?? body.openrouterId ?? "").trim();
@@ -994,12 +997,12 @@ async function handleApi(req,res,url){
       const provider=String(body.provider || (source==="lm-studio"?"LM Studio":modelId.split("/")[0])).trim().slice(0,60);
       const color=String(body.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
       if(existing){
-        db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=? WHERE id=?").run(displayName,provider,source,color,existing.id);
+        db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
         return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(existing.id));
       }
       const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-      const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order) VALUES(?,?,?,?,?,?,?)")
-        .run(modelId,displayName,provider,source,color,Date.now(),next);
+      const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level) VALUES(?,?,?,?,?,?,?,?)")
+        .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel);
       return sendJson(res,201,db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid)));
     }
     let match=routeMatch(pathname,/^\/api\/models\/(\d+)$/);
@@ -1011,6 +1014,11 @@ async function handleApi(req,res,url){
       if(body.displayName!=null){ updates.push("display_name=?"); values.push(String(body.displayName).trim().slice(0,100)); }
       if(body.color!=null){ updates.push("color=?"); values.push(String(body.color).slice(0,20)); }
       if(body.sortOrder!=null){ updates.push("sort_order=?"); values.push(clampInt(body.sortOrder,0,10000)); }
+      if(body.reasoningLevel!==undefined){
+        const VALID=["none","minimal","low","medium","high","xhigh"];
+        const level=VALID.includes(body.reasoningLevel)?body.reasoningLevel:null;
+        updates.push("reasoning_level=?"); values.push(level);
+      }
       if(updates.length) db.prepare(`UPDATE models SET ${updates.join(",")} WHERE id=?`).run(...values,model.id);
       return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(model.id));
     }
