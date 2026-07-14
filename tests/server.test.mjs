@@ -482,3 +482,25 @@ test("POST /api/results stores agent-test manual results with a provided correct
   assert.equal(created.body.source,"manual");
   assert.equal(created.body.correctness,48);
 });
+
+test("build tests fan out to buildRuns result rows; reason tests stay single-shot",async()=>{
+  const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"openrouter",modelId:"test/multirun-model",displayName:"MultiRun"})});
+  const job=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["halo"],buildRuns:3})});
+  assert.equal(job.body.total,3);
+  const database=new DatabaseSync(dbPath);
+  const rows=database.prepare("SELECT run_index,run_total FROM results WHERE batch_id=? ORDER BY run_index").all(job.body.id);
+  database.close();
+  assert.equal(rows.length,3);
+  assert.deepEqual(rows.map(row=>row.run_index),[1,2,3]);
+  assert.equal(rows.every(row=>row.run_total===3),true);
+  // Reason tests are low-variance and ignore buildRuns entirely.
+  const reasonJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["riddle"],buildRuns:3})});
+  assert.equal(reasonJob.body.total,1);
+});
+
+test("config exposes holdout=null when no private season is active",async()=>{
+  const config=await request("/api/config");
+  assert.equal(config.body.holdout,null);
+  const health=await request("/api/health");
+  assert.equal(health.body.holdout,null);
+});

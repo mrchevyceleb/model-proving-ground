@@ -8,7 +8,9 @@ import { exec, spawn } from "child_process";
 import { createHash, randomUUID } from "crypto";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
+import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
+import { gradeRiddle, gradeTwisted } from "./reasoning-grader.mjs";
+import { getHoldoutPrompt, getReasoningParams, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
@@ -58,7 +60,8 @@ const RESULT_COLUMNS = {
   correctness:"INTEGER", quality:"INTEGER", scored:"INTEGER NOT NULL DEFAULT 0",
   duration_ms:"INTEGER", error:"TEXT", finish_reason:"TEXT", usage_json:"TEXT",
   rubric_json:"TEXT", batch_id:"TEXT", started:"INTEGER", completed:"INTEGER",
-  benchmark_version:"TEXT", source:"TEXT NOT NULL DEFAULT 'auto'"
+  benchmark_version:"TEXT", source:"TEXT NOT NULL DEFAULT 'auto'",
+  run_index:"INTEGER NOT NULL DEFAULT 1", run_total:"INTEGER NOT NULL DEFAULT 1"
 };
 const currentColumns=new Set(db.prepare("PRAGMA table_info(results)").all().map(row=>row.name));
 for(const[name,type]of Object.entries(RESULT_COLUMNS)){
@@ -445,26 +448,32 @@ function loadPersistedJob(id){
     cancelRequested:row.status==="cancelling",items
   };
 }
-function createPersistedJob(models,tests){
+function createPersistedJob(models,tests,runsPerBuild=1){
   const id=randomUUID(),created=Date.now(),items=[];
+  const buildK=Math.max(1,Math.min(Number(runsPerBuild)||1,5));
   db.exec("BEGIN IMMEDIATE");
   try{
-    const total=models.length*tests.length;
+    let total=0;
+    for(const test of tests) total += (test.category==="Build"?buildK:1);
+    total *= models.length;
     db.prepare("INSERT INTO jobs(id,status,created,total,done,failed) VALUES(?,?,?,?,0,0)").run(id,"queued",created,total);
     let position=0;
     for(const model of models){
       for(const test of tests){
-        const info=db.prepare(`INSERT INTO results(
-          model,test,score,corr,qual,date,notes,type,output,created,
-          test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-          model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
-          test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION
-        );
-        const resultId=Number(info.lastInsertRowid);
-        db.prepare("INSERT INTO job_items(job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,'queued')")
-          .run(id,resultId,model.id,test.id,position++);
-        items.push({ model,test,resultId,status:"queued",error:null,started:null,completed:null });
+        const k=test.category==="Build"?buildK:1;
+        for(let runIndex=1; runIndex<=k; runIndex++){
+          const info=db.prepare(`INSERT INTO results(
+            model,test,score,corr,qual,date,notes,type,output,created,
+            test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+            model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
+            test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,runIndex,k
+          );
+          const resultId=Number(info.lastInsertRowid);
+          db.prepare("INSERT INTO job_items(job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,'queued')")
+            .run(id,resultId,model.id,test.id,position++);
+          items.push({ model,test,resultId,runIndex,runTotal:k,status:"queued",error:null,started:null,completed:null });
+        }
       }
     }
     db.exec("COMMIT");
@@ -679,7 +688,10 @@ async function runSimpleTest(model, test, onProgress){
   let maxTokens=test.maxTokens;
   let attempt=0;
   let last={ output:"",finishReason:null,usage:{},reasoningChars:0,maxTokens,salvagedFromReasoning:false };
-  const baseMessages=buildPromptBlueprint(test.id).messages;
+  const baseMessages = (() => {
+    const holdoutPrompt = getHoldoutPrompt(test.id);
+    return holdoutPrompt ? [{ role:"user", content:holdoutPrompt }] : buildPromptBlueprint(test.id).messages;
+  })();
   const nudge=REASONING_RETRY_NUDGE[test.category]||REASONING_RETRY_NUDGE.Build;
   let continuedFromTruncation=false;
 
@@ -833,6 +845,21 @@ function runAgentTest(model, test, onProgress){
   });
 }
 
+function gradeReasoningOutput(test, output){
+  // Auto-grade the two Reason tests. Returns {correctness, checks} or null.
+  try{
+    if(test.grader==="riddle"){
+      const g=gradeRiddle(output, getReasoningParams("riddle"));
+      return { correctness:g.correctness, checks:g.checks };
+    }
+    if(test.grader==="twisted"){
+      const g=gradeTwisted(output, getReasoningParams("hardproblem"));
+      return { correctness:g.correctness, checks:g.checks };
+    }
+  }catch(error){ console.error("reasoning grader error:", error.message); }
+  return null;
+}
+
 const TERMINAL_ITEM_STATUSES=new Set(["complete","error","cancelled"]);
 function refreshJobCounts(job){
   job.done=job.items.filter(item=>TERMINAL_ITEM_STATUSES.has(item.status)).length;
@@ -880,9 +907,12 @@ async function processJob(job){
       const result=item.test.tier==="agent"
         ?await runAgentTest(item.model,item.test,onProgress)
         :await runSimpleTest(item.model,item.test,onProgress);
-      const correctness=Number.isFinite(result.correctness)?result.correctness:null;
+      // Reason tests are auto-graded just like agent tests (objective, partial).
+      const reasoningGrade=item.test.grader && result.output ? gradeReasoningOutput(item.test, result.output) : null;
+      const correctness=Number.isFinite(result.correctness)?result.correctness:(reasoningGrade?reasoningGrade.correctness:null);
       item.status="complete";item.completed=Date.now();
       const runRubric=result.metadata?{agent:result.metadata}:{};
+      if(reasoningGrade) runRubric.reasoning=reasoningGrade;
       if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
       if(result.attempts>1) runRubric.attempts=result.attempts;
       if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
@@ -938,18 +968,25 @@ async function handleApi(req,res,url){
   const pathname=url.pathname;
   try{
     if(req.method==="GET" && pathname==="/api/health"){
-      return sendJson(res,200,{ ok:true, keyConfigured:Boolean(OPENROUTER_KEY), queueRunning, queuedJobs:jobQueue.length, version:BENCHMARK_VERSION });
+      return sendJson(res,200,{ ok:true, keyConfigured:Boolean(OPENROUTER_KEY), queueRunning, queuedJobs:jobQueue.length, version:BENCHMARK_VERSION, holdout: holdoutsActive() ? activeSeasonMeta() : null });
     }
     if(req.method==="GET" && pathname==="/api/config"){
-      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY) });
+      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null });
     }
     if(req.method==="GET" && pathname==="/api/tests/prompts"){
       // Operator-only (loopback server). Returns the EXACT messages + params the
       // LLM receives for each test, rebuilt from the same source of truth the
-      // simple runner (server) and agent runner (agent-runner.mjs) use.
+      // simple runner (server) and agent runner (agent-runner.mjs) use. When a
+      // private holdout season is active, the reasoning prompts are overridden
+      // here too so the viewer shows the literal bytes actually sent.
       const blueprints = {};
-      for(const test of TESTS) blueprints[test.id] = buildPromptBlueprint(test.id);
-      return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints });
+      for(const test of TESTS){
+        const bp = buildPromptBlueprint(test.id);
+        const holdoutPrompt = getHoldoutPrompt(test.id);
+        if(holdoutPrompt && bp.kind==="simple") bp.messages = [{ role:"user", content:holdoutPrompt }];
+        blueprints[test.id] = bp;
+      }
+      return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints, holdout: holdoutsActive() ? activeSeasonMeta() : null });
     }
     if(req.method==="GET" && pathname==="/api/catalog"){
       const models=await fetchCatalog();
@@ -1123,7 +1160,8 @@ async function handleApi(req,res,url){
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : TESTS.map(test=>test.id);
       const tests=requested.map(id=>TEST_BY_ID[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
-      const job=createPersistedJob(models,tests);
+      const buildRuns=Math.max(1,Math.min(Number(body.buildRuns)||1,5));
+      const job=createPersistedJob(models,tests,buildRuns);
       jobs.set(job.id,job);jobQueue.push(job);processQueue();
       return sendJson(res,202,publicJob(job));
     }

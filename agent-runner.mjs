@@ -21,6 +21,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
 import { TEST_BY_ID, AGENT_TOOL_SCHEMA as TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
+import { agentFixtureDir, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
@@ -65,8 +66,13 @@ function copyFixture(src, dst){
     else fs.copyFileSync(s, d);
   }
 }
-const fixtureDir = path.join(__dirname, "fixtures", task);
+const fixtureDir = agentFixtureDir(task);
 if(!fs.existsSync(fixtureDir)){ console.error("Missing fixture: "+fixtureDir); process.exit(1); }
+if(holdoutsActive()){
+  const meta = activeSeasonMeta();
+  console.log(`== PRIVATE HOLDOUT SEASON active: ${meta?.dir ?? "?"} (seed ${meta?.seed ?? "?"})`);
+  console.log(`== ${task} fixture: ${fixtureDir}`);
+}
 const runId = task + "-" + Date.now();
 const SANDBOX = path.join(__dirname, ".runs", runId);
 copyFixture(fixtureDir, SANDBOX);
@@ -93,7 +99,7 @@ function runEvaluator(mode, sourceName){
     safe(sourceName)
   ],{
     cwd:SANDBOX,
-    env:{ ...CHILD_ENV, PG_SANDBOX_ROOT:SANDBOX },
+    env:{ ...CHILD_ENV, PG_SANDBOX_ROOT:SANDBOX, PG_FIXTURE_DIR:fixtureDir },
     encoding:"utf8",
     timeout:8000,
     windowsHide:true,

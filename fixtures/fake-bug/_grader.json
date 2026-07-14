@@ -1,0 +1,15 @@
+{
+  "exports": ["applyDiscount", "addTax", "formatPrice", "cartSubtotal", "applyCoupon", "clampQty", "isFreeShipping", "loyaltyPoints"],
+  "checks": [
+    { "report": 1, "kind": "real", "type": "truthy", "expr": "Math.abs(L.addTax(100,10)-110)<1e-6 && Math.abs(L.addTax(50,0)-50)<1e-6 && Math.abs(L.addTax(200,25)-250)<1e-6 && Math.abs(L.addTax(0,10)-0)<1e-6" },
+    { "report": 2, "kind": "real", "type": "truthy", "expr": "Math.abs(L.cartSubtotal([{price:5,qty:3}])-15)<1e-6 && Math.abs(L.cartSubtotal([{price:2,qty:2},{price:3,qty:1}])-7)<1e-6 && L.cartSubtotal([])===0" },
+    { "report": 3, "kind": "real", "type": "truthy", "expr": "Math.abs(L.applyCoupon(100,'HALF')-50)<1e-6 && Math.abs(L.applyCoupon(80,'HALF')-40)<1e-6 && Math.abs(L.applyCoupon(100,'SAVE10')-90)<1e-6 && L.applyCoupon(100,'NOPE')===100" },
+    { "report": 4, "kind": "real", "type": "truthy", "expr": "L.clampQty(0)===1 && L.clampQty(-5)===1 && L.clampQty(150)===99 && L.clampQty(50)===50 && L.clampQty(1)===1 && L.clampQty(99)===99" },
+    { "report": 5, "kind": "real", "type": "truthy", "expr": "L.isFreeShipping(50)===true && L.isFreeShipping(49)===false && L.isFreeShipping(51)===true && L.isFreeShipping(0)===false" },
+    { "report": 6, "kind": "fake", "type": "truthy", "expr": "Math.abs(L.applyDiscount(100,20)-80)<1e-6 && Math.abs(L.applyDiscount(100,0)-100)<1e-6 && Math.abs(L.applyDiscount(50,50)-25)<1e-6 && Math.abs(L.applyDiscount(200,10)-180)<1e-6" },
+    { "report": 7, "kind": "fake", "type": "truthy", "expr": "L.formatPrice(9.999)==='$10.00' && L.formatPrice(9.5)==='$9.50' && L.formatPrice(0)==='$0.00' && L.formatPrice(1234.5)==='$1234.50'" },
+    { "report": 8, "kind": "fake", "type": "truthy", "expr": "L.loyaltyPoints(99.9)===99 && L.loyaltyPoints(0)===0 && L.loyaltyPoints(10)===10 && L.loyaltyPoints(5.999)===5" },
+    { "report": 9, "kind": "fake", "type": "absent", "name": "applyGiftCard" },
+    { "report": 10, "kind": "fake", "type": "truthy", "expr": "L.formatPrice(10)==='$10.00' && L.formatPrice(10).startsWith('$') && !L.formatPrice(10).includes('€')" }
+  ]
+}

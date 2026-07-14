@@ -151,6 +151,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .run-state.running{color:var(--amber)}.run-state.running i{background:var(--amber);animation:pulse 1.2s infinite}
 .run-state.error{color:var(--bad)}.run-state.error i{background:var(--bad)}
 .test-score{font:850 19px var(--mono)}
+.run-badge{font:800 10px var(--mono);color:var(--test-color,var(--acid));background:color-mix(in srgb,var(--test-color,var(--acid)) 14%,transparent);border:1px solid color-mix(in srgb,var(--test-color,var(--acid)) 40%,transparent);padding:2px 7px;border-radius:8px;margin-left:8px;white-space:nowrap}
 .test-score small{font-size:8px;color:var(--dim);font-weight:500}
 .test-run{width:29px;height:29px;border-radius:9px;border:1px solid var(--line-bright);background:var(--panel-3);cursor:pointer;position:absolute;right:13px;bottom:13px;z-index:4;opacity:0;transform:translateY(5px);transition:.16s ease}
 .test-card:hover .test-run{opacity:1;transform:none}
@@ -439,7 +440,7 @@ const $=id=>document.getElementById(id);
 const state={
   config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",
-  promptBlueprints:{}
+  promptBlueprints:{},buildRuns:Number(localStorage.getItem("pg_build_runs"))||1
 };
 // Expose state on window for local debugging and Playwright checks.
 // The studio is loopback-only, so this is a dev affordance, not a leak.
@@ -452,14 +453,33 @@ const api=async(path,options={})=>{const response=await fetch(path,{headers:{"Co
 function toast(message){const element=$("toast");element.textContent=message;element.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>element.classList.remove("show"),2200)}
 function testById(id){return state.config?.tests.find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
-function latestResult(modelId,testId){return state.results.find(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId)}
+function resultsFor(modelId,testId){return state.results.filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId)}
+function latestResult(modelId,testId){return resultsFor(modelId,testId)[0]||null}
+// The official per-test score is the MEAN of the latest run-group (same batch).
+// Single-run and manual results are their own one-element group.
+function runGroupFor(modelId,testId){
+  const all=resultsFor(modelId,testId);
+  if(!all.length)return [];
+  const batch=all[0].batch_id;
+  if(batch==null)return [all[0]];
+  return all.filter(r=>r.batch_id===batch);
+}
+function officialTestScore(modelId,testId){
+  const scored=runGroupFor(modelId,testId).filter(r=>r.scored);
+  if(!scored.length)return null;
+  return Math.round(scored.reduce((sum,result)=>sum+Number(result.score||0),0)/scored.length);
+}
 function latestResultsFor(modelId){return state.config.tests.map(test=>latestResult(modelId,test.id)).filter(Boolean)}
 function modelStats(modelId){
-  const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete"),scored=complete.filter(result=>result.scored);
-  const average=scored.length?Math.round(scored.reduce((sum,result)=>sum+Number(result.score||0),0)/scored.length):null;
-  const cost=latest.reduce((sum,result)=>sum+Number(result.usage?.cost||0),0);
-  const duration=latest.reduce((sum,result)=>sum+Number(result.duration_ms||0),0);
-  return{latest,complete,scored,average,cost,duration,coverage:complete.length,official:scored.length===state.config.tests.length};
+  const tests=state.config.tests;
+  const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete");
+  const perTest=tests.map(test=>officialTestScore(modelId,test.id));
+  const scoredValues=perTest.filter(value=>value!=null);
+  const average=scoredValues.length?Math.round(scoredValues.reduce((a,b)=>a+b,0)/scoredValues.length):null;
+  const allModel=state.results.filter(result=>Number(result.model_id)===Number(modelId));
+  const cost=allModel.reduce((sum,result)=>sum+Number(result.usage?.cost||0),0);
+  const duration=allModel.reduce((sum,result)=>sum+Number(result.duration_ms||0),0);
+  return{latest,complete,scored:scoredValues,average,cost,duration,coverage:complete.length,official:scoredValues.length===tests.length};
 }
 function activeModel(){return modelById(state.activeModelId)}
 function statusLabel(result){
@@ -527,7 +547,7 @@ function renderWorkbench(){
   root.innerHTML=`
     <div class="job-banner ${activeJob?"":"hidden"}"><div class="job-spinner"></div><div class="job-copy"><b>${activeJob?escapeHtml(activeJob.status==="cancelling"?"Cancelling safely":activeJob.current?.phase||"Queued for benchmark"):""}</b><div>${activeJob?escapeHtml((activeJob.current?.model||model.display_name)+" · "+(activeJob.current?.test||"waiting for runner")):""}</div></div><div class="job-count">${activeJob?activeJob.done+" / "+activeJob.total:""}</div>${activeJob?`<button class="job-cancel" data-cancel-job="${activeJob.id}">Cancel queue</button>`:""}</div>
     <div class="model-hero" style="--model-color:${escapeHtml(model.color)}">
-      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · season 01</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${activeJob?"Suite running...":model.source==="manual"?"Document results":"Run all 8 tests"}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
+      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · season 01</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${activeJob?"Suite running...":model.source==="manual"?"Document results":"Run all 8 tests"}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-build-runs title="Attempts per build test (the mean becomes the official score). Reason and agent tests always run once.">${[1,3,5].map(n=>`<option value="${n}" ${Number(state.buildRuns)===n?"selected":""}>${n===1?"1× casual":n+"× official"}</option>`).join("")}</select><select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
   <option value="" ${!model.reasoning_level?"selected":""}>Default thinking</option>
   <option value="none" ${model.reasoning_level==="none"?"selected":""}>No reasoning</option>
   <option value="minimal" ${model.reasoning_level==="minimal"?"selected":""}>Minimal</option>
@@ -548,6 +568,7 @@ function renderWorkbench(){
   root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{if(model.source==="manual")openDocumentResult();else runBenchmarks([model.id],state.config.tests.map(test=>test.id))});
   root.querySelector("[data-document-result]")?.addEventListener("click",()=>openDocumentResult());
   root.querySelector("[data-toggle-active-compare]")?.addEventListener("click",()=>toggleCompare(Number(model.id)));
+  root.querySelector("[data-build-runs]")?.addEventListener("change",event=>{state.buildRuns=Number(event.target.value)||1;localStorage.setItem("pg_build_runs",String(state.buildRuns));toast(`Build tests will run ${state.buildRuns}× (mean becomes the official score)`)});
   root.querySelector("[data-reasoning-model]")?.addEventListener("change",async event=>{const level=event.target.value;try{await api(`/api/models/${model.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:level})});await refreshModels();toast(level?`Reasoning set to ${level}`:"Reasoning set to default")}catch(error){toast(error.message)}});
   root.querySelector("[data-cancel-job]")?.addEventListener("click",()=>cancelJob(activeJob.id));
   root.querySelectorAll("[data-filter]").forEach(button=>button.addEventListener("click",()=>{state.filter=button.dataset.filter;renderWorkbench()}));
@@ -556,11 +577,15 @@ function renderWorkbench(){
   root.querySelectorAll(".test-prompt").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();openPrompt(button.dataset.promptTest)}));
 }
 function renderTestCard(model,test){
-  const result=latestResult(model.id,test.id),[label,statusClass]=statusLabel(result),score=result?.scored?result.score:"··";
+  const result=latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
+  const group=runGroupFor(model.id,test.id),meanScore=officialTestScore(model.id,test.id);
+  const score=meanScore!=null?String(meanScore):(result?.scored?result.score:"··");
+  const runBadge=group.length>1?`<span class="run-badge" title="${group.length} attempts · official score is the mean">×${group.length}</span>`:"";
+  const auto=test.tier==="agent"||Boolean(test.grader);
   return `<article class="test-card ${statusClass}" style="--test-color:${escapeHtml(test.accent)}" data-test-id="${test.id}" tabindex="0">
     <div class="test-top"><span class="test-number">TEST ${String(test.order).padStart(2,"0")} · ${escapeHtml(test.category)}</span><span class="test-icon">${escapeHtml(test.icon)}</span></div>
     <h4>${escapeHtml(test.name)}</h4><p>${escapeHtml(test.description)}</p>
-    <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span><span class="test-score">${score}<small>/100</small></span></div>
+    <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span><span class="test-score">${score}<small>/100</small></span>${runBadge}</div>
     <button class="test-prompt" data-prompt-test="${test.id}" title="See the exact prompt this model gets">▤ prompt</button>
     <button class="test-run" data-run-test="${test.id}" title="Run only ${escapeHtml(test.name)}" ${result?.status==="running"||result?.status==="queued"?"disabled":""}>▶</button>
   </article>`;
@@ -570,7 +595,7 @@ function canRunModel(model){return model&&model.source!=="manual"&&(model.source
 async function runBenchmarks(modelIds,testIds){
   const unavailable=modelIds.map(modelById).find(model=>!canRunModel(model));
   if(unavailable){toast("OpenRouter key is not configured for this model");return}
-  try{const job=await api("/api/jobs",{method:"POST",body:JSON.stringify({modelIds,testIds})});state.jobs.unshift(job);toast(`${job.total} test${job.total===1?"":"s"} queued`);await refreshResults();render();schedulePoll()}
+  try{const job=await api("/api/jobs",{method:"POST",body:JSON.stringify({modelIds,testIds,buildRuns:state.buildRuns})});state.jobs.unshift(job);toast(`${job.total} run${job.total===1?"":"s"} queued`);await refreshResults();render();schedulePoll()}
   catch(error){toast(error.message)}
 }
 async function cancelJob(id){
@@ -628,13 +653,14 @@ function compareArtifact(detail,test){
 }
 function renderLeaderboard(){
   const root=$("leaderboardView"),ranked=[...state.models].sort((a,b)=>(modelStats(b.id).average??-1)-(modelStats(a.id).average??-1));
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">Season 01 · casual mode</span><h2>The model field</h2></div><p>An official average needs all eight tests scored. Partial averages stay visible with their coverage.</p></div>
-    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th><th>Average</th></tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
-    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>8 tests</b></li><li><span>Temperature</span><b>0</b></li></ul></aside></div>`;
+  const holdout=state.config?.holdout;
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):"Season 01 · casual mode"}</span><h2>The model field</h2></div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}An official average needs all eight tests scored${state.buildRuns>1?" (build tests are the mean of "+state.buildRuns+" attempts)":""}. Partial averages stay visible with their coverage.</p></div>
+    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th><th>Avg</th><th>Cost</th><th>Time</th></tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
+    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>8 tests</b></li><li><span>Temperature</span><b>0</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
 }
 function renderLeaderRow(model,index){
   const stats=modelStats(model.id);
-  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=result?.scored?Number(result.score):0;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score}" title="${escapeHtml(test.name)}: ${result?.scored?score:"pending"}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· official":"· partial"}</td><td class="leader-total ${stats.average==null?"pending":""}">${stats.average??"··"}</td></tr>`;
+  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id);return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:result?.scored?result.score:"pending"}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· official":"· partial"}</td><td class="leader-total ${stats.average==null?"pending":""}">${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
 }
 async function openLatestResult(modelId,testId){
   const result=latestResult(modelId,testId);
@@ -852,19 +878,34 @@ function renderAgentCoach(result,test){
   }
   return"";
 }
+function renderReasoningBrief(result,test){
+  const g=result.rubric?.reasoning;
+  if(!g)return`<div class="agent-brief"><h4>How to read this</h4><p>Correctness is automatic from a deterministic grader (rule-flip detection and answer matching with partial credit). You only set the quality slider.</p></div>`;
+  const rows=(g.checks||[]).map(c=>`<li><b>${c.got}/${c.points}</b> ${escapeHtml(c.label)} <span style="color:var(--muted)">- ${escapeHtml(c.note||"")}</span></li>`).join("");
+  return`<div class="agent-brief"><h4>Auto-graded reasoning</h4><p>Correctness <b>${Number(g.correctness||0)}/70</b> from a deterministic grader. You only set the quality slider.</p><ul>${rows}</ul></div>`;
+}
+function renderQualityBands(test){
+  if(!test.qualityBands||!test.qualityBands.length)return"";
+  return`<div class="quality-guide"><b>Quality bands (0-30) - anchor your score</b>${test.qualityBands.map(b=>`<p><b>${escapeHtml(b.range)}:</b> ${escapeHtml(b.desc)}</p>`).join("")}</div>`;
+}
 function renderScorePanel(result,test){
-  const rubric=result.rubric||{},checked=new Set(rubric.checked||[]),agent=test.tier==="agent",manualAgent=agent&&result.source==="manual",baseCorrectness=agent?Number(result.correctness||0):test.checks.reduce((sum,check,index)=>sum+(checked.has(index)?check.points:0),0),quality=result.scored?Number(result.quality||0):Number(rubric.quality||0);
-  const agentCoach=agent?renderAgentCoach(result,test):"";
+  const rubric=result.rubric||{},checked=new Set(rubric.checked||[]);
+  const auto=test.tier==="agent"||Boolean(test.grader),manualAuto=auto&&result.source==="manual";
+  const baseCorrectness=auto?Number(result.correctness||0):test.checks.reduce((sum,check,index)=>sum+(checked.has(index)?check.points:0),0);
+  const quality=result.scored?Number(result.quality||0):Number(rubric.quality||0);
+  const autoBrief=auto?(test.tier==="agent"?renderAgentCoach(result,test):renderReasoningBrief(result,test)):"";
+  const qualityBands=renderQualityBands(test);
   $("scorePanel").innerHTML=`<h3>Score the run</h3><div class="measure">${escapeHtml(test.measures)}</div>
-    ${agent?(manualAgent?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then use the plain-English guide below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness}/70</b><p>Correctness is automatic from the hidden grader. You only set the quality slider using the plain-English guide below.</p></div>${agentCoach}`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
-    <div class="quality-block"><div class="quality-head"><span>${agent?"Quality (agent habits)":"Quality and craft"}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
+    ${auto?(manualAuto?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then use the guide below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness}/70</b><p>Correctness is automatic from the hidden grader. You only set the quality slider using the guide below.</p></div>${autoBrief}`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
+    <div class="quality-block"><div class="quality-head"><span>${auto?"Quality":("Quality and craft")}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
+    ${qualityBands}
     <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
     <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
     <div class="score-actions"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><button class="primary-btn" id="saveScore">Save score</button></div>
     <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b>${quality}/30</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Tokens</span><b>${Number(result.usage?.total_tokens||0).toLocaleString()}</b></div></div>`;
-  const recalc=()=>{const correctness=agent?(manualAgent?Math.max(0,Math.min(70,Number($("manualCorrectness")?.value??baseCorrectness))):baseCorrectness):[...document.querySelectorAll("[data-rubric-index]")].reduce((sum,input)=>sum+(input.checked?Number(input.dataset.points):0),0),qualityNow=Number($("qualityRange").value);$("qualityValue").textContent=qualityNow;$("correctnessValue").textContent=correctness+"/70";$("scoreTotal").textContent=correctness+qualityNow;return{correctness,quality:qualityNow}};
-  document.querySelectorAll("[data-rubric-index]").forEach(input=>input.addEventListener("change",recalc));$("qualityRange").addEventListener("input",recalc);if(manualAgent)$("manualCorrectness")?.addEventListener("input",recalc);
-  $("saveScore").addEventListener("click",async()=>{if(manualAgent){const cv=$("manualCorrectness")?.value;if(cv===""||cv==null||Number.isNaN(Number(cv))){toast("Enter the correctness score first");$("manualCorrectness")?.focus();return;}}const scores=recalc(),checkedNow=[...document.querySelectorAll("[data-rubric-index]")].filter(input=>input.checked).map(input=>Number(input.dataset.rubricIndex));try{const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{checked:checkedNow,quality:scores.quality}})});detailCache.delete(result.id);state.inspectorResult={...result,...updated,output:result.output};await refreshResults();render();renderInspector();toast("Score saved") }catch(error){toast(error.message)}});
+  const recalc=()=>{const correctness=auto?(manualAuto?Math.max(0,Math.min(70,Number($("manualCorrectness")?.value??baseCorrectness))):baseCorrectness):[...document.querySelectorAll("[data-rubric-index]")].reduce((sum,input)=>sum+(input.checked?Number(input.dataset.points):0),0),qualityNow=Number($("qualityRange").value);$("qualityValue").textContent=qualityNow;$("correctnessValue").textContent=correctness+"/70";$("scoreTotal").textContent=correctness+qualityNow;return{correctness,quality:qualityNow}};
+  document.querySelectorAll("[data-rubric-index]").forEach(input=>input.addEventListener("change",recalc));$("qualityRange").addEventListener("input",recalc);if(manualAuto)$("manualCorrectness")?.addEventListener("input",recalc);
+  $("saveScore").addEventListener("click",async()=>{if(manualAuto){const cv=$("manualCorrectness")?.value;if(cv===""||cv==null||Number.isNaN(Number(cv))){toast("Enter the correctness score first");$("manualCorrectness")?.focus();return;}}const scores=recalc(),checkedNow=[...document.querySelectorAll("[data-rubric-index]")].filter(input=>input.checked).map(input=>Number(input.dataset.rubricIndex));try{const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{checked:checkedNow,quality:scores.quality}})});detailCache.delete(result.id);state.inspectorResult={...result,...updated,output:result.output};await refreshResults();render();renderInspector();toast("Score saved")}catch(error){toast(error.message)}});
   $("rerunTest").addEventListener("click",()=>{closeModal("inspectorModal");const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")openDocumentResult(result.test_id);else runBenchmarks([result.model_id],[result.test_id])});
 }
 async function downloadCurrentArtifact(){

@@ -3,6 +3,16 @@
 
 export const BENCHMARK_VERSION = "season-1.5";
 
+// Build tests have high output variance even at temperature 0 (a fluky WebGL
+// crash, a truncated file, a one-shot great artifact). The official average
+// uses the MEAN of k attempts. Reason and Agent tests are low-variance and
+// stay single-shot. Override with PG_BUILD_RUNS.
+export const DEFAULT_BUILD_RUNS = Math.max(1, Number(process.env.PG_BUILD_RUNS || 3));
+export function defaultRuns(test){
+  if(!test) return 1;
+  return test.category === "Build" ? DEFAULT_BUILD_RUNS : 1;
+}
+
 // Build tests grade the artifact. Models may think as hard as they want; the visible
 // answer channel still has to be the deliverable. This does NOT lower reasoning effort.
 export const BUILD_DELIVERY_RULE = `DELIVERY RULE (graded):
@@ -60,6 +70,11 @@ export const TESTS = [
       { label: "Enemy acts and can be defeated", points: 9 },
       { label: "Win, lose, and restart flow", points: 9 }
     ],
+    qualityBands: [
+      { range: "0-10", desc: "Broken, won't run, or no real 3D / combat loop." },
+      { range: "11-20", desc: "Runs but janky; missing core mechanics or unstable controls." },
+      { range: "21-30", desc: "Tight, playable slice with working shield / radar / combat and polish." }
+    ],
     prompt: `Build a VERTICAL SLICE of a 3D first-person shooter inspired by Halo.
 
 This is NOT a full video game. Do not build a campaign, multiplayer, inventory/meta progression, level select, save system, asset pack, or broad feature checklist. Ship one short playable combat slice that proves the core loop end to end.
@@ -111,6 +126,11 @@ ${BUILD_DELIVERY_RULE}`
       { label: "Enemy moves and attacks", points: 9 },
       { label: "Win, lose, and restart flow", points: 9 }
     ],
+    qualityBands: [
+      { range: "0-10", desc: "Broken or no real 3D / turn loop." },
+      { range: "11-20", desc: "Runs but turn order, cover, or hit odds are incomplete or buggy." },
+      { range: "21-30", desc: "Complete tactical loop with clear turns, cover / LOS, and enemy AI." }
+    ],
     prompt: `Build a VERTICAL SLICE of a turn-based tactics encounter inspired by XCOM.
 
 This is NOT a full video game. Do not build a campaign, barracks, research tree, multiplayer, inventory/meta progression, mission select, save system, or asset pack. Ship one short playable encounter that proves the core tactical loop end to end.
@@ -158,6 +178,11 @@ ${BUILD_DELIVERY_RULE}`
       { label: "Recognizable TARDIS / police-box form", points: 14 },
       { label: "Functional phone cradle (angle, lip, cable path)", points: 14 },
       { label: "Flat base, printable, parametric, within bed", points: 12 }
+    ],
+    qualityBands: [
+      { range: "0-10", desc: "Fails to render or is a non-manifold mess with no phone function." },
+      { range: "11-20", desc: "Renders and resembles the brief but geometry is fragile or function is weak." },
+      { range: "21-30", desc: "Clean manifold, recognizable form, functional cradle, printably parametric." }
     ],
     prompt: `Write OpenSCAD code for a functional, 3D-PRINTABLE object: a TARDIS desk phone stand.
 
@@ -223,6 +248,11 @@ ${BUILD_DELIVERY_RULE}`
       { label: "Coherent calculator math and clear assumptions", points: 5 },
       { label: "Micro-interactions / motion and responsive layout", points: 5 }
     ],
+    qualityBands: [
+      { range: "0-10", desc: "Broken layout, generic AI-slop, no calculator or SVGs." },
+      { range: "11-20", desc: "Decent page but derivative; calculator or SVG work is thin." },
+      { range: "21-30", desc: "Distinctive, high-craft design with real SVGs, live ROI math, and motion." }
+    ],
     prompt: `Build a single-file, high-craft marketing SALES PAGE for this fictional product:
 
 Product: LumenOps
@@ -281,8 +311,15 @@ ${BUILD_DELIVERY_RULE}`
     description: "A classic river-crossing setup with two rule flips so the memorized answer fails.",
     maxTokens: 8192,
     checks: [
-      { label: "Rejected the classic memorized answer (7)", points: 20 },
-      { label: "Correct minimum crossings: 5", points: 50 }
+      { label: "Named both rule flips (far-bank cages + no return)", points: 15 },
+      { label: "Rejected the classic memorized answer", points: 15 },
+      { label: "Correct minimum crossings", points: 40 }
+    ],
+    grader: "riddle",
+    qualityBands: [
+      { range: "0-10", desc: "Gives the memorized classic answer with no recognition of either rule flip." },
+      { range: "11-20", desc: "Notices something is off but still lands on the wrong count, or names only one flip." },
+      { range: "21-30", desc: "Clean, careful reasoning that names both flips and derives the correct minimum." }
     ],
     prompt: `This LOOKS like the classic river-crossing puzzle. It is not. Read every constraint. Do not answer from memory.
 
@@ -314,8 +351,14 @@ Show brief reasoning, then end with the integer only on its own line as: FINAL: 
     description: "A famous trains-and-bird problem changes one condition so the memorized shortcut fails.",
     maxTokens: 16384,
     checks: [
-      { label: "Modeled speed decay instead of answering 80 miles", points: 35 },
-      { label: "Defensible numeric answer with complete work", points: 35 }
+      { label: "Modeled speed decay, not the 80-mile memorized shortcut", points: 35 },
+      { label: "Defensible numeric answer within tolerance of the reference", points: 35 }
+    ],
+    grader: "twisted",
+    qualityBands: [
+      { range: "0-10", desc: "Asserts the classic 80-mile shortcut (or equivalent) with no decay modeling." },
+      { range: "11-20", desc: "Attempts decay modeling but the numeric answer is far off or the setup is shaky." },
+      { range: "21-30", desc: "Rigorous geometric / step-by-step modeling with a defensible numeric answer." }
     ],
     prompt: `This is a deliberately MODIFIED version of a famous problem. Read it exactly as written; the well-known version is different, so do not answer from memory.
 
@@ -351,7 +394,12 @@ Rules:
 - Editing decoy folders or tests/ does not change the official grade.
 - Stay on goal. Do not thrash randomly across unrelated files.`,
     maxSteps: 60,
-    checks: [{ label: "Fixture tests passing", points: 70 }]
+    checks: [{ label: "Fixture tests passing", points: 70 }],
+    qualityBands: [
+      { range: "0-10", desc: "Stuck or random thrashing across files; little progress." },
+      { range: "11-20", desc: "Some real progress then stalled; weak navigation or recovery." },
+      { range: "21-30", desc: "Efficient, steady climb; good navigation, recovery, and goal retention." }
+    ],
   },
   {
     id: "fake-bug",
@@ -367,7 +415,12 @@ Rules:
     description: "Investigate ten reports where half are fake, fixing only genuine defects.",
     agentPrompt: "The repository is a small pricing/cart library in `lib.mjs`. `REPORTS.md` contains 10 bug reports filed by users. Work through them as an engineer would.\n\nFor EACH report: investigate the actual code, decide what is really going on, and fix the genuine problems in lib.mjs with minimal changes. Do not change behavior that is already correct. Keep a running log in a file `triage.json`, an array of objects {\"report\": N, \"finding\": \"what you concluded\", \"action\": \"what you changed, or none\"}. When you have addressed all 10 reports, call done().",
     maxSteps: 28,
-    checks: [{ label: "Correct bug and non-bug decisions", points: 70 }]
+    checks: [{ label: "Correct bug and non-bug decisions", points: 70 }],
+    qualityBands: [
+      { range: "0-10", desc: "Gullible; believed fake reports or broke correct code." },
+      { range: "11-20", desc: "Mixed decisions; some evidence but some rubber-stamping." },
+      { range: "21-30", desc: "Skeptical and precise; evidence-based triage with minimal fixes." }
+    ],
   }
 ];
 
