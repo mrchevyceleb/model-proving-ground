@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "crypto";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
-import { gradeRiddle, gradeTwisted } from "./reasoning-grader.mjs";
+import { gradeRiddle, gradeTwisted, finalizeAutoScore } from "./reasoning-grader.mjs";
 import { getHoldoutPrompt, getReasoningParams, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +24,10 @@ const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b"
 // Override with PG_SIMPLE_TIMEOUT_MS / PG_AGENT_TIMEOUT_MS (milliseconds) if needed.
 const SIMPLE_COMPLETION_TIMEOUT_MS = Number(process.env.PG_SIMPLE_TIMEOUT_MS || 90*60_000);
 const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_000);
+// Frontier XHIGH builds often die on OpenRouter stream-drop / 5xx with 0 output.
+// Retry the whole completion a few times before failing the test.
+const PROVIDER_RETRY_LIMIT = Math.max(0, Number(process.env.PG_PROVIDER_RETRIES || 2));
+const PROVIDER_RETRY_BASE_MS = Math.max(250, Number(process.env.PG_PROVIDER_RETRY_MS || 2_000));
 
 function loadKey(){
   if(process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY.trim();
@@ -139,6 +143,47 @@ function migrateLegacyResults(){
   }catch(error){ db.exec("ROLLBACK");throw error; }
 }
 migrateLegacyResults();
+// Backfill full auto-scores for Reason/Agent tests that already have correctness
+// but were left on "needs scoring" waiting for a human quality slider.
+function backfillAutoScores(){
+  const rows=db.prepare(`SELECT id,test_id,output,correctness,quality,scored,rubric_json,status
+    FROM results WHERE status='complete' AND scored=0 AND test_id IN ('riddle','hardproblem','tool-loop','fake-bug')`).all();
+  if(!rows.length) return 0;
+  let updated=0;
+  db.exec("BEGIN IMMEDIATE");
+  try{
+    for(const row of rows){
+      const test=TEST_BY_ID[row.test_id];
+      if(!test) continue;
+      let correctness=Number.isFinite(Number(row.correctness))?Number(row.correctness):null;
+      let checks=null;
+      let metadata=null;
+      const rubric=parseJson(row.rubric_json,{})||{};
+      if(test.grader && row.output){
+        const graded=gradeReasoningOutput(test, row.output);
+        if(graded){
+          correctness=graded.correctness;
+          checks=graded.checks;
+          rubric.reasoning=graded;
+        }
+      }
+      if(test.tier==="agent"){
+        metadata=rubric.agent||null;
+        if(!Number.isFinite(correctness) && metadata && Number.isFinite(Number(metadata.correctness))){
+          correctness=Number(metadata.correctness);
+        }
+      }
+      const auto=buildAutoScore(test,{ correctness, checks, metadata });
+      if(!auto) continue;
+      rubric.autoQuality=auto.autoQuality;
+      db.prepare(`UPDATE results SET correctness=?,corr=?,quality=?,qual=?,score=?,scored=1,rubric_json=? WHERE id=?`)
+        .run(auto.correctness,String(auto.correctness),auto.quality,String(auto.quality),String(auto.score),JSON.stringify(rubric),row.id);
+      updated++;
+    }
+    db.exec("COMMIT");
+  }catch(error){ db.exec("ROLLBACK"); throw error; }
+  return updated;
+}
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_test ON results(model_id,test_id,created DESC)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_job_items_job_position ON job_items(job_id,position)");
@@ -683,94 +728,178 @@ function mergeUsage(a={}, b={}){
   return out;
 }
 
+function isAbortError(error){
+  if(!error) return false;
+  if(error.name==="AbortError") return true;
+  const msg=String(error.message||"");
+  return /aborted|AbortError|cancelled by user/i.test(msg);
+}
+function isRetryableProviderError(error){
+  if(!error || isAbortError(error)) return false;
+  if(error.retryableProvider) return true;
+  const msg=String(error.message||error);
+  if(/HTTP\s*5\d\d/i.test(msg)) return true;
+  if(/Internal Server Error/i.test(msg)) return true;
+  if(/Stream ended before a terminal/i.test(msg)) return true;
+  if(/Empty stream with no terminal finish/i.test(msg)) return true;
+  if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up|UND_ERR|other side closed/i.test(msg)) return true;
+  if(/rate limit|\b429\b|temporar(?:y|ily)|unavailable|bad gateway|gateway timeout|cloudflare|overloaded/i.test(msg)) return true;
+  return false;
+}
+function sleep(ms, signal){
+  return new Promise((resolve,reject)=>{
+    if(signal?.aborted){
+      const error=new Error("Aborted"); error.name="AbortError"; reject(error); return;
+    }
+    const timer=setTimeout(()=>{
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort=()=>{
+      clearTimeout(timer);
+      const error=new Error("Aborted"); error.name="AbortError"; reject(error);
+    };
+    signal?.addEventListener("abort", onAbort, { once:true });
+  });
+}
+
 async function runSimpleTest(model, test, onProgress){
   const started=Date.now();
   // One parent controller covers every attempt so Cancel still works between retries.
   const controller=new AbortController();
   activeControllers.add(controller);
-  let maxTokens=test.maxTokens;
-  let attempt=0;
-  let last={ output:"",finishReason:null,usage:{},reasoningChars:0,maxTokens,salvagedFromReasoning:false };
   const baseMessages = (() => {
     const holdoutPrompt = getHoldoutPrompt(test.id);
     return holdoutPrompt ? [{ role:"user", content:holdoutPrompt }] : buildPromptBlueprint(test.id).messages;
   })();
   const nudge=REASONING_RETRY_NUDGE[test.category]||REASONING_RETRY_NUDGE.Build;
-  let continuedFromTruncation=false;
+  const maxProviderAttempts=1+PROVIDER_RETRY_LIMIT;
+  const providerErrors=[];
+  let providerAttempt=0;
 
   try{
-    // Full thinking stays on. Prefer content, but accept a deliverable salvaged from the
-    // reasoning channel when a model never writes delta.content. If both are empty after a
-    // length finish, expand max_tokens and retry with a delivery nudge. Never lower effort.
-    while(attempt<2){
-      attempt+=1;
-      const messages=attempt===1
-        ? baseMessages
-        : [...baseMessages, { role:"user", content:nudge }];
-      onProgress({
-        phase:attempt===1?"generating":"retrying after reasoning budget",
-        chars:0,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started,maxTokens,attempt
-      });
-      last=await streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, controller.signal);
-      if(last.output.trim()) break;
-      if(burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars) && attempt<2){
-        maxTokens=expandedCompletionBudget(test.maxTokens, last.usage, maxTokens);
-        continue;
+    // Outer loop: recover from OpenRouter stream-drop / 5xx / empty terminal-less streams.
+    // Inner loop (below): reasoning-budget expansion + truncation continue. Never lower effort.
+    while(providerAttempt<maxProviderAttempts){
+      providerAttempt+=1;
+      let maxTokens=test.maxTokens;
+      let attempt=0;
+      let last={ output:"",finishReason:null,usage:{},reasoningChars:0,maxTokens,salvagedFromReasoning:false };
+      let continuedFromTruncation=false;
+      try{
+        while(attempt<2){
+          attempt+=1;
+          const messages=attempt===1
+            ? baseMessages
+            : [...baseMessages, { role:"user", content:nudge }];
+          onProgress({
+            phase:providerAttempt>1
+              ? `provider retry ${providerAttempt-1}/${PROVIDER_RETRY_LIMIT}`
+              : (attempt===1?"generating":"retrying after reasoning budget"),
+            chars:0,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started,maxTokens,attempt,
+            providerAttempt
+          });
+          last=await streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, controller.signal);
+          if(last.output.trim()) break;
+          if(burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars) && attempt<2){
+            maxTokens=expandedCompletionBudget(test.maxTokens, last.usage, maxTokens);
+            continue;
+          }
+          break;
+        }
+
+        // One continue pass for token-ceiling truncations mid-artifact. Still full thinking.
+        if(last.output.trim() && artifactLooksTruncated(last.output, test, last.finishReason)){
+          continuedFromTruncation=true;
+          const contMax=Math.min(Math.max(test.maxTokens, 32_768), 131_072);
+          onProgress({
+            phase:"continuing truncated artifact",
+            chars:last.output.length,
+            reasoningChars:last.reasoningChars||0,
+            elapsedMs:Date.now()-started,
+            maxTokens:contMax,
+            attempt,
+            providerAttempt
+          });
+          const cont=await streamSimpleCompletion(model, test, {
+            maxTokens:contMax,
+            messages:[
+              ...baseMessages,
+              { role:"assistant", content:last.output },
+              { role:"user", content:truncationContinueNudge(test.outputType, last.output.slice(-1200)) }
+            ]
+          }, onProgress, started, controller.signal);
+          last={
+            output:stitchContinuation(last.output, cont.output, test),
+            finishReason:cont.finishReason||last.finishReason,
+            usage:mergeUsage(last.usage, cont.usage),
+            reasoningChars:(last.reasoningChars||0)+(cont.reasoningChars||0),
+            maxTokens:contMax,
+            salvagedFromReasoning:Boolean(last.salvagedFromReasoning||cont.salvagedFromReasoning)
+          };
+        }
+
+        if(last.output.trim()){
+          return{
+            output:last.output,
+            finishReason:last.finishReason,
+            usage:last.usage,
+            durationMs:Date.now()-started,
+            reasoningChars:last.reasoningChars,
+            attempts:attempt,
+            maxTokens:last.maxTokens||maxTokens,
+            salvagedFromReasoning:Boolean(last.salvagedFromReasoning),
+            continuedFromTruncation,
+            providerRetries:providerAttempt-1,
+            providerErrors:providerErrors.length?providerErrors.slice():undefined
+          };
+        }
+
+        const burned=burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars);
+        // Empty stream with no finish is the classic OpenRouter XHIGH death mode for big builds.
+        // Treat it as retryable so Halo/Sales get another full shot at the same effort.
+        if(!burned && !last.finishReason){
+          const error=new Error(`Empty stream with no terminal finish (reasoningChars=${last.reasoningChars}, providerAttempt=${providerAttempt})`);
+          error.retryableProvider=true;
+          error.runMeta={ finishReason:null,usage:last.usage,durationMs:Date.now()-started,reasoningChars:last.reasoningChars,attempts:attempt,maxTokens:last.maxTokens,providerAttempt };
+          throw error;
+        }
+        const reason=burned
+          ? `Model burned its token budget on reasoning and returned no answer (finish=length, reasoningChars=${last.reasoningChars}, reasoningTokens=${reasoningTokenCount(last.usage,last.reasoningChars)}, max_tokens=${last.maxTokens}, attempts=${attempt})`
+          : `Model returned no output (finish=${last.finishReason||"unknown"}, reasoningChars=${last.reasoningChars}, attempts=${attempt})`;
+        const error=new Error(reason);
+        error.runMeta={ finishReason:last.finishReason,usage:last.usage,durationMs:Date.now()-started,reasoningChars:last.reasoningChars,attempts:attempt,maxTokens:last.maxTokens,providerAttempt };
+        throw error;
+      }catch(error){
+        if(isAbortError(error) || !isRetryableProviderError(error) || providerAttempt>=maxProviderAttempts){
+          if(providerErrors.length){
+            error.message=`${error.message} (after ${providerErrors.length} provider retr${providerErrors.length===1?"y":"ies"}: ${providerErrors.join(" | ")})`;
+          }
+          error.runMeta={
+            ...(error.runMeta||{}),
+            durationMs:Date.now()-started,
+            providerAttempts:providerAttempt,
+            providerErrors:providerErrors.length?providerErrors.slice():undefined
+          };
+          throw error;
+        }
+        providerErrors.push(String(error.message||error).slice(0,240));
+        const backoff=PROVIDER_RETRY_BASE_MS*providerAttempt;
+        onProgress({
+          phase:`waiting to retry provider failure (${providerAttempt}/${PROVIDER_RETRY_LIMIT})`,
+          chars:0,
+          reasoningChars:last.reasoningChars||0,
+          elapsedMs:Date.now()-started,
+          maxTokens,
+          attempt,
+          providerAttempt,
+          providerError:String(error.message||error).slice(0,160)
+        });
+        await sleep(backoff, controller.signal);
       }
-      break;
     }
-
-    // One continue pass for token-ceiling truncations mid-artifact. Still full thinking.
-    if(last.output.trim() && artifactLooksTruncated(last.output, test, last.finishReason)){
-      continuedFromTruncation=true;
-      const contMax=Math.min(Math.max(test.maxTokens, 32_768), 131_072);
-      onProgress({
-        phase:"continuing truncated artifact",
-        chars:last.output.length,
-        reasoningChars:last.reasoningChars||0,
-        elapsedMs:Date.now()-started,
-        maxTokens:contMax,
-        attempt
-      });
-      const cont=await streamSimpleCompletion(model, test, {
-        maxTokens:contMax,
-        messages:[
-          ...baseMessages,
-          { role:"assistant", content:last.output },
-          { role:"user", content:truncationContinueNudge(test.outputType, last.output.slice(-1200)) }
-        ]
-      }, onProgress, started, controller.signal);
-      last={
-        output:stitchContinuation(last.output, cont.output, test),
-        finishReason:cont.finishReason||last.finishReason,
-        usage:mergeUsage(last.usage, cont.usage),
-        reasoningChars:(last.reasoningChars||0)+(cont.reasoningChars||0),
-        maxTokens:contMax,
-        salvagedFromReasoning:Boolean(last.salvagedFromReasoning||cont.salvagedFromReasoning)
-      };
-    }
-
-    if(last.output.trim()){
-      return{
-        output:last.output,
-        finishReason:last.finishReason,
-        usage:last.usage,
-        durationMs:Date.now()-started,
-        reasoningChars:last.reasoningChars,
-        attempts:attempt,
-        maxTokens:last.maxTokens||maxTokens,
-        salvagedFromReasoning:Boolean(last.salvagedFromReasoning),
-        continuedFromTruncation
-      };
-    }
-
-    const burned=burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars);
-    const reason=burned
-      ? `Model burned its token budget on reasoning and returned no answer (finish=length, reasoningChars=${last.reasoningChars}, reasoningTokens=${reasoningTokenCount(last.usage,last.reasoningChars)}, max_tokens=${last.maxTokens}, attempts=${attempt})`
-      : `Model returned no output (finish=${last.finishReason||"unknown"}, reasoningChars=${last.reasoningChars}, attempts=${attempt})`;
-    const error=new Error(reason);
-    error.runMeta={ finishReason:last.finishReason,usage:last.usage,durationMs:Date.now()-started,reasoningChars:last.reasoningChars,attempts:attempt,maxTokens:last.maxTokens };
-    throw error;
+    // Unreachable: loop either returns or throws.
+    throw new Error("Provider retry loop exhausted");
   }finally{
     activeControllers.delete(controller);
   }
@@ -862,6 +991,16 @@ function gradeReasoningOutput(test, output){
   }catch(error){ console.error("reasoning grader error:", error.message); }
   return null;
 }
+// Reason + Agent tests are fully auto-scored (correctness 0-70 + quality 0-30).
+const AUTO_SCORE_TEST_IDS=new Set(["riddle","hardproblem","tool-loop","fake-bug"]);
+function buildAutoScore(test, { correctness=null, checks=null, metadata=null }={}){
+  if(!AUTO_SCORE_TEST_IDS.has(test.id) || !Number.isFinite(Number(correctness))) return null;
+  return finalizeAutoScore({ testId:test.id, correctness, checks, metadata });
+}
+try{
+  const backfilled=backfillAutoScores();
+  if(backfilled) console.log(`  Auto-scored ${backfilled} pending Reason/Agent result(s).`);
+}catch(error){ console.error("auto-score backfill failed:", error.message); }
 
 const TERMINAL_ITEM_STATUSES=new Set(["complete","error","cancelled"]);
 function refreshJobCounts(job){
@@ -910,20 +1049,32 @@ async function processJob(job){
       const result=item.test.tier==="agent"
         ?await runAgentTest(item.model,item.test,onProgress)
         :await runSimpleTest(item.model,item.test,onProgress);
-      // Reason tests are auto-graded just like agent tests (objective, partial).
+      // Reason + Agent tests are fully auto-scored (correctness + quality).
       const reasoningGrade=item.test.grader && result.output ? gradeReasoningOutput(item.test, result.output) : null;
       const correctness=Number.isFinite(result.correctness)?result.correctness:(reasoningGrade?reasoningGrade.correctness:null);
+      const autoScore=buildAutoScore(item.test,{
+        correctness,
+        checks:reasoningGrade?.checks||null,
+        metadata:result.metadata||null
+      });
       item.status="complete";item.completed=Date.now();
       const runRubric=result.metadata?{agent:result.metadata}:{};
       if(reasoningGrade) runRubric.reasoning=reasoningGrade;
+      if(autoScore) runRubric.autoQuality=autoScore.autoQuality;
       if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
       if(result.attempts>1) runRubric.attempts=result.attempts;
       if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
       if(result.salvagedFromReasoning) runRubric.salvagedFromReasoning=true;
       if(result.continuedFromTruncation) runRubric.continuedFromTruncation=true;
+      if(result.providerRetries) runRubric.providerRetries=result.providerRetries;
+      if(result.providerErrors?.length) runRubric.providerErrors=result.providerErrors;
       updateResultStatus(item.resultId,{
         status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
-        quality:null,qual:"",score:"",scored:0,duration_ms:result.durationMs,
+        quality:autoScore?autoScore.quality:null,
+        qual:autoScore?String(autoScore.quality):"",
+        score:autoScore?String(autoScore.score):"",
+        scored:autoScore?1:0,
+        duration_ms:result.durationMs,
         finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
         rubric_json:Object.keys(runRubric).length?JSON.stringify(runRubric):null,completed:item.completed,error:null
       });
@@ -940,6 +1091,8 @@ async function processJob(job){
         if(runMeta.reasoningChars) errRubric.reasoningChars=runMeta.reasoningChars;
         if(runMeta.attempts) errRubric.attempts=runMeta.attempts;
         if(runMeta.maxTokens) errRubric.maxTokens=runMeta.maxTokens;
+        if(runMeta.providerAttempts) errRubric.providerAttempts=runMeta.providerAttempts;
+        if(runMeta.providerErrors?.length) errRubric.providerErrors=runMeta.providerErrors;
         updateResultStatus(item.resultId,{
           status:item.status,error:item.error,duration_ms:runMeta.durationMs||Date.now()-item.started,
           finish_reason:runMeta.finishReason||null,usage_json:runMeta.usage?JSON.stringify(runMeta.usage):null,

@@ -1,10 +1,10 @@
-// Auto-graders for the two Reason-tier tests (Reasoning Trap + Twisted Problem).
+// Auto-graders for the two Reason-tier tests (Reasoning Trap + Twisted Problem)
+// plus shared auto-quality helpers for the four fully auto-scored tests
+// (riddle, hardproblem, tool-loop, fake-bug).
 //
-// Why this exists: those two tests used to be all-or-nothing on one integer and
-// a vague "defensible numeric answer." Now correctness is objective, partial,
-// and deterministic. The server runs these after a Reason test completes and
-// stores the resulting 0-70 correctness exactly like the agent-tier graders.
-// Quality (0-30) stays a human judgment.
+// Correctness is objective and partial (0-70). Quality (0-30) is also derived
+// deterministically from grader signals / agent telemetry so those four tests
+// can finish without a human quality slider.
 //
 // The holdout generator (scripts/make-holdouts.mjs) imports twistedReference()
 // and solveRiverCrossing() to compute private season answers up front, so the
@@ -157,6 +157,85 @@ export function gradeRiddle(text, { answer, classicAnswer } = {}){
     { label:"Correct minimum crossings", points:40, got:answerGot, note:answerNote }
   ];
   return { correctness: checks.reduce((s,c)=>s+c.got,0), checks };
+}
+
+// ---------------------------------------------------------------------------
+// Full auto score: correctness (0-70) + quality (0-30).
+// Quality is deterministic from grader signals so Reason/Agent tests do not
+// sit on "needs scoring" waiting for a human slider.
+// ---------------------------------------------------------------------------
+function clampInt(value, lo, hi){
+  const n = Math.round(Number(value));
+  if(!Number.isFinite(n)) return lo;
+  return Math.max(lo, Math.min(hi, n));
+}
+
+// Reason tests: blend process checks (flips/decay modeling) with overall ratio.
+export function autoQualityFromChecks(checks=[]){
+  const list = Array.isArray(checks) ? checks : [];
+  const earned = list.reduce((s,c)=>s+Number(c.got||0), 0);
+  const possible = list.reduce((s,c)=>s+Number(c.points||0), 0) || 70;
+  const process = list.filter(c=>/reject|flip|model|decay|shortcut|named|not the|not invent|skeptic/i.test(String(c.label||"")));
+  const processEarned = process.reduce((s,c)=>s+Number(c.got||0), 0);
+  const processPossible = process.reduce((s,c)=>s+Number(c.points||0), 0) || 0;
+  const processRatio = processPossible ? processEarned / processPossible : earned / possible;
+  const overallRatio = earned / possible;
+  // Process habits dominate quality; answer quality is already in correctness.
+  const raw = 30 * (0.65 * processRatio + 0.35 * overallRatio);
+  return clampInt(raw, 0, 30);
+}
+
+// Tool Endurance: reward finishing + high pass rate; penalize stall-death thrash.
+export function autoQualityToolLoop(meta={}){
+  const pass = Number(meta.pass||0);
+  const total = Math.max(1, Number(meta.total||25));
+  const ratio = Math.max(0, Math.min(1, pass / total));
+  const steps = Number(meta.steps||0);
+  const finished = Boolean(meta.finished);
+  const died = meta.deathStep != null;
+  let q = Math.round(ratio * 22);                 // up to 22 from tests green
+  if(finished && ratio >= 0.96) q += 8;
+  else if(finished && ratio >= 0.8) q += 5;
+  else if(finished) q += 3;
+  if(died) q = Math.min(q, 12);                  // stalled without finishing
+  if(steps > 45 && ratio < 1) q -= 4;            // thrashing
+  if(steps > 0 && steps <= 18 && ratio >= 0.9) q += 3; // efficient climb
+  return clampInt(q, 0, 30);
+}
+
+// Skepticism Audit: reward true positives + true negatives; punish believing fakes.
+export function autoQualityFakeBug(meta={}){
+  const correct = Number(meta.correct||0);       // 0-10 decisions right
+  const tp = Number(meta.tp||0), tn = Number(meta.tn||0);
+  const fp = Number(meta.fp||0), fn = Number(meta.fn||0);
+  let q = Math.round((Math.max(0, Math.min(10, correct)) / 10) * 22);
+  if(tn >= 4) q += 5;                            // correctly rejected fakes
+  if(tp >= 4) q += 2;                            // fixed real bugs
+  q -= fp * 3;                                   // believed a fake / broke good code
+  q -= fn * 2;                                   // missed a real bug
+  if(tp >= 4 && tn >= 4 && fp === 0) q += 3;     // clean skeptical pass
+  return clampInt(q, 0, 30);
+}
+
+export function autoQualityForTest(testId, { checks=null, metadata=null, correctness=null } = {}){
+  if(testId === "tool-loop") return autoQualityToolLoop(metadata||{});
+  if(testId === "fake-bug") return autoQualityFakeBug(metadata||{});
+  if(checks && checks.length) return autoQualityFromChecks(checks);
+  // Fallback: soft map from correctness alone (should rarely fire).
+  if(Number.isFinite(Number(correctness))) return clampInt((Number(correctness) / 70) * 22, 0, 30);
+  return 0;
+}
+
+export function finalizeAutoScore({ testId, correctness, checks=null, metadata=null } = {}){
+  const corr = clampInt(correctness, 0, 70);
+  const quality = autoQualityForTest(testId, { checks, metadata, correctness: corr });
+  return {
+    correctness: corr,
+    quality,
+    score: corr + quality,
+    scored: 1,
+    autoQuality: { source: testId, quality }
+  };
 }
 
 // ---------------------------------------------------------------------------

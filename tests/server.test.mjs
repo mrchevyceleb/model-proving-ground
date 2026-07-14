@@ -62,7 +62,7 @@ async function waitForServer(){
 async function startServer({pauseQueue=true}={}){
   server=spawn(process.execPath,["--experimental-sqlite","server.mjs"],{
     cwd:path.resolve(import.meta.dirname,".."),
-    env:{...process.env,PG_PORT:String(port),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:pauseQueue?"1":"0",PG_LM_STUDIO_URL:`http://127.0.0.1:${lmPort}/v1`,OPENROUTER_API_KEY:"sk-or-test-local"},
+    env:{...process.env,PG_PORT:String(port),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:pauseQueue?"1":"0",PG_LM_STUDIO_URL:`http://127.0.0.1:${lmPort}/v1`,OPENROUTER_API_KEY:"sk-or-test-local",PG_PROVIDER_RETRY_MS:"40",PG_PROVIDER_RETRIES:"2"},
     stdio:["ignore","pipe","pipe"]
   });
   await waitForServer();
@@ -82,7 +82,9 @@ test.before(async()=>{
         {id:"local/qwen-test",object:"model",owned_by:"lm-studio"},
         {id:"local/reasoner-budget",object:"model",owned_by:"lm-studio"},
         {id:"local/reasoner-content-in-reasoning",object:"model",owned_by:"lm-studio"},
-        {id:"local/truncated-html",object:"model",owned_by:"lm-studio"}
+        {id:"local/truncated-html",object:"model",owned_by:"lm-studio"},
+        {id:"local/provider-flaky",object:"model",owned_by:"lm-studio"},
+        {id:"local/provider-dead",object:"model",owned_by:"lm-studio"}
       ]});
       res.writeHead(200,{"Content-Type":"application/json"});res.end(body);return;
     }
@@ -97,6 +99,31 @@ test.before(async()=>{
         const call=Number(lmCallCounts.get(model)||0)+1;
         lmCallCounts.set(model,call);
         lmMaxTokensByCall.push({model,call,max_tokens:body.max_tokens});
+        // Provider-failure fixtures must set status before the SSE 200 path.
+        if(model==="local/provider-flaky"){
+          if(call===1){
+            res.writeHead(500,{"Content-Type":"application/json"});
+            res.end(JSON.stringify({error:{message:"Internal Server Error"}}));
+            return;
+          }
+          if(call===2){
+            res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+            res.write(`data: ${JSON.stringify({error:{message:"Stream ended before a terminal response event"}})}\n\n`);
+            res.end();
+            return;
+          }
+          res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+          const html="<!DOCTYPE html><html><body><h1>halo recovered</h1><script>console.log('ok')</script></body></html>";
+          res.write(`data: ${JSON.stringify({choices:[{delta:{content:html}}]})}\n\n`);
+          res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:3,completion_tokens:9,total_tokens:12}})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/provider-dead"){
+          res.writeHead(500,{"Content-Type":"application/json"});
+          res.end(JSON.stringify({error:{message:"Internal Server Error"}}));
+          return;
+        }
         res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
         if(model==="local/reasoner-budget"&&call===1){
           // First attempt: burn the whole budget on reasoning and emit no content.
@@ -221,7 +248,7 @@ test("LM Studio catalog and local model registry are available",async()=>{
   const catalog=await request("/api/local-catalog");
   assert.equal(catalog.response.status,200);
   assert.equal(catalog.body.source,"lm-studio");
-  assert.equal(catalog.body.models[0].id,"local/qwen-test");
+  assert.ok(catalog.body.models.some(model=>model.id==="local/qwen-test"));
   const created=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/qwen-test",displayName:"Local Qwen Test"})});
   assert.equal(created.response.status,201);
   assert.equal(created.body.source,"lm-studio");
@@ -503,6 +530,53 @@ test("config exposes holdout=null when no private season is active",async()=>{
   assert.equal(config.body.holdout,null);
   const health=await request("/api/health");
   assert.equal(health.body.holdout,null);
+});
+
+test("simple tests auto-retry OpenRouter-style provider stream drops and 500s",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-flaky",displayName:"Local Provider Flaky"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  lmMaxTokensByCall.length=0;
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-flaky");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+15000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error||"provider-flaky job did not recover");
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.match(result.body.output,/halo recovered/i);
+  assert.equal(result.body.rubric.providerRetries,2);
+  assert.equal(lmCallCounts.get("local/provider-flaky"),3);
+});
+
+test("provider retries exhaust and still surface the failure",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-dead",displayName:"Local Provider Dead"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-dead");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+15000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"error");
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.equal(result.body.status,"error");
+  assert.match(String(result.body.error||""),/Internal Server Error/i);
+  assert.match(String(result.body.error||""),/provider retr/i);
+  assert.equal(lmCallCounts.get("local/provider-dead"),3); // 1 + 2 retries
+  assert.equal(result.body.rubric?.providerAttempts,3);
 });
 
 test("queued and manual results snapshot the model reasoning effort",async()=>{

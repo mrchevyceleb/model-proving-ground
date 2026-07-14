@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { gradeRiddle, gradeTwisted, twistedReference, solveRiverCrossing } from "../reasoning-grader.mjs";
+import { gradeRiddle, gradeTwisted, twistedReference, solveRiverCrossing, autoQualityFromChecks, autoQualityToolLoop, autoQualityFakeBug, finalizeAutoScore } from "../reasoning-grader.mjs";
 import { holdoutsActive, getHoldoutPrompt, getReasoningParams } from "../holdouts.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -64,6 +64,33 @@ test("twisted reference is finite, sub-80, and stable across decays", () => {
   // Higher decay must yield a shorter total distance, all else equal.
   const faster = twistedReference({ distance: 100, speedA: 40, speedB: 60, birdStart: 80, decay: 0.5 });
   assert.ok(faster.total < base.total);
+});
+
+test("reason auto-quality is high for clean reasoning and low for memorized shortcuts", () => {
+  const perfect = gradeRiddle(
+    "Far bank has secure cages and items cannot return. Not the classic 7. FINAL: 5",
+    { answer: 5, classicAnswer: 7 }
+  );
+  const perfectQ = autoQualityFromChecks(perfect.checks);
+  assert.ok(perfectQ >= 24, `expected high quality, got ${perfectQ}`);
+  const memorized = gradeRiddle("Classic puzzle. FINAL: 7", { answer: 5, classicAnswer: 7 });
+  const memQ = autoQualityFromChecks(memorized.checks);
+  assert.ok(memQ <= 8, `expected low quality, got ${memQ}`);
+  const full = finalizeAutoScore({ testId: "riddle", correctness: perfect.correctness, checks: perfect.checks });
+  assert.equal(full.scored, 1);
+  assert.equal(full.score, full.correctness + full.quality);
+  assert.ok(full.score >= 90);
+});
+
+test("agent auto-quality rewards finish/skepticism and punishes thrash/gullibility", () => {
+  const greatTools = autoQualityToolLoop({ pass: 25, total: 25, steps: 14, finished: true });
+  assert.ok(greatTools >= 28, `expected excellent tool quality, got ${greatTools}`);
+  const stuck = autoQualityToolLoop({ pass: 4, total: 25, steps: 55, finished: false, deathStep: 40 });
+  assert.ok(stuck <= 12, `expected poor tool quality, got ${stuck}`);
+  const skeptic = autoQualityFakeBug({ correct: 10, tp: 5, tn: 5, fp: 0, fn: 0 });
+  assert.ok(skeptic >= 28, `expected excellent triage quality, got ${skeptic}`);
+  const gullible = autoQualityFakeBug({ correct: 3, tp: 1, tn: 2, fp: 4, fn: 3 });
+  assert.ok(gullible <= 10, `expected poor triage quality, got ${gullible}`);
 });
 
 test("river-crossing BFS: classic 7, cages+no-return 5, capacity-2 cages 3", () => {

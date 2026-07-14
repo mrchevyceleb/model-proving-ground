@@ -463,15 +463,34 @@ function toast(message){const element=$("toast");element.textContent=message;ele
 function testById(id){return state.config?.tests.find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
 function resultsFor(modelId,testId){return state.results.filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId)}
-function latestResult(modelId,testId){return resultsFor(modelId,testId)[0]||null}
+// Rank so empty cancelled/failed re-runs never hide a real completed artifact.
+// Accidental "Run all 8" + cancel used to create newer empty rows that wiped the UI.
+function resultRank(result){
+  if(!result)return -1;
+  const hasOutput=Boolean(result.has_output||(result.output&&String(result.output).trim()));
+  if(result.status==="complete")return 300+(result.scored?20:0)+(hasOutput?10:0);
+  if(result.status==="running"||result.status==="queued")return 200;
+  if(result.status==="error"||result.status==="interrupted")return hasOutput?120:40;
+  if(result.status==="cancelled")return hasOutput?80:0;
+  return hasOutput?60:10;
+}
+function latestResult(modelId,testId){
+  const rows=resultsFor(modelId,testId);
+  if(!rows.length)return null;
+  return rows.slice().sort((a,b)=>{
+    const rank=resultRank(b)-resultRank(a);
+    if(rank)return rank;
+    return (Number(b.created||0)-Number(a.created||0))||(Number(b.id||0)-Number(a.id||0));
+  })[0];
+}
 // The official per-test score is the MEAN of the latest run-group (same batch).
 // Single-run and manual results are their own one-element group.
 function runGroupFor(modelId,testId){
+  const pick=latestResult(modelId,testId);
+  if(!pick)return [];
   const all=resultsFor(modelId,testId);
-  if(!all.length)return [];
-  const batch=all[0].batch_id;
-  if(batch==null)return [all[0]];
-  return all.filter(r=>r.batch_id===batch);
+  if(pick.batch_id==null)return [pick];
+  return all.filter(r=>r.batch_id===pick.batch_id);
 }
 function officialTestScore(modelId,testId){
   const scored=runGroupFor(modelId,testId).filter(r=>r.scored);
@@ -885,7 +904,7 @@ function renderAgentCoach(result,test){
   const agent=result.rubric?.agent||null;
   if(test.id==="tool-loop"){
     const s=summarizeToolLoopAgent(agent);
-    if(!s)return`<div class="agent-brief"><h4>How to read this</h4><p>Correctness is automatic from how many hidden tests pass (out of 25). You only judge the quality slider: did it navigate, recover, and stay on goal without thrashing?</p><div class="quality-guide"><b>Quality guide (0-30)</b><p>0-8 stuck or random thrashing · 9-15 some real progress then stalled · 16-22 solid navigation and recovery · 23-30 efficient, steady climb to (near) complete.</p></div></div>`;
+    if(!s)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness comes from hidden tests green. Quality is auto-derived from pass rate, finish, steps, and stall behavior. Override the slider only if you disagree.</p></div>`;
     const failList=s.fails.length?`<ul>${s.fails.slice(0,14).map(f=>`<li>${escapeHtml(f)}</li>`).join("")}${s.fails.length>14?`<li>…and ${s.fails.length-14} more</li>`:""}</ul>`:`<p>No remaining FAIL lines. Every hidden test passed.</p>`;
     const areaBits=s.areas.map(a=>a.still.length
       ?`<span class="fail-chip">${escapeHtml(a.label)}: ${a.still.length} still broken</span>`
@@ -901,22 +920,23 @@ function renderAgentCoach(result,test){
       <p>${escapeHtml(s.story)}</p>
       <p>${escapeHtml(s.progressStory)}</p>
       <div><h4>What is still broken</h4>${failList}<div style="margin-top:8px">${areaBits}</div></div>
-      <div class="quality-guide"><b>Your quality slider only (0-30)</b><p>Ignore the code itself. Ask: did it explore the right folders, fix real broken files, re-test, recover after misses, and keep climbing? 0-8 stuck/thrash · 9-15 partial climb then stall · 16-22 solid agent habits · 23-30 efficient finish or near-finish.</p></div>
+      <div class="quality-guide"><b>Auto quality (0-30)</b><p>Derived from green-test ratio, finish, efficiency, and stall-death. Slider is an override, not required.</p></div>
     </div>`;
   }
   if(test.id==="fake-bug"){
     const s=summarizeFakeBugAgent(agent,result.output||"");
-    if(!s.rows.length)return`<div class="agent-brief"><h4>How to read this</h4><p>Correctness is automatic from 10 triage decisions (real bugs vs fake reports). You only judge quality: careful reading vs rubber-stamping.</p><div class="quality-guide"><b>Quality guide (0-30)</b><p>0-8 believed fake reports · 9-15 mixed · 16-22 evidence-based · 23-30 skeptical, precise, minimal fixes.</p></div></div>`;
+    if(!s.rows.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from 10 triage decisions. Quality is auto-derived from true/false positives and negatives. Override only if you disagree.</p></div>`;
     const list=s.rows.map(r=>`<li><strong>#${r.report} ${r.kind}</strong> ${r.ok?"✓ correct":"✗ wrong"}: ${escapeHtml(r.desc)}</li>`).join("");
-    return`<div class="agent-brief"><h4>Plain-English triage scorecard</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/10 decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Your quality slider only (0-30)</b><p>Did it investigate before changing code? Resist fake reports? Avoid drive-by rewrites? 0-8 gullible · 9-15 mixed · 16-22 careful · 23-30 excellent skepticism.</p></div></div>`;
+    return`<div class="agent-brief"><h4>Plain-English triage scorecard · fully auto-scored</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/10 decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards true positives + true negatives; penalizes believing fakes or missing real bugs. Slider is an override.</p></div></div>`;
   }
   return"";
 }
 function renderReasoningBrief(result,test){
   const g=result.rubric?.reasoning;
-  if(!g)return`<div class="agent-brief"><h4>How to read this</h4><p>Correctness is automatic from a deterministic grader (rule-flip detection and answer matching with partial credit). You only set the quality slider.</p></div>`;
+  const autoQ=result.rubric?.autoQuality?.quality;
+  if(!g)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness and quality are both automatic from the deterministic grader.</p></div>`;
   const rows=(g.checks||[]).map(c=>`<li><b>${c.got}/${c.points}</b> ${escapeHtml(c.label)} <span style="color:var(--muted)">- ${escapeHtml(c.note||"")}</span></li>`).join("");
-  return`<div class="agent-brief"><h4>Auto-graded reasoning</h4><p>Correctness <b>${Number(g.correctness||0)}/70</b> from a deterministic grader. You only set the quality slider.</p><ul>${rows}</ul></div>`;
+  return`<div class="agent-brief"><h4>Fully auto-scored reasoning</h4><p>Correctness <b>${Number(g.correctness||0)}/70</b>${autoQ!=null?` · quality <b>${Number(autoQ)}/30</b>`:""} from a deterministic grader. Slider is an optional override.</p><ul>${rows}</ul></div>`;
 }
 function renderQualityBands(test){
   if(!test.qualityBands||!test.qualityBands.length)return"";
@@ -925,17 +945,18 @@ function renderQualityBands(test){
 function renderScorePanel(result,test){
   const rubric=result.rubric||{},checked=new Set(rubric.checked||[]);
   const auto=test.tier==="agent"||Boolean(test.grader),manualAuto=auto&&result.source==="manual";
+  const fullyAuto=auto&&!manualAuto; // Reason + Agent auto runs: correctness AND quality
   const baseCorrectness=auto?Number(result.correctness||0):test.checks.reduce((sum,check,index)=>sum+(checked.has(index)?check.points:0),0);
-  const quality=result.scored?Number(result.quality||0):Number(rubric.quality||0);
+  const quality=result.scored?Number(result.quality||0):Number(rubric.quality||rubric.autoQuality?.quality||0);
   const autoBrief=auto?(test.tier==="agent"?renderAgentCoach(result,test):renderReasoningBrief(result,test)):"";
-  const qualityBands=renderQualityBands(test);
-  $("scorePanel").innerHTML=`<h3>Score the run</h3><div class="measure">${escapeHtml(test.measures)}</div>
-    ${auto?(manualAuto?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then use the guide below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness}/70</b><p>Correctness is automatic from the hidden grader. You only set the quality slider using the guide below.</p></div>${autoBrief}`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
-    <div class="quality-block"><div class="quality-head"><span>${auto?"Quality":("Quality and craft")}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
+  const qualityBands=fullyAuto?"":renderQualityBands(test);
+  $("scorePanel").innerHTML=`<h3>${fullyAuto?"Auto score":"Score the run"}</h3><div class="measure">${escapeHtml(test.measures)}</div>
+    ${auto?(manualAuto?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then use the guide below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness+quality}/100</b><p>${fullyAuto?`Fully auto-scored: correctness ${baseCorrectness}/70 + quality ${quality}/30. Override below only if you disagree.`:`Correctness is automatic from the hidden grader. You only set the quality slider using the guide below.`}</p></div>${autoBrief}`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
+    <div class="quality-block"><div class="quality-head"><span>${fullyAuto?"Quality (auto, overridable)":auto?"Quality":"Quality and craft"}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
     ${qualityBands}
     <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
-    <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
-    <div class="score-actions"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><button class="primary-btn" id="saveScore">Save score</button></div>
+    <textarea class="notes-input" id="scoreNotes" placeholder="${fullyAuto?"Optional notes. Score is already final.":"What worked, what failed, and why this score?"}">${escapeHtml(result.notes||"")}</textarea>
+    <div class="score-actions"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><button class="primary-btn" id="saveScore">${fullyAuto?"Override score":"Save score"}</button></div>
     <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b>${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Tokens</span><b>${Number(result.usage?.total_tokens||0).toLocaleString()}</b></div></div>`;
   const recalc=()=>{const correctness=auto?(manualAuto?Math.max(0,Math.min(70,Number($("manualCorrectness")?.value??baseCorrectness))):baseCorrectness):[...document.querySelectorAll("[data-rubric-index]")].reduce((sum,input)=>sum+(input.checked?Number(input.dataset.points):0),0),qualityNow=Number($("qualityRange").value);$("qualityValue").textContent=qualityNow;$("correctnessValue").textContent=correctness+"/70";$("scoreTotal").textContent=correctness+qualityNow;return{correctness,quality:qualityNow}};
   document.querySelectorAll("[data-rubric-index]").forEach(input=>input.addEventListener("change",recalc));$("qualityRange").addEventListener("input",recalc);if(manualAuto)$("manualCorrectness")?.addEventListener("input",recalc);
