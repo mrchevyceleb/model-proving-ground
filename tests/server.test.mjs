@@ -504,3 +504,22 @@ test("config exposes holdout=null when no private season is active",async()=>{
   const health=await request("/api/health");
   assert.equal(health.body.holdout,null);
 });
+
+test("queued and manual results snapshot the model reasoning effort",async()=>{
+  const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"openrouter",modelId:"test/think-model",displayName:"Think Model",reasoningLevel:"high"})});
+  assert.equal(model.body.reasoning_level,"high");
+  const job=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["riddle"]})});
+  assert.equal(job.response.status,202);
+  const results=await request(`/api/results?modelId=${model.body.id}&testId=riddle`);
+  assert.ok(results.body.length>=1);
+  const queued=results.body.find(row=>row.batch_id===job.body.id);
+  assert.ok(queued);
+  assert.equal(queued.reasoning_level,"high");
+  // Changing the model later must not rewrite the snapshotted run.
+  await request(`/api/models/${model.body.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:"low"})});
+  const after=await request(`/api/results/${queued.id}`);
+  assert.equal(after.body.reasoning_level,"high");
+  const manual=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"riddle",output:"FINAL: 5"})});
+  // Manual docs use the model setting at document time (now low after the patch).
+  assert.equal(manual.body.reasoning_level,"low");
+});

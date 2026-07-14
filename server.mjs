@@ -61,7 +61,10 @@ const RESULT_COLUMNS = {
   duration_ms:"INTEGER", error:"TEXT", finish_reason:"TEXT", usage_json:"TEXT",
   rubric_json:"TEXT", batch_id:"TEXT", started:"INTEGER", completed:"INTEGER",
   benchmark_version:"TEXT", source:"TEXT NOT NULL DEFAULT 'auto'",
-  run_index:"INTEGER NOT NULL DEFAULT 1", run_total:"INTEGER NOT NULL DEFAULT 1"
+  run_index:"INTEGER NOT NULL DEFAULT 1", run_total:"INTEGER NOT NULL DEFAULT 1",
+  // Snapshot of the model reasoning effort used for THIS run so later model
+  // setting changes cannot rewrite history in the UI.
+  reasoning_level:"TEXT"
 };
 const currentColumns=new Set(db.prepare("PRAGMA table_info(results)").all().map(row=>row.name));
 for(const[name,type]of Object.entries(RESULT_COLUMNS)){
@@ -464,10 +467,10 @@ function createPersistedJob(models,tests,runsPerBuild=1){
         for(let runIndex=1; runIndex<=k; runIndex++){
           const info=db.prepare(`INSERT INTO results(
             model,test,score,corr,qual,date,notes,type,output,created,
-            test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+            test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total,reasoning_level
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
             model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
-            test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,runIndex,k
+            test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,runIndex,k,model.reasoning_level||null
           );
           const resultId=Number(info.lastInsertRowid);
           db.prepare("INSERT INTO job_items(job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,'queued')")
@@ -1079,8 +1082,8 @@ async function handleApi(req,res,url){
       const durationMs=clampInt(body.durationMs,0,Number.MAX_SAFE_INTEGER);
       const correctness=clampInt(body.correctness,0,70);
       const usage={cost:Number.isFinite(cost)&&cost>0?cost:null};
-      const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,"complete",durationMs,JSON.stringify(usage),String(body.notes||"").slice(0,4000),BENCHMARK_VERSION,"manual",now,now);
+      const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed,reasoning_level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,"complete",durationMs,JSON.stringify(usage),String(body.notes||"").slice(0,4000),BENCHMARK_VERSION,"manual",now,now,model.reasoning_level||null);
       if(correctness!=null) db.prepare("UPDATE results SET correctness=? WHERE id=?").run(correctness,Number(info.lastInsertRowid));
       return sendJson(res,201,publicResult(db.prepare("SELECT * FROM results WHERE id=?").get(Number(info.lastInsertRowid)),true));
     }
