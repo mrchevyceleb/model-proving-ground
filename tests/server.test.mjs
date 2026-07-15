@@ -458,7 +458,7 @@ test("simple tests auto-retry when reasoning burns the whole token budget",async
 test("the static server only exposes the studio, never local secrets",async()=>{
   const root=await fetch(`http://127.0.0.1:${port}/`);
   assert.equal(root.status,200);
-  assert.match(await root.text(),/Benchmark Studio/);
+  assert.match(await root.text(),/Stone Labs Proving Ground/);
   const secret=await fetch(`http://127.0.0.1:${port}/key.local.js`);
   assert.equal(secret.status,404);
   const database=await fetch(`http://127.0.0.1:${port}/results.db`);
