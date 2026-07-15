@@ -24,7 +24,7 @@ Do not change the lineup without Matt asking.
 | 8 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy |
 | 9 | GridForge | simple | Greenfield spreadsheet engineering: parser, dependency graph, cycles, recalculation, visual auditability |
 
-Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is the average of all nine scored tests. Season 2 carries forward prior test results; existing models only need a GridForge result added. The canonical definitions and prompts live in `benchmark-config.mjs`.
+Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is a difficulty-weighted average of scored tests (Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1), recomputed live from existing per-test scores. Season 2 carries forward prior test results; existing models only need a GridForge result added. The canonical definitions and prompts live in `benchmark-config.mjs`.
 
 ## Architecture
 

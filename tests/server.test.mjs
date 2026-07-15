@@ -177,6 +177,11 @@ test("health and public config expose a ready nine-test Season 2 suite",async()=
   assert.equal(config.body.tests.length,9);
   assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","agent","agent","simple"]);
   assert.deepEqual(config.body.tests.map(item=>item.id),["halo","xcom","print3d","salespage","riddle","hardproblem","tool-loop","fake-bug","gridforge"]);
+  assert.equal(config.body.scoreMode,"weighted");
+  assert.equal(config.body.weights.print3d,4);
+  assert.equal(config.body.weights.halo,3);
+  assert.equal(config.body.weights["tool-loop"],1);
+  assert.equal(config.body.tests.find(item=>item.id==="print3d").weight,4);
   const gridforge=config.body.tests.find(item=>item.id==="gridforge");
   assert.equal(gridforge.order,9);
   assert.equal(gridforge.outputType,"html");

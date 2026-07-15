@@ -534,17 +534,46 @@ function officialTestScore(modelId,testId){
   if(!scored.length)return null;
   return Math.round(scored.reduce((sum,result)=>sum+Number(result.score||0),0)/scored.length);
 }
+function testWeight(testOrId){
+  if(testOrId && typeof testOrId==="object"){
+    const w=Number(testOrId.weight);
+    if(Number.isFinite(w)&&w>0) return w;
+    testOrId=testOrId.id;
+  }
+  const fromConfig=Number(state.config?.weights?.[testOrId]);
+  if(Number.isFinite(fromConfig)&&fromConfig>0) return fromConfig;
+  // Fallback ladder if an older server has not shipped weights yet.
+  const fallback={print3d:4,halo:3,xcom:3,gridforge:2,salespage:2,"tool-loop":1,"fake-bug":1,hardproblem:1,riddle:1};
+  const w=Number(fallback[testOrId]);
+  return Number.isFinite(w)&&w>0?w:1;
+}
 function latestResultsFor(modelId){return (state.config?.tests||[]).map(test=>latestResult(modelId,test.id)).filter(Boolean)}
 function modelStats(modelId){
   const tests=state.config?.tests||[];
   const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete");
-  const perTest=tests.map(test=>officialTestScore(modelId,test.id));
-  const scoredValues=perTest.filter(value=>value!=null&&Number.isFinite(Number(value)));
-  const average=scoredValues.length?Math.round(scoredValues.reduce((a,b)=>a+Number(b),0)/scoredValues.length):null;
+  const perTest=tests.map(test=>{
+    const score=officialTestScore(modelId,test.id);
+    return { test, score, weight:testWeight(test) };
+  });
+  const scoredRows=perTest.filter(row=>row.score!=null&&Number.isFinite(Number(row.score)));
+  const scoredValues=scoredRows.map(row=>Number(row.score));
+  // Difficulty-weighted average recomputed live from existing per-test scores.
+  // Missing tests are omitted; denominator is the sum of weights for scored tests only.
+  const weightSum=scoredRows.reduce((sum,row)=>sum+row.weight,0);
+  const weighted=weightSum>0
+    ? scoredRows.reduce((sum,row)=>sum+Number(row.score)*row.weight,0)/weightSum
+    : null;
+  const flat=scoredValues.length?scoredValues.reduce((a,b)=>a+b,0)/scoredValues.length:null;
+  const average=weighted==null?null:Math.round(weighted);
+  const flatAverage=flat==null?null:Math.round(flat);
   const allModel=state.results.filter(result=>Number(result.model_id)===Number(modelId));
   const cost=allModel.reduce((sum,result)=>sum+Number(result.usage?.cost||0),0);
   const duration=allModel.reduce((sum,result)=>sum+Number(result.duration_ms||0),0);
-  return{latest,complete,scored:scoredValues,average,cost,duration,coverage:complete.length,official:scoredValues.length===tests.length};
+  return{
+    latest,complete,scored:scoredValues,average,flatAverage,weightSum,
+    cost,duration,coverage:complete.length,official:scoredValues.length===tests.length,
+    scoreMode:state.config?.scoreMode||"weighted"
+  };
 }
 // A result covers a test when work is live or a complete artifact/score exists.
 // Empty complete rows and terminal failures do not count as reusable history.
@@ -692,13 +721,21 @@ function renderRoster(){
   list.innerHTML=state.models.map(model=>{
     const stats=modelStats(model.id),active=Number(model.id)===Number(state.activeModelId),compared=state.compareIds.includes(Number(model.id));
     const think=modelReasoningLevel(model);
-    const avgLabel=stats.average==null?"··":String(stats.average);
-    const coverageLabel=`${stats.scored.length}/${(state.config?.tests||[]).length}`;
-    return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, average ${avgLabel}, thinking ${reasoningShort(think)}">
+    const totalTests=(state.config?.tests||[]).length;
+    const coverageLabel=`${stats.scored.length}/${totalTests}`;
+    // Sidebar only shows a score once the full battery is scored. Partials stay as coverage.
+    const showScore=Boolean(stats.official&&stats.average!=null);
+    const avgLabel=showScore?String(stats.average):"··";
+    const scoreTitle=showScore
+      ?`Difficulty-weighted avg ${avgLabel} · full ${coverageLabel}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` (flat ${stats.flatAverage})`:""}`
+      :stats.scored.length
+        ?`Partial ${coverageLabel} scored · finish the battery to unlock the roster score`
+        :"No scored tests yet";
+    return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, ${showScore?`score ${avgLabel}`:`coverage ${coverageLabel}`}, thinking ${reasoningShort(think)}">
       <i class="model-swatch"></i>
       <div class="model-main"><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div><div>${thinkingBadge(think,{compact:true})}</div></div>
       <div class="model-side">
-        <div class="model-score ${stats.average==null?"pending":""}" title="${stats.average==null?"No scored tests yet":`Average ${avgLabel} across ${coverageLabel} scored tests`}">${avgLabel}<small>${coverageLabel}</small></div>
+        <div class="model-score ${showScore?"":"pending"}" title="${escapeHtml(scoreTitle)}">${avgLabel}<small>${coverageLabel}</small></div>
         <div class="model-actions">
           <button class="compare-toggle ${compared?"on":""}" data-compare-id="${model.id}" title="${compared?"Remove from":"Add to"} comparison" aria-label="${compared?"Remove from":"Add to"} comparison">${compared?"✓":"+"}</button>
           <button class="model-delete" data-delete-model="${model.id}" title="Remove ${escapeHtml(model.display_name)} from roster" aria-label="Remove ${escapeHtml(model.display_name)}">✕</button>
@@ -782,7 +819,7 @@ function renderWorkbench(){
   <option value="xhigh" ${model.reasoning_level==="xhigh"?"selected":""}>XHigh</option>
 </select>`:""}</div></div></article>
       <div class="metric-stack">
-        <article class="metric-card"><div class="metric-label">Average score</div><div class="metric-value">${stats.average??"··"}<small> / 100</small></div></article>
+        <article class="metric-card" title="${stats.flatAverage!=null&&stats.flatAverage!==stats.average?`Flat mean ${stats.flatAverage}/100 · weights favor Print/games over code-only`:`Difficulty-weighted mean of scored tests`}"><div class="metric-label">Weighted score</div><div class="metric-value">${stats.average??"··"}<small> / 100</small></div></article>
         <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / ${state.config.tests.length}</small></div></article>
         <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span>${formatMoney(stats.cost)} spent</span><span>${formatTime(stats.duration)} runtime</span></div></article>
       </div>
@@ -810,11 +847,12 @@ function renderTestCard(model,test){
   const result=latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
   const group=runGroupFor(model.id,test.id),meanScore=officialTestScore(model.id,test.id);
   const score=meanScore!=null?String(meanScore):(isScoredResult(result)?result.score:"··");
+  const weight=testWeight(test);
   const runBadge=group.length>1?`<span class="run-badge" title="${group.length} attempts · official score is the mean">×${group.length}</span>`:"";
   // Prefer the snapshotted run effort; fall back to the model setting for unrun cards.
   const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);
   return `<article class="test-card ${statusClass}" style="--test-color:${escapeHtml(test.accent)}" data-test-id="${test.id}" tabindex="0">
-    <div class="test-top"><span class="test-number">TEST ${String(test.order).padStart(2,"0")} · ${escapeHtml(test.category)}</span><span class="test-icon">${escapeHtml(test.icon)}</span></div>
+    <div class="test-top"><span class="test-number">TEST ${String(test.order).padStart(2,"0")} · ${escapeHtml(test.category)} · ×${weight}</span><span class="test-icon">${escapeHtml(test.icon)}</span></div>
     <h4>${escapeHtml(test.name)}</h4><p>${escapeHtml(test.description)}</p>
     <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span>${thinkingBadge(think,{compact:true})}<span class="test-score">${score}<small>/100</small></span>${runBadge}</div>
     <button class="test-prompt" data-prompt-test="${test.id}" title="See the exact prompt this model gets">▤ prompt</button>
@@ -906,7 +944,7 @@ function renderRadar(models){
   return`<svg viewBox="0 0 ${size} ${size}" role="img" aria-label="Radar chart comparing model benchmark scores">${rings}${axes}${shapes}<circle cx="${cx}" cy="${cy}" r="3" fill="#f5f4ec"/></svg>`;
 }
 function renderScoreMatrix(models){
-  return`<table class="score-matrix"><thead><tr><th>Test</th>${models.map(model=>`<th style="color:${escapeHtml(model.color)}">${escapeHtml(model.display_name)}</th>`).join("")}</tr></thead><tbody>${state.config.tests.map(test=>`<tr><td>${escapeHtml(test.shortName)}</td>${models.map(model=>{const result=latestResult(model.id,test.id);const scored=isScoredResult(result);return`<td><span class="matrix-score ${scored?"":"pending"}">${scored?result.score:"··"}</span></td>`}).join("")}</tr>`).join("")}<tr><td><b>Average</b></td>${models.map(model=>`<td><span class="matrix-score">${modelStats(model.id).average??"··"}</span></td>`).join("")}</tr></tbody></table>`;
+  return`<table class="score-matrix"><thead><tr><th>Test</th>${models.map(model=>`<th style="color:${escapeHtml(model.color)}">${escapeHtml(model.display_name)}</th>`).join("")}</tr></thead><tbody>${state.config.tests.map(test=>`<tr><td>${escapeHtml(test.shortName)} <span style="color:var(--muted);font:9px var(--mono)">×${testWeight(test)}</span></td>${models.map(model=>{const result=latestResult(model.id,test.id);const scored=isScoredResult(result);return`<td><span class="matrix-score ${scored?"":"pending"}">${scored?result.score:"··"}</span></td>`}).join("")}</tr>`).join("")}<tr><td><b>Weighted</b></td>${models.map(model=>`<td><span class="matrix-score">${modelStats(model.id).average??"··"}</span></td>`).join("")}</tr></tbody></table>`;
 }
 async function renderCompareOutputs(models){
   const columns=$("outputColumns");if(!columns)return;
@@ -924,7 +962,7 @@ function renderLeaderboard(){
   const root=$("leaderboardView"),ranked=[...state.models].sort((a,b)=>(modelStats(b.id).average??-1)-(modelStats(a.id).average??-1));
   const holdout=state.config?.holdout;
   const gridCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&needsGridForge(model.id));
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · casual mode"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}An official average needs all ${state.config.tests.length} tests scored${state.buildRuns>1?" (build tests are the mean of "+state.buildRuns+" attempts)":""}. Existing eight-test results carry forward; only GridForge must be added for Season 2.</p></div>
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1. Existing scores recompute live. Full coverage still needs all ${state.config.tests.length} tests scored.</p></div>
     <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th><th>Avg</th><th>Cost</th><th>Time</th></tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
     <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
   root.querySelector("[data-run-missing-gridforge]")?.addEventListener("click",()=>{
@@ -937,7 +975,7 @@ function renderLeaderboard(){
 function renderLeaderRow(model,index){
   const stats=modelStats(model.id);
   const think=modelReasoningLevel(model);
-  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· official":"· partial"}</td><td class="leader-total ${stats.average==null?"pending":""}">${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
+  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)} ×${testWeight(test)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.average==null?"pending":""}" title="Difficulty-weighted average">${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
 }
 async function openLatestResult(modelId,testId){
   const result=latestResult(modelId,testId);

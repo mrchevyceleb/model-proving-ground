@@ -3,6 +3,26 @@
 
 export const BENCHMARK_VERSION = "season-2.0";
 
+// Leaderboard weighting by observed difficulty (not by tier label).
+// Print / games are the real separators; code-only agent work and saturated
+// reason tests are lighter so easy wins cannot dominate the average.
+// Weights are relative. Partial averages use only scored tests' weights.
+export const TEST_WEIGHTS = {
+  print3d: 4,   // hardest: character form + manifold printable CAD
+  halo: 3,      // hard: 3D FPS vertical slice
+  xcom: 3,      // hard: 3D tactics vertical slice
+  gridforge: 2, // hard-medium: spreadsheet engine
+  salespage: 2, // medium: design craft + ROI interaction
+  "tool-loop": 1, // easier for strong models: file-tool climb
+  "fake-bug": 1,  // easier for strong models: triage / skepticism
+  hardproblem: 1, // often saturated once decay is modeled
+  riddle: 1       // often saturated once twists are read
+};
+export function testWeight(testId){
+  const n=Number(TEST_WEIGHTS[testId]);
+  return Number.isFinite(n) && n>0 ? n : 1;
+}
+
 // Build tests have high output variance even at temperature 0 (a fluky WebGL
 // crash, a truncated file, a one-shot great artifact). The official average
 // uses the MEAN of k attempts. Reason and Agent tests are low-variance and
@@ -655,6 +675,12 @@ export function buildPromptBlueprint(testId) {
 export function publicBenchmarkConfig() {
   return {
     version: BENCHMARK_VERSION,
-    tests: TESTS.map(({ prompt, agentPrompt, ...test }) => test)
+    scoreMode: "weighted",
+    weights: { ...TEST_WEIGHTS },
+    // Attach weight on every public test so the studio can recompute ranks live.
+    tests: TESTS.map(({ prompt, agentPrompt, ...test }) => ({
+      ...test,
+      weight: testWeight(test.id)
+    }))
   };
 }
