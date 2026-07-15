@@ -306,30 +306,42 @@ function playableHtmlDocument(raw){
   else html+=banner;
   return html;
 }
-function openScadIdentifiers(source){
-  const identifiers=[];
-  for(let index=0,state="code";index<source.length;index++){
-    const char=source[index],next=source[index+1];
-    if(state==="line-comment"){if(char==="\n")state="code";continue}
-    if(state==="block-comment"){if(char==="*"&&next==="/"){state="code";index++}continue}
-    if(state==="string"){
-      if(char==="\\"){index++;continue}
-      if(char==='"')state="code";
+// Self-containment guard for STL export. The old version collected EVERY identifier and
+// matched bare words, so English prose like "bottom surface" / "I use" in a model text
+// falsely threw "surface file operation is blocked". Now we only flag real OpenSCAD
+// syntax: call-form file readers (surface/import/import_dxf/import_stl/dxf_dim/dxf_cross
+// immediately followed by "(") and the include/use angle-bracket statements. Comment-,
+// string- and whitespace-aware so import/**/("x") or a split surface call are still caught,
+// while plain dictionary words are not. Special chars come from charCodeAt to keep this
+// heredoc/edit-safe.
+function findFirstFileOperation(code){
+  const CALL=new Set(["surface","import","import_dxf","import_stl","dxf_dim","dxf_cross"]);
+  const ANGLE=new Set(["include","use"]);
+  const NL=String.fromCharCode(10),CR=String.fromCharCode(13),TAB=String.fromCharCode(9),BS=String.fromCharCode(92),DQ=String.fromCharCode(34);
+  const source=String(code||""),len=source.length;
+  const isSpace=chr=>chr===" "||chr===TAB||chr===NL||chr===CR;
+  const skipNoise=start=>{let i=start;while(i<len){const c=source[i],d=source[i+1];if(isSpace(c)){i++;continue}if(c==="/"&&d==="/"){i+=2;while(i<len&&source[i]!==NL)i++;continue}if(c==="/"&&d==="*"){i+=2;while(i<len&&!(source[i]==="*"&&source[i+1]==="/"))i++;i+=2;continue}break}return i};
+  let i=0;
+  while(i<len){
+    const c=source[i],d=source[i+1];
+    if(c==="/"&&d==="/"){i+=2;while(i<len&&source[i]!==NL)i++;continue}
+    if(c==="/"&&d==="*"){i+=2;while(i<len&&!(source[i]==="*"&&source[i+1]==="/"))i++;i+=2;continue}
+    if(c===DQ){i++;while(i<len){if(source[i]===BS){i+=2;continue}if(source[i]===DQ){i++;break}i++}continue}
+    if(isSpace(c)){i++;continue}
+    if(/[A-Za-z_]/.test(c)){
+      const start=i;i++;while(i<len&&/[A-Za-z0-9_]/.test(source[i]))i++;
+      const name=source.slice(start,i).toLowerCase();
+      const j=skipNoise(i);const sig=j<len?source[j]:"";
+      if(CALL.has(name)&&sig==="(")return name;
+      if(ANGLE.has(name)&&sig==="<")return name;
       continue;
     }
-    if(char==='"'){state="string";continue}
-    if(char==="/"&&next==="/"){state="line-comment";index++;continue}
-    if(char==="/"&&next==="*"){state="block-comment";index++;continue}
-    if(/[A-Za-z_]/.test(char)){
-      let end=index+1;while(end<source.length&&/[A-Za-z0-9_]/.test(source[end]))end++;
-      identifiers.push(source.slice(index,end).toLowerCase());index=end-1;
-    }
+    i++;
   }
-  return identifiers;
+  return null;
 }
 function assertSelfContainedOpenScad(code){
-  const fileReaders=new Set(["include","use","import","surface","import_dxf","import_stl","dxf_dim","dxf_cross"]);
-  const blocked=openScadIdentifiers(code).find(identifier=>fileReaders.has(identifier));
+  const blocked=findFirstFileOperation(code);
   if(blocked){const error=new Error(`STL export only supports self-contained OpenSCAD. The ${blocked} file operation is blocked.`);error.status=400;throw error}
 }
 function openScadExecutable(){
@@ -391,7 +403,15 @@ async function convertOpenScadToStl(source){
   try{
     fs.writeFileSync(inputPath,code,"utf8");
     const run=await runOpenScad(openScadExecutable(),["-o",outputPath,inputPath],directory);
-    if(run.code!==0) throw new Error(`OpenSCAD could not render this model${run.stderr.trim()?`: ${run.stderr.trim().slice(-800)}`:""}`);
+    if(run.code!==0){
+      const stderr=run.stderr.trim();
+      const parseFailure=/parser error|syntax error|can't parse file/i.test(stderr);
+      const renderError=new Error(parseFailure
+        ?"OpenSCAD could not render this model: the model output is not valid OpenSCAD (the model usually emitted prose or planning text instead of printable code), so there is no STL to export."
+        :`OpenSCAD could not render this model${stderr?`: ${stderr.slice(-800)}`:""}`);
+      renderError.status=parseFailure?422:500;
+      throw renderError;
+    }
     const stat=fs.statSync(outputPath);
     if(!stat.size) throw new Error("OpenSCAD produced an empty STL");
     if(stat.size>25_000_000) throw new Error("OpenSCAD produced an STL larger than the 25 MB export limit");
