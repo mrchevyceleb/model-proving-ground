@@ -135,7 +135,61 @@ const TOOLS = {
 // TOOL_SCHEMA and the seed messages come from benchmark-config.mjs (buildPromptBlueprint),
 // so the studio's prompt viewer shows literally the same bytes this runner sends.
 const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:0 };
-async function chat(messages){
+const EMPTY_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_EMPTY_RETRIES || 2));
+const EMPTY_STEP_RETRY_MS = Math.max(250, Number(process.env.PG_AGENT_EMPTY_RETRY_MS || 1_500));
+
+function sleep(ms){ return new Promise(resolve=>setTimeout(resolve, ms)); }
+
+function accumulateUsage(u={}){
+  usage.prompt_tokens += Number(u.prompt_tokens || 0);
+  usage.completion_tokens += Number(u.completion_tokens || 0);
+  usage.total_tokens += Number(u.total_tokens || 0);
+  usage.cost += Number(u.cost || 0);
+}
+
+// Gemini/OpenRouter sometimes returns content:null + tool_calls, or buries calls under
+// function_call / reasoning-only empties. Normalize before the loop decides to die.
+function normalizeAssistantMessage(raw){
+  if(!raw || typeof raw!=="object") return null;
+  const msg={ ...raw, role: raw.role || "assistant" };
+  if(msg.content==null) msg.content="";
+  let calls=Array.isArray(msg.tool_calls)?msg.tool_calls.slice():[];
+  // Legacy single function_call shape
+  if(!calls.length && msg.function_call && typeof msg.function_call==="object"){
+    calls=[{ id:msg.function_call.id||"call_0", type:"function", function:msg.function_call }];
+  }
+  // Some providers nest tool calls under reasoning/toolRequest blobs.
+  if(!calls.length && Array.isArray(msg.reasoning_details)){
+    for(const detail of msg.reasoning_details){
+      const fn=detail?.function||detail?.tool_call?.function||detail?.toolCall?.function;
+      if(fn?.name){
+        calls.push({
+          id:detail.id||detail.tool_call?.id||`call_${calls.length}`,
+          type:"function",
+          function:{ name:fn.name, arguments:typeof fn.arguments==="string"?fn.arguments:JSON.stringify(fn.arguments||{}) }
+        });
+      }
+    }
+  }
+  msg.tool_calls=calls;
+  return msg;
+}
+
+function describeEmptyPayload(data){
+  try{
+    const choice=data?.choices?.[0];
+    return JSON.stringify({
+      error:data?.error||null,
+      choiceCount:Array.isArray(data?.choices)?data.choices.length:null,
+      finish:choice?.finish_reason||null,
+      nativeFinish:choice?.native_finish_reason||null,
+      messageKeys:choice?.message?Object.keys(choice.message):null,
+      usage:data?.usage||null
+    });
+  }catch{ return "(unprintable empty payload)"; }
+}
+
+async function chatOnce(messages){
   const res = await fetch(API, {
     method:"POST",
     headers:{ ...(KEY&&!localEndpoint?{"Authorization":"Bearer "+KEY}:{}), "Content-Type":"application/json" },
@@ -145,12 +199,27 @@ async function chat(messages){
   });
   if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()).slice(0,500));
   const data = await res.json();
-  const u = data.usage || {};
-  usage.prompt_tokens += Number(u.prompt_tokens || 0);
-  usage.completion_tokens += Number(u.completion_tokens || 0);
-  usage.total_tokens += Number(u.total_tokens || 0);
-  usage.cost += Number(u.cost || 0);
+  if(data?.error) throw new Error("Provider error: "+JSON.stringify(data.error).slice(0,500));
+  accumulateUsage(data.usage || {});
   return data;
+}
+
+async function chat(messages){
+  // Retry empty/malformed provider replies. Gemini Pro Preview intermittently returns
+  // a 200 with no choices/message after a successful first tool turn; dying immediately
+  // made strong tool models look like 0/100 failures.
+  let lastData=null;
+  for(let attempt=0; attempt<=EMPTY_STEP_RETRIES; attempt++){
+    lastData=await chatOnce(messages);
+    const msg=normalizeAssistantMessage(lastData?.choices?.[0]?.message);
+    if(msg) return { data:lastData, message:msg, emptyRetries:attempt };
+    if(attempt<EMPTY_STEP_RETRIES){
+      const wait=EMPTY_STEP_RETRY_MS*Math.pow(2, attempt);
+      console.log(`[retry] empty provider reply (attempt ${attempt+1}/${EMPTY_STEP_RETRIES}) · ${describeEmptyPayload(lastData)} · waiting ${wait}ms`);
+      await sleep(wait);
+    }
+  }
+  return { data:lastData, message:null, emptyRetries:EMPTY_STEP_RETRIES };
 }
 
 const progress = []; // [{step, pass, total}] for tool-loop
@@ -175,18 +244,29 @@ async function main(){
 
   while(step < MAX_STEPS && !finished){
     step++;
-    let data;
-    try{ data = await chat(messages); }
-    catch(e){ console.log("[step "+step+"] API error: "+e.message); deathStep = step; break; }
+    let data, msg, emptyRetries=0;
+    try{
+      const turn=await chat(messages);
+      data=turn.data; msg=turn.message; emptyRetries=turn.emptyRetries||0;
+    }catch(e){ console.log("[step "+step+"] API error: "+e.message); deathStep = step; break; }
 
-    const msg = data.choices?.[0]?.message;
-    if(!msg){ console.log("[step "+step+"] empty response"); deathStep = step; break; }
+    if(!msg){
+      // After retries, still empty: nudge once instead of instantly dying so a single
+      // flaky OpenRouter/Gemini blank does not zero a strong tool model.
+      console.log("[step "+step+"] empty response after retries · "+describeEmptyPayload(data));
+      if(++idleStall > 1){ deathStep = step; break; }
+      messages.push({ role:"user", content:"Your previous reply was empty. Continue using the tools (list_files/read_file/write_file/run_tests), or call done() if finished." });
+      continue;
+    }
+    if(emptyRetries) console.log(`[step ${step}] recovered after ${emptyRetries} empty-provider retr${emptyRetries===1?"y":"ies"}`);
+    // Keep the full provider message (incl. reasoning_details) so Gemini encrypted
+    // reasoning can continue across tool turns.
     messages.push(msg);
 
     const calls = msg.tool_calls || [];
     if(calls.length === 0){
       // model spoke without acting - nudge once, else treat as finished
-      console.log("[step "+step+"] (no tool call) "+(msg.content||"").slice(0,120));
+      console.log("[step "+step+"] (no tool call) "+String(msg.content||"").slice(0,120));
       if(++idleStall > 1){ finished = true; break; }
       messages.push({ role:"user", content:"Keep going using the tools, or call done() if finished." });
       continue;
@@ -197,8 +277,12 @@ async function main(){
     for(const call of calls){
       const name = call.function?.name;
       let args = {};
-      try{ args = JSON.parse(call.function?.arguments || "{}"); }
-      catch(e){ messages.push({ role:"tool", tool_call_id:call.id, content:"Bad JSON args: "+e.message }); continue; }
+      try{
+        const rawArgs=call.function?.arguments;
+        if(rawArgs && typeof rawArgs==="object") args=rawArgs;
+        else args=JSON.parse(rawArgs || "{}");
+      }catch(e){ messages.push({ role:"tool", tool_call_id:call.id||`call_${name||"unknown"}`, content:"Bad JSON args: "+e.message }); continue; }
+      if(!call.id) call.id=`call_${name||"tool"}_${step}_${Math.random().toString(36).slice(2,8)}`;
 
       let result = "";
       try{ result = TOOLS[name] ? TOOLS[name](args) : "unknown tool: "+name; }
