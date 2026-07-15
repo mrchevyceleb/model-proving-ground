@@ -2,13 +2,15 @@
   "name": "model-proving-ground",
   "version": "1.0.0",
   "private": true,
-  "description": "A local, repeatable OpenRouter model benchmark studio",
+  "description": "Stone Labs Proving Ground · local, repeatable AI model benchmark studio",
   "type": "module",
   "scripts": {
     "start": "node --experimental-sqlite server.mjs",
+    "bench": "node --experimental-sqlite scripts/mpg-bench.mjs",
+    "drive": "node --experimental-sqlite scripts/mpg-drive.mjs",
     "make-holdouts": "node scripts/make-holdouts.mjs",
     "test": "node --experimental-sqlite --test tests/*.test.mjs",
-    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check sandbox-evaluator.mjs && node --check benchmark-config.mjs"
+    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check sandbox-evaluator.mjs && node --check benchmark-config.mjs && node --check scripts/mpg-bench.mjs"
   },
   "engines": {
     "node": ">=22"

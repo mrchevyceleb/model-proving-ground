@@ -168,14 +168,21 @@ test.before(async()=>{
 });
 test.after(async()=>{await stopServer();await new Promise(resolve=>lmServer.close(resolve));fs.rmSync(tempDir,{recursive:true,force:true})});
 
-test("health and public config expose a ready eight-test suite",async()=>{
+test("health and public config expose a ready nine-test Season 2 suite",async()=>{
   const health=await request("/api/health");
   assert.equal(health.response.status,200);
   assert.equal(health.body.keyConfigured,true);
+  assert.equal(health.body.version,"season-2.0");
   const config=await request("/api/config");
-  assert.equal(config.body.tests.length,8);
-  assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","agent","agent"]);
-  assert.equal(config.body.tests.map(item=>item.id).includes("salespage"),true);
+  assert.equal(config.body.tests.length,9);
+  assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","agent","agent","simple"]);
+  assert.deepEqual(config.body.tests.map(item=>item.id),["halo","xcom","print3d","salespage","riddle","hardproblem","tool-loop","fake-bug","gridforge"]);
+  const gridforge=config.body.tests.find(item=>item.id==="gridforge");
+  assert.equal(gridforge.order,9);
+  assert.equal(gridforge.outputType,"html");
+  assert.equal(gridforge.checks.reduce((sum,check)=>sum+check.points,0),70);
+  assert.ok(gridforge.checks.some(check=>/__GRIDFORGE__/i.test(check.label)));
+  assert.ok(gridforge.checks.some(check=>/divide-by-zero|syntax/i.test(check.label)));
   assert.equal(config.body.tests.some(item=>"prompt" in item),false);
 });
 
@@ -510,16 +517,25 @@ test("POST /api/results stores agent-test manual results with a provided correct
   assert.equal(created.body.correctness,48);
 });
 
-test("build tests fan out to buildRuns result rows; reason tests stay single-shot",async()=>{
+test("build tests fan out to buildRuns; GridForge-only catch-up leaves prior rows intact",async()=>{
   const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"openrouter",modelId:"test/multirun-model",displayName:"MultiRun"})});
   const job=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["halo"],buildRuns:3})});
   assert.equal(job.body.total,3);
-  const database=new DatabaseSync(dbPath);
+  let database=new DatabaseSync(dbPath);
   const rows=database.prepare("SELECT run_index,run_total FROM results WHERE batch_id=? ORDER BY run_index").all(job.body.id);
+  const priorCount=Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='halo'").get(model.body.id).count);
   database.close();
   assert.equal(rows.length,3);
   assert.deepEqual(rows.map(row=>row.run_index),[1,2,3]);
   assert.equal(rows.every(row=>row.run_total===3),true);
+  // Catch-up queues only GridForge. Existing Halo rows remain untouched.
+  const gridJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["gridforge"],buildRuns:1})});
+  assert.equal(gridJob.body.total,1);
+  assert.equal(gridJob.body.items[0].testId,"gridforge");
+  database=new DatabaseSync(dbPath);
+  assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='halo'").get(model.body.id).count),priorCount);
+  assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='gridforge'").get(model.body.id).count),1);
+  database.close();
   // Reason tests are low-variance and ignore buildRuns entirely.
   const reasonJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["riddle"],buildRuns:3})});
   assert.equal(reasonJob.body.total,1);

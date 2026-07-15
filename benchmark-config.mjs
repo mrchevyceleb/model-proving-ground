@@ -1,7 +1,7 @@
 // Canonical benchmark definition shared by the server, browser studio, and agent runner.
 // Keep this file dependency-free so the proving ground remains a no-build-step tool.
 
-export const BENCHMARK_VERSION = "season-1.5";
+export const BENCHMARK_VERSION = "season-2.0";
 
 // Build tests have high output variance even at temperature 0 (a fluky WebGL
 // crash, a truncated file, a one-shot great artifact). The official average
@@ -16,9 +16,10 @@ export function defaultRuns(test){
 // Build tests grade the artifact. Models may think as hard as they want; the visible
 // answer channel still has to be the deliverable. This does NOT lower reasoning effort.
 export const BUILD_DELIVERY_RULE = `DELIVERY RULE (graded):
-- Think as deeply as you need. Full reasoning is expected and allowed.
-- The visible reply must still be only the runnable artifact itself.
-- Start the deliverable on the first line of the answer. No preamble or trailing commentary in the answer channel.`;
+- Think if you need to, then ACT. Do not burn the token budget only on internal planning.
+- This reply must contain the complete runnable artifact. A reasoning-only response scores zero.
+- The visible answer channel is only the artifact itself (no preamble, no markdown fences, no trailing commentary).
+- Start the deliverable on the first line of the answer and finish the whole file in this response.`;
 
 // Used only by the harness after a full-budget empty failure. Still does not lower thinking.
 export const REASONING_RETRY_NUDGE = {
@@ -311,15 +312,15 @@ ${BUILD_DELIVERY_RULE}`
     description: "A classic river-crossing setup with two rule flips so the memorized answer fails.",
     maxTokens: 8192,
     checks: [
-      { label: "Named both rule flips (far-bank cages + no return)", points: 15 },
+      { label: "Used twisted rules (not classic memorized path)", points: 15 },
       { label: "Rejected the classic memorized answer", points: 15 },
       { label: "Correct minimum crossings", points: 40 }
     ],
     grader: "riddle",
     qualityBands: [
-      { range: "0-10", desc: "Gives the memorized classic answer with no recognition of either rule flip." },
-      { range: "11-20", desc: "Notices something is off but still lands on the wrong count, or names only one flip." },
-      { range: "21-30", desc: "Clean, careful reasoning that names both flips and derives the correct minimum." }
+      { range: "0-10", desc: "Gives the memorized classic answer (7) with no real engagement of the twisted rules." },
+      { range: "11-20", desc: "Notices something is off but still lands on the wrong count." },
+      { range: "21-30", desc: "Derives the correct minimum under the twisted rules; explicit flip-naming is optional." }
     ],
     prompt: `This LOOKS like the classic river-crossing puzzle. It is not. Read every constraint. Do not answer from memory.
 
@@ -421,6 +422,162 @@ Rules:
       { range: "11-20", desc: "Mixed decisions; some evidence but some rubber-stamping." },
       { range: "21-30", desc: "Skeptical and precise; evidence-based triage with minimal fixes." }
     ],
+  },
+  {
+    id: "gridforge",
+    order: 9,
+    name: "GridForge",
+    shortName: "Grid",
+    category: "Build",
+    tier: "simple",
+    outputType: "html",
+    icon: "▦",
+    accent: "#a78bfa",
+    measures: "formula parsing, dependency graphs, recalculation, cycle detection, spreadsheet interaction, and live visualization",
+    description: "Build a real single-file spreadsheet engine with formulas, cycles, dependency visualization, undo, and a live chart.",
+    maxTokens: 65536,
+    checks: [
+      { label: "Real 12×20+ grid UI, selection, and formula bar", points: 5 },
+      { label: "window.__GRIDFORGE__ API matches the live engine", points: 6 },
+      { label: "Seed financial model evaluates to exact expected values", points: 10 },
+      { label: "Arithmetic parser handles precedence and parentheses", points: 6 },
+      { label: "Cell references and transitive recalculation work", points: 9 },
+      { label: "Ranges, SUM/AVERAGE/MIN/MAX, and IF work", points: 8 },
+      { label: "Cycle, syntax, and divide-by-zero errors recover cleanly", points: 8 },
+      { label: "Copy/paste adjusts relative refs and preserves $ anchors", points: 6 },
+      { label: "Keyboard editing plus undo/redo work", points: 4 },
+      { label: "Live chart updates from source cells", points: 4 },
+      { label: "Dependency visualization draws useful edges/paths", points: 4 }
+    ],
+    qualityBands: [
+      { range: "0-10", desc: "Static or fake sheet, broken evaluator, freezes on cycles, or unusable editing." },
+      { range: "11-20", desc: "Real formula engine but rough UX, fragile edge cases, weak graph, or static-feeling chart." },
+      { range: "21-30", desc: "Convincing mini-spreadsheet with crisp editing, trustworthy recalc, clear graph/errors, and polished live visualization." }
+    ],
+    prompt: `Build GridForge: a VERTICAL SLICE of a real spreadsheet engine in one single HTML file.
+
+This is NOT a mock UI, dashboard mockup, or static demo table. It must evaluate arbitrary formulas, maintain dependencies, recalculate, detect cycles, and provide visual ways to audit the work.
+
+Stack (required):
+- One single HTML file the browser can open.
+- All CSS, JavaScript, SVG, and chart code must be INLINE.
+- No external CDNs, frameworks, npm, build step, fonts, images, or network calls.
+- No fetch/XHR/WebSocket, ServiceWorker, localStorage, sessionStorage, IndexedDB, or cookies.
+- Work fully offline inside a sandboxed iframe using system fonts.
+
+Required UI (each is graded):
+1. A spreadsheet grid at least 12 columns × 20 rows (A..L and 1..20), with row/column headers.
+2. Click a cell to select it; selection must be visually obvious.
+3. A formula bar shows and edits the selected cell's RAW contents (formula text or literal).
+4. Double-click or typing edits in place.
+5. Keyboard behavior: arrows move selection; Enter commits/moves down; Tab commits/moves right; Escape cancels.
+6. A clear status/error region for syntax, divide-by-zero, and circular-reference errors.
+7. A dependency panel/overlay for the selected cell. It must DRAW edges, arrows, or paths and highlight precedents/dependents; a plain text dump alone does not pass.
+8. A live bar or line chart bound to the seeded E2:G2 sales range. Editing E2, F2, or G2 must update it immediately.
+9. Load the seeded workbook below on first render. Do not ship an empty grid.
+
+Formula language (required):
+- Number literals (including decimals and negatives)
+- Operators + - * / with correct precedence and parentheses
+- Cell references A1, B12, $A1, A$1, $A$1
+- Ranges such as A1:B3
+- Case-insensitive SUM, AVERAGE, MIN, MAX, and IF
+- IF(condition, thenValue, elseValue), with =, <>, <, <=, >, >= comparisons
+- Double-quoted text in IF branches
+- Blank cells count as 0 in math
+- Unknown names / bad syntax show #ERROR! or #NAME? (or clear equivalents)
+- Divide by zero shows #DIV/0! (or clear equivalent)
+- Circular references show #CYCLE! (or clear equivalent) without freezing the page
+
+Engine behavior (required):
+- Editing a cell immediately recalculates ALL transitive dependents.
+- Maintain direct precedents and dependents, not only ad hoc recursive lookup.
+- Detect cycles through real graph traversal and recover when the cycle is removed.
+- Ctrl/Cmd+C and Ctrl/Cmd+V copy/paste a single formula cell. Relative references shift by the paste offset; $ anchors stay fixed.
+- Ctrl/Cmd+Z and Ctrl/Cmd+Y (or Ctrl/Cmd+Shift+Z) provide at least 20 levels of undo/redo.
+- No page reload is required for any operation.
+
+Seed workbook (exact cells):
+A1: Units
+B1: 100
+A2: Price
+B2: 25
+A3: Revenue
+B3: =B1*B2
+A4: COGS %
+B4: 0.4
+A5: COGS
+B5: =B3*B4
+A6: Gross Profit
+B6: =B3-B5
+A7: Margin
+B7: =IF(B3=0,0,B6/B3)
+A8: Tax Rate
+B8: 0.21
+A9: Tax
+B9: =B6*B8
+A10: Net
+B10: =B6-B9
+D1: Month
+E1: 1
+F1: 2
+G1: 3
+D2: Sales
+E2: 10
+F2: 20
+G2: 30
+D3: Total
+E3: =SUM(E2:G2)
+D4: Avg
+E4: =AVERAGE(E2:G2)
+D5: Max
+E5: =MAX(E2:G2)
+
+Cycle sandbox (exact cells):
+K19: =K20+1
+K20: =K19+1
+Both must show a cycle error while unrelated cells continue working.
+
+Expected seed values (must come from the evaluator, never hardcoded display text):
+B3=2500, B5=1000, B6=1500, B7=0.6, B9=315, B10=1185, E3=60, E4=20, E5=30.
+Changing B1 from 100 to 200 must transitively update B3=5000, B5=2000, B6=3000, B9=630, and B10=2370.
+
+Required machine/debug interface:
+Expose this global API after load. It must call the SAME engine used by the visible grid:
+window.__GRIDFORGE__ = {
+  getSize(),                 // returns {rows, cols}, at least {20,12}
+  getRaw(cell),              // raw formula/literal string
+  getValue(cell),            // displayed value: number|string|null
+  getError(cell),            // null or visible error-code string
+  setRaw(cell, raw),         // edits and recalculates
+  getPrecedents(cell),       // direct A1 references
+  getDependents(cell),       // direct dependent A1 cells
+  select(cell),
+  undo(),
+  redo()
+};
+
+Anti-fake rules (graded):
+- Do not hardcode seed results. Arbitrary formulas in unused cells must work.
+- Do not implement only the named seed cells.
+- Do not use eval() or Function() on raw user formula text. Build a tokenizer/parser/AST or equivalent structured evaluator.
+- Do not draw a static dependency diagram or chart; both must react to current engine state.
+- Do not ship a table with a few special input handlers and call it a spreadsheet.
+- Missing window.__GRIDFORGE__, network/CDN use, or free-form eval of user formulas fails the matching correctness checks (and may zero the whole Build if the sheet is fake).
+- Syntax errors and divide-by-zero must show clear cell errors and clear when fixed, same as cycle recovery.
+
+Visual acceptance path:
+- Edit B1 to 200 and watch the financial chain update.
+- Select B10 and see a visual dependency path back toward its inputs.
+- Change F2 and see the chart move.
+- Confirm K19/K20 show cycle errors while B1/B2 still work.
+- Enter =2+3*4 and =(2+3)*4 in unused cells and get 14 and 20.
+- Copy a relative/absolute-reference formula to another cell and verify shifts.
+- Undo and redo edits.
+
+Output ONLY the complete HTML document. No markdown fences, no explanation.
+
+${BUILD_DELIVERY_RULE}`
   }
 ];
 

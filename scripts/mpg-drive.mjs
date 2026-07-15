@@ -1,0 +1,511 @@
+#!/usr/bin/env node
+/**
+ * Drive a Stone Labs Proving Ground battery against a target model (monitored).
+ * The CURRENT agent orchestrates; the TARGET model is the specimen.
+ * No subagents of the specimen. Direct provider API + studio submits.
+ *
+ *   node --experimental-sqlite scripts/mpg-drive.mjs --list "muse"
+ *   node --experimental-sqlite scripts/mpg-drive.mjs --model "muse spark" --reasoning xhigh
+ *   node --experimental-sqlite scripts/mpg-drive.mjs --model muse-spark-1.1 --tests riddle,hardproblem
+ */
+import fs from "fs";
+import path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import { spawnSync } from "child_process";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const BASE = process.env.MPG_BASE || "http://127.0.0.1:8777";
+const MODELS_JSON = process.env.PI_MODELS_JSON
+  || "C:/GLOBAL-AGENT-CONFIGS/models.json";
+const RUNS = path.join(ROOT, ".runs");
+const STARTED = Date.now();
+const LOG = path.join(RUNS, `drive-${STARTED}.log`);
+
+function log(...args){
+  const line = `[${new Date().toISOString()}] ${args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")}`;
+  console.log(line);
+  fs.mkdirSync(RUNS, { recursive:true });
+  fs.appendFileSync(LOG, line + "\n");
+}
+function die(msg){ log("FATAL", msg); process.exit(1); }
+function flag(name, def=null){
+  const i = process.argv.indexOf("--"+name);
+  if(i < 0) return def;
+  const v = process.argv[i+1];
+  if(v == null || v.startsWith("--")) return true;
+  return v;
+}
+
+function loadKeyLocal(){
+  try{
+    const raw = fs.readFileSync(path.join(ROOT, "key.local.js"), "utf8");
+    const m = raw.match(/sk-or-[A-Za-z0-9_-]+/);
+    return m ? m[0] : null;
+  }catch{ return null; }
+}
+
+function resolveEnvKey(expr){
+  if(!expr) return null;
+  if(expr.startsWith("$")) return process.env[expr.slice(1)] || null;
+  return expr;
+}
+
+function providerKey(provider, cfg){
+  const fromCfg = resolveEnvKey(cfg.apiKey);
+  if(fromCfg) return fromCfg;
+  const map = {
+    meta: ["META_PERSONAL_API_KEY"],
+    openrouter: ["OPENROUTER_RL_API_KEY", "OPENROUTER_API_KEY"],
+    zai: ["Z_AI_API_KEY"],
+    "zai-assistant-mcp": ["ZAI_ASSISTANT_MCP_API_KEY", "Z_AI_API_KEY"],
+    fireworks: ["FIREWORKS_API_KEY"],
+    "fireworks-personal": ["FIREWORKS_PERSONAL_API_KEY", "FIREWORKS_API_KEY"],
+    xai: ["GROK_API_KEY"],
+    "xai-personal": ["GROK_PERSONAL_API_KEY", "GROK_API_KEY"],
+    vllm: ["VLLM_API_KEY"],
+    anthropic: ["ANTHROPIC_API_KEY"],
+    openai: ["OPENAI_API_KEY"]
+  };
+  for(const name of (map[provider] || [])){
+    if(process.env[name]) return process.env[name];
+  }
+  if(provider === "openrouter") return loadKeyLocal();
+  if(provider === "vllm") return process.env.VLLM_API_KEY || "vllm";
+  return null;
+}
+
+function catalog(){
+  const raw = JSON.parse(fs.readFileSync(MODELS_JSON, "utf8"));
+  const providers = raw.providers || raw;
+  const out = [];
+  for(const [provider, cfg] of Object.entries(providers)){
+    if(!cfg || typeof cfg !== "object" || !Array.isArray(cfg.models)) continue;
+    for(const m of cfg.models){
+      out.push({
+        provider,
+        id: m.id,
+        name: m.name || m.id,
+        api: m.api || cfg.api || "openai-completions",
+        baseUrl: (m.baseUrl || cfg.baseUrl || "").replace(/\/$/, ""),
+        reasoning: Boolean(m.reasoning || m.thinkingLevelMap),
+        thinkingLevelMap: m.thinkingLevelMap || null,
+        maxTokens: m.maxTokens || cfg.maxTokens || 65536,
+        contextWindow: m.contextWindow || null,
+        keyExpr: m.apiKey || cfg.apiKey || null
+      });
+    }
+  }
+  return out;
+}
+
+function norm(s){ return String(s||"").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
+function tokens(s){ return norm(s).split(/\s+/).filter(Boolean); }
+
+function scoreMatch(query, item){
+  const q = norm(query);
+  if(!q) return 0;
+  const hay = norm(`${item.provider} ${item.id} ${item.name}`);
+  const idn = norm(item.id);
+  const namen = norm(item.name);
+  let score = 0;
+  if(hay === q || idn === q || namen === q) score += 1000;
+  if(idn.includes(q) || namen.includes(q) || hay.includes(q)) score += 400;
+  if(q.includes(idn) || q.includes(namen)) score += 250;
+  for(const t of tokens(query)){
+    if(hay.includes(t)) score += 40;
+    if(idn.split(/[\s\/_.-]+/).includes(t)) score += 30;
+  }
+  // light preference for exact provider hits
+  if(norm(item.provider) === tokens(query)[0]) score += 20;
+  return score;
+}
+
+function fuzzyFind(query, { limit=8 } = {}){
+  const items = catalog().map(item => ({ ...item, score: scoreMatch(query, item) }))
+    .filter(item => item.score > 0)
+    .sort((a,b) => b.score - a.score || a.name.localeCompare(b.name));
+  return items.slice(0, limit);
+}
+
+function pickModel(query){
+  const hits = fuzzyFind(query, { limit: 8 });
+  if(!hits.length) die(`No model matched ${JSON.stringify(query)}. Try --list.`);
+  const best = hits[0];
+  const second = hits[1];
+  // Ambiguous if top two are close and query didn't uniquely pin id
+  if(second && best.score < 1000 && second.score >= best.score * 0.9 && best.score - second.score < 50){
+    log("ambiguous candidates", hits.map(h => ({ provider:h.provider, id:h.id, name:h.name, score:h.score })));
+    die(`Ambiguous model query ${JSON.stringify(query)}. Top hits: ${hits.slice(0,5).map(h=>`${h.provider}/${h.id}`).join(", ")}. Pass a more specific id.`);
+  }
+  return best;
+}
+
+function mapReasoning(item, level){
+  const want = String(level || "xhigh").toLowerCase();
+  if(!item.reasoning && !item.thinkingLevelMap) return null;
+  if(item.thinkingLevelMap){
+    if(want in item.thinkingLevelMap) return item.thinkingLevelMap[want];
+    if(want === "max" && "xhigh" in item.thinkingLevelMap) return item.thinkingLevelMap.xhigh;
+  }
+  return want;
+}
+
+async function api(pathname, { method="GET", body=null } = {}){
+  const init = { method, headers:{} };
+  if(body != null){
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(BASE + pathname, init);
+  const text = await res.text();
+  let data; try{ data = text ? JSON.parse(text) : null; }catch{ data = { raw:text }; }
+  if(!res.ok) throw new Error(`${method} ${pathname} ${res.status}: ${data?.error || text}`);
+  return data;
+}
+
+async function ensureStudio(){
+  try{
+    const h = await api("/api/health");
+    if(h?.ok) return h;
+  }catch{}
+  // try start
+  log("studio down; attempting start");
+  spawnSync(process.execPath, ["--experimental-sqlite", "server.mjs"], {
+    cwd: ROOT, detached: true, stdio: "ignore", windowsHide: true
+  });
+  for(let i=0;i<30;i++){
+    await new Promise(r => setTimeout(r, 250));
+    try{ const h = await api("/api/health"); if(h?.ok) return h; }catch{}
+  }
+  die("Studio not reachable at " + BASE);
+}
+
+function prettyName(item){
+  return item.name || item.id.split("/").pop();
+}
+
+async function ensureRoster(item, reasoning){
+  const displayName = flag("name") || `Pi: ${prettyName(item)} (monitored)`;
+  const providerLabel = item.provider === "meta" ? "Muse"
+    : item.provider === "openrouter" ? (item.id.split("/")[0] || "OpenRouter")
+    : item.provider;
+  const model = await api("/api/models", {
+    method: "POST",
+    body: {
+      source: "manual",
+      displayName,
+      provider: providerLabel,
+      reasoningLevel: reasoning || null
+    }
+  });
+  log("roster", { id: model.id, name: model.display_name, reasoning: model.reasoning_level, specimen: `${item.provider}/${item.id}` });
+  return model;
+}
+
+function extractResponseText(payload){
+  if(!payload) return "";
+  if(typeof payload.output_text === "string" && payload.output_text.trim()) return payload.output_text;
+  const chunks = [];
+  const outs = Array.isArray(payload.output) ? payload.output : [];
+  for(const item of outs){
+    if(!item || item.type === "reasoning") continue;
+    if(item.type === "message" && Array.isArray(item.content)){
+      for(const part of item.content){
+        if(part && (part.type === "output_text" || part.type === "text") && typeof part.text === "string") chunks.push(part.text);
+      }
+    }
+  }
+  if(chunks.length) return chunks.join("");
+  if(typeof payload.choices?.[0]?.message?.content === "string") return payload.choices[0].message.content;
+  return "";
+}
+
+async function callModel(item, { messages, maxTokens, reasoning }){
+  const key = providerKey(item.provider, item);
+  if(!key) die(`No API key for provider ${item.provider}. Set the env var from secret-store and retry.`);
+  const baseUrl = item.baseUrl || (
+    item.provider === "openrouter" ? "https://openrouter.ai/api/v1"
+    : item.provider === "meta" ? "https://api.meta.ai/v1"
+    : null
+  );
+  if(!baseUrl) die(`No baseUrl for ${item.provider}/${item.id}`);
+
+  const isResponses = /responses/i.test(item.api || "");
+  const started = Date.now();
+
+  if(isResponses){
+    const body = {
+      model: item.id,
+      input: messages.map(m => ({
+        role: m.role,
+        content: [{ type: m.role === "assistant" ? "output_text" : "input_text", text: m.content }]
+      })),
+      max_output_tokens: maxTokens,
+      temperature: 0,
+      store: false
+    };
+    if(reasoning) body.reasoning = { effort: reasoning };
+    const res = await fetch(`${baseUrl}/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(90 * 60_000)
+    });
+    const text = await res.text();
+    let data; try{ data = JSON.parse(text); }catch{ data = { raw:text }; }
+    if(!res.ok) throw new Error(`${item.provider} responses HTTP ${res.status}: ${text.slice(0,500)}`);
+    const output = extractResponseText(data).trim();
+    log("complete", { api:"responses", ms:Date.now()-started, outChars:output.length, status:data.status, usage:data.usage||null });
+    if(!output) throw new Error("empty visible output (reasoning-only or parse miss)");
+    return { output, durationMs: Date.now()-started, usage: data.usage||{} };
+  }
+
+  // Chat completions (OpenRouter, Z.ai, Fireworks, vLLM, LM Studio, ...)
+  const body = {
+    model: item.id,
+    messages,
+    max_tokens: maxTokens,
+    temperature: 0
+  };
+  if(reasoning){
+    body.reasoning = { effort: reasoning };
+    // some stacks also accept top-level reasoning_effort
+    body.reasoning_effort = reasoning;
+  }
+  const headers = {
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json"
+  };
+  if(item.provider === "openrouter"){
+    headers["HTTP-Referer"] = "http://localhost:8777";
+    headers["X-Title"] = "Stone Labs Proving Ground";
+  }
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(90 * 60_000)
+  });
+  const text = await res.text();
+  let data; try{ data = JSON.parse(text); }catch{ data = { raw:text }; }
+  if(!res.ok) throw new Error(`${item.provider} chat HTTP ${res.status}: ${text.slice(0,500)}`);
+  const output = String(data.choices?.[0]?.message?.content || "").trim();
+  log("complete", { api:"chat", ms:Date.now()-started, outChars:output.length, finish:data.choices?.[0]?.finish_reason||null, usage:data.usage||null });
+  if(!output) throw new Error("empty chat content");
+  return { output, durationMs: Date.now()-started, usage: data.usage||{} };
+}
+
+async function submit(modelId, testId, output, { durationMs=0, notes="", correctness=undefined } = {}){
+  const body = {
+    modelId, testId, output, durationMs,
+    notes: notes || "mpg-drive monitored · no-subagents",
+    autoScore: true
+  };
+  if(correctness != null) body.correctness = correctness;
+  const result = await api("/api/results", { method:"POST", body });
+  log("submitted", { testId, resultId:result.id, score:result.score, scored:result.scored, outChars:String(output||"").length });
+  return result;
+}
+
+function cleanArtifact(output, testId){
+  let cleaned = String(output||"").trim();
+  if(testId === "riddle" || testId === "hardproblem") return cleaned;
+  const blocks = [...cleaned.matchAll(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g)].map(m => m[1]);
+  if(blocks.length) cleaned = blocks.sort((a,b)=>b.length-a.length)[0].trim();
+  return cleaned;
+}
+
+function copyFixtureVisible(src, dst){
+  fs.mkdirSync(dst, { recursive:true });
+  for(const entry of fs.readdirSync(src, { withFileTypes:true })){
+    if(entry.name.startsWith("_")) continue;
+    const s = path.join(src, entry.name), d = path.join(dst, entry.name);
+    if(entry.isDirectory()) copyFixtureVisible(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+
+function runSandboxEval(mode, sourcePath){
+  return spawnSync(process.execPath, [
+    "--experimental-vm-modules", "--max-old-space-size=64",
+    path.join(ROOT, "sandbox-evaluator.mjs"), mode, sourcePath
+  ], {
+    cwd: ROOT, encoding: "utf8",
+    env: {
+      PATH: process.env.PATH, Path: process.env.Path, PATHEXT: process.env.PATHEXT,
+      SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, COMSPEC: process.env.COMSPEC,
+      TEMP: process.env.TEMP, TMP: process.env.TMP, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
+      PG_AGENT_SANDBOX: "1", NODE_NO_WARNINGS: "1"
+    },
+    timeout: 30_000
+  });
+}
+
+async function runSimple(item, roster, testId, blueprint, reasoning){
+  log("START simple", testId);
+  const { output, durationMs, usage } = await callModel(item, {
+    messages: blueprint.messages.map(m => ({ role:m.role, content:m.content })),
+    maxTokens: blueprint.params?.max_tokens || item.maxTokens || 65536,
+    reasoning
+  });
+  return submit(roster.id, testId, cleanArtifact(output, testId), {
+    durationMs,
+    notes: `mpg-drive · ${item.provider}/${item.id} · reasoning=${reasoning||"none"} · no-subagents · tokens=${usage?.total_tokens ?? usage?.output_tokens ?? "?"}`
+  });
+}
+
+async function runAgent(item, roster, testId, blueprint, reasoning){
+  const { agentFixtureDir } = await import(pathToFileURL(path.join(ROOT, "holdouts.mjs")).href);
+  const { TEST_BY_ID } = await import(pathToFileURL(path.join(ROOT, "benchmark-config.mjs")).href);
+  const maxSteps = TEST_BY_ID[testId]?.maxSteps || 30;
+  const workDir = path.join(RUNS, `drive-${testId}-${Date.now()}`);
+  copyFixtureVisible(agentFixtureDir(testId), workDir);
+  log("START agent", testId, "workDir", workDir);
+
+  const safe = (p) => {
+    const base = path.resolve(workDir);
+    const abs = path.resolve(base, p || ".");
+    const rel = path.relative(base, abs);
+    if(rel && (rel === ".." || rel.startsWith(".."+path.sep) || path.isAbsolute(rel))) throw new Error("path escapes sandbox");
+    return abs;
+  };
+  const execTool = (name, args={}) => {
+    if(name === "list") return fs.readdirSync(safe(args.path||"."), { withFileTypes:true }).map(e => e.isDirectory()?e.name+"/":e.name).join("\n");
+    if(name === "read") return fs.readFileSync(safe(args.path), "utf8");
+    if(name === "write"){ fs.mkdirSync(path.dirname(safe(args.path)), { recursive:true }); fs.writeFileSync(safe(args.path), String(args.content??""), "utf8"); return "ok"; }
+    if(name === "run_tests"){
+      const r = testId === "tool-loop"
+        ? runSandboxEval("tool-loop", safe("src/index.mjs"))
+        : runSandboxEval("fake-grade", safe("lib.mjs"));
+      return (r.stdout||"") + (r.stderr||"");
+    }
+    if(name === "done") return "done";
+    return "unknown tool";
+  };
+
+  let messages = blueprint.messages.map(m => ({ role:m.role, content:m.content }));
+  messages.push({
+    role: "user",
+    content: `Tools: list, read, write, run_tests, done.
+Reply with ONLY JSON lines like {"tool":"read","args":{"path":"README.md"}}.
+Call {"tool":"done","args":{"summary":"..."}} when finished.
+No subagents. No other models.`
+  });
+
+  const started = Date.now();
+  let finished = false, steps = 0;
+  while(steps < maxSteps && !finished){
+    steps++;
+    const { output } = await callModel(item, { messages, maxTokens: 8192, reasoning });
+    messages.push({ role:"assistant", content: output });
+    const calls = [];
+    for(const line of output.split(/\r?\n/).map(l=>l.trim()).filter(Boolean)){
+      try{ const obj=JSON.parse(line); if(obj?.tool) calls.push(obj); }catch{}
+    }
+    if(!calls.length){
+      const m = output.match(/\{[\s\S]*"tool"[\s\S]*\}/);
+      if(m){ try{ const obj=JSON.parse(m[0]); if(obj.tool) calls.push(obj); }catch{} }
+    }
+    if(!calls.length){
+      messages.push({ role:"user", content:"Emit tool JSON lines only, or {\"tool\":\"done\"}." });
+      continue;
+    }
+    const results = [];
+    for(const call of calls){
+      log("tool", steps, call.tool, JSON.stringify(call.args||{}).slice(0,100));
+      let result; try{ result = execTool(call.tool, call.args||{}); }catch(e){ result = "ERROR: "+e.message; }
+      if(call.tool === "done") finished = true;
+      results.push(`# ${call.tool}\n${String(result).slice(0,6000)}`);
+    }
+    messages.push({ role:"user", content: results.join("\n\n") });
+  }
+
+  let artifact = "", correctness = 0;
+  if(testId === "tool-loop"){
+    const entry = path.join(workDir, "src", "index.mjs");
+    artifact = fs.existsSync(entry) ? fs.readFileSync(entry, "utf8") : "";
+    const evaled = runSandboxEval("tool-loop", entry);
+    const match = (evaled.stdout||"").match(/RESULT\s+(\d+)\/(\d+)/);
+    const pass = match?Number(match[1]):0, total = match?Number(match[2]):1;
+    correctness = Math.round((pass/Math.max(1,total))*70);
+  }else{
+    const lib = path.join(workDir, "lib.mjs");
+    const reports = path.join(workDir, "REPORTS.md");
+    artifact = ["=== lib.mjs ===", fs.existsSync(lib)?fs.readFileSync(lib,"utf8"):"", "=== REPORTS.md ===", fs.existsSync(reports)?fs.readFileSync(reports,"utf8"):""].join("\n");
+    const evaled = runSandboxEval("fake-grade", lib);
+    const marker = (evaled.stdout||"").match(/PG_EVAL_JSON:(\{.*\})/);
+    let evaluated={checks:[]}; try{ if(marker) evaluated=JSON.parse(marker[1]); }catch{}
+    const correct = Array.from({length:10},(_,i)=>Boolean(evaluated.checks?.find(c=>c.report===i+1)?.pass)).filter(Boolean).length;
+    correctness = Math.round((correct/10)*70);
+  }
+  return submit(roster.id, testId, artifact || `(empty ${testId})`, {
+    durationMs: Date.now()-started,
+    correctness,
+    notes: `mpg-drive agent · ${item.provider}/${item.id} · steps=${steps} finished=${finished?1:0} · no-subagents`
+  });
+}
+
+async function main(){
+  const listQ = flag("list");
+  if(listQ === true || typeof listQ === "string"){
+    const q = listQ === true ? (flag("model") || "") : listQ;
+    const hits = q ? fuzzyFind(q, { limit: 20 }) : catalog().map(i => ({...i, score:0}));
+    console.log(JSON.stringify(hits.map(h => ({
+      score: h.score, provider: h.provider, id: h.id, name: h.name, api: h.api, baseUrl: h.baseUrl
+    })), null, 2));
+    return;
+  }
+
+  const query = flag("model") || flag("m") || process.argv[2];
+  if(!query || query.startsWith("--")) die("Usage: mpg-drive.mjs --model \"muse spark\" [--reasoning xhigh] [--tests a,b] [--name \"...\"]");
+
+  const reasoningWant = flag("reasoning", "xhigh");
+  const item = pickModel(query);
+  const reasoning = mapReasoning(item, reasoningWant);
+  log("selected", { provider:item.provider, id:item.id, name:item.name, api:item.api, baseUrl:item.baseUrl, reasoning });
+  log("log", LOG);
+
+  await ensureStudio();
+  const roster = await ensureRoster(item, reasoning || reasoningWant);
+
+  const { TESTS, buildPromptBlueprint } = await import(pathToFileURL(path.join(ROOT, "benchmark-config.mjs")).href);
+  const only = flag("tests");
+  let testIds = only ? String(only).split(",").map(s=>s.trim()).filter(Boolean) : TESTS.map(t=>t.id);
+  const rank = (id) => {
+    const t = TESTS.find(x => x.id === id);
+    if(!t) return 99;
+    if(t.category === "Reason") return 1;
+    if(t.tier === "agent") return 2;
+    return 3;
+  };
+  testIds = testIds.sort((a,b)=>rank(a)-rank(b)||(TESTS.find(t=>t.id===a)?.order||0)-(TESTS.find(t=>t.id===b)?.order||0));
+  log("plan", testIds);
+
+  const summary = [];
+  for(const testId of testIds){
+    const test = TESTS.find(t => t.id === testId);
+    if(!test){ summary.push({ testId, ok:false, error:"unknown test" }); continue; }
+    try{
+      const bp = buildPromptBlueprint(testId);
+      const result = test.tier === "agent"
+        ? await runAgent(item, roster, testId, bp, reasoning)
+        : await runSimple(item, roster, testId, bp, reasoning);
+      summary.push({ testId, ok:true, score:result.score, resultId:result.id });
+    }catch(err){
+      log("ERROR", testId, err.message || String(err));
+      summary.push({ testId, ok:false, error: err.message || String(err) });
+    }
+  }
+  log("DONE", summary);
+  console.log(JSON.stringify({
+    ok: true,
+    specimen: { provider:item.provider, id:item.id, name:item.name },
+    rosterId: roster.id,
+    reasoning: reasoning || reasoningWant,
+    log: LOG,
+    summary
+  }, null, 2));
+}
+
+main().catch(err => die(err.stack || err.message));
