@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark">
-<title>Model Proving Ground | Benchmark Studio</title>
+<title>Stone Labs Proving Ground</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20100%20100'%3E%3Crect%20width='100'%20height='100'%20rx='22'%20fill='%23100f1a'/%3E%3Cpath%20d='M22%2074L42%2022h16l20%2052H63l-4-12H40l-4%2012zM44%2050h11l-5-16z'%20fill='%23e8ff65'/%3E%3C/svg%3E">
 <style>
 :root{
@@ -49,20 +49,22 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .add-btn{width:31px;height:31px;font-size:20px;line-height:1}
 .add-btn:hover,.icon-btn:hover{background:var(--acid);border-color:var(--acid);color:#111018;transform:rotate(3deg) scale(1.06)}
 .model-list{padding:0 10px 14px;overflow:auto;flex:1}
-.model-card{position:relative;margin:5px 0;border:1px solid transparent;border-radius:14px;padding:11px 10px 10px 13px;cursor:pointer;transition:.18s ease;background:transparent;display:grid;grid-template-columns:9px 1fr auto;gap:10px;align-items:center}
+.model-card{position:relative;margin:5px 0;border:1px solid transparent;border-radius:14px;padding:11px 10px 10px 13px;cursor:pointer;transition:.18s ease;background:transparent;display:grid;grid-template-columns:9px minmax(0,1fr) auto;gap:10px;align-items:center}
 .model-card:hover{background:var(--panel-2);transform:translateX(3px)}
 .model-card.active{background:var(--panel-2);border-color:var(--line-bright);box-shadow:inset 3px 0 var(--model-color)}
 .model-card.dragging{opacity:.4;transform:scale(.97)}
 .model-swatch{width:8px;height:34px;border-radius:99px;background:var(--model-color);box-shadow:0 0 18px color-mix(in srgb,var(--model-color),transparent 55%)}
+.model-main{min-width:0}
 .model-name{font-size:13px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .model-id{font:9.5px var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
-.model-score{font:800 14px var(--mono);min-width:30px;text-align:right}
+.model-side{display:grid;justify-items:end;align-content:center;gap:4px;min-width:42px}
+.model-score{font:800 15px var(--mono);min-width:34px;text-align:right;color:var(--ink);line-height:1.05}
+.model-score.pending{color:var(--dim)}
 .model-score small{display:block;color:var(--dim);font-size:8px;font-weight:500;margin-top:3px}
-.compare-toggle{position:absolute;right:7px;top:6px;width:20px;height:20px;border:0;border-radius:7px;background:transparent;color:transparent;cursor:pointer}
-.model-card:hover .compare-toggle,.compare-toggle.on{color:var(--muted);background:#292633}
+.model-actions{display:flex;gap:4px;opacity:0;pointer-events:none;transition:.14s ease}
+.model-card:hover .model-actions,.model-card:focus-within .model-actions,.model-actions:has(.compare-toggle.on){opacity:1;pointer-events:auto}
+.compare-toggle,.model-delete{width:20px;height:20px;border:0;border-radius:7px;background:#292633;color:var(--muted);cursor:pointer;line-height:1}
 .compare-toggle.on{color:#101014;background:var(--acid)}
-.model-delete{position:absolute;right:7px;bottom:6px;width:20px;height:20px;border:0;border-radius:7px;background:transparent;color:transparent;cursor:pointer;transition:.16s ease}
-.model-card:hover .model-delete{color:var(--muted);background:#292633}
 .model-delete:hover{color:var(--bad)!important;background:rgba(255,108,108,.12)!important}
 .empty-roster{margin:8px 6px;padding:18px 14px;border:1px dashed var(--line-bright);border-radius:15px;color:var(--muted);font-size:12px;line-height:1.55;text-align:center}
 .empty-roster b{color:var(--ink)}
@@ -77,9 +79,35 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .view-heading{min-width:0}
 .view-heading h1{font-size:17px;margin:2px 0 0;letter-spacing:.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar-spacer{flex:1}
-.status-pill{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:8px 12px;color:var(--muted);font:10px var(--mono)}
+.status-pill{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:8px 12px;color:var(--muted);font:10px var(--mono);cursor:pointer;user-select:none;transition:.15s ease}
+.status-pill:hover,.status-pill.open{border-color:var(--line-bright);color:var(--ink);background:var(--panel-2)}
 .status-pill .pulse{width:7px;height:7px;border-radius:50%;background:var(--good)}
 .status-pill.busy .pulse{background:var(--amber);animation:pulse 1.3s infinite}
+.status-pill .queue-caret{font-size:9px;opacity:.7;margin-left:2px}
+.queue-wrap{position:relative}
+.queue-drawer{position:absolute;right:0;top:calc(100% + 10px);width:min(420px,92vw);max-height:min(520px,70vh);overflow:auto;border:1px solid var(--line-bright);background:rgba(18,16,26,.98);border-radius:16px;box-shadow:var(--shadow);padding:10px;z-index:40;display:none}
+.queue-drawer.open{display:block;animation:pop .16s ease}
+.queue-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 6px 10px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.queue-drawer-head b{font-size:12px}
+.queue-drawer-head span{font:9px var(--mono);color:var(--muted)}
+.queue-empty{padding:18px 10px;text-align:center;color:var(--muted);font-size:11px;line-height:1.5}
+.queue-item{border:1px solid var(--line);background:var(--panel-2);border-radius:12px;padding:10px;margin-bottom:7px;display:grid;gap:7px}
+.queue-item:last-child{margin-bottom:0}
+.queue-item.running{border-color:rgba(255,182,92,.35);background:rgba(255,182,92,.06)}
+.queue-item.queued{border-color:rgba(114,183,255,.28);background:rgba(114,183,255,.05)}
+.queue-item.cancelling{border-color:rgba(255,108,108,.35);background:rgba(255,108,108,.06)}
+.queue-item-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.queue-item-top b{font-size:11px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.queue-badge{font:800 8px var(--mono);letter-spacing:.5px;text-transform:uppercase;padding:3px 7px;border-radius:999px;border:1px solid var(--line-bright);color:var(--muted)}
+.queue-item.running .queue-badge{color:var(--amber);border-color:rgba(255,182,92,.4)}
+.queue-item.queued .queue-badge{color:var(--blue);border-color:rgba(114,183,255,.4)}
+.queue-item.cancelling .queue-badge{color:#ffadad;border-color:rgba(255,108,108,.4)}
+.queue-meta{font:9px/1.45 var(--mono);color:var(--muted)}
+.queue-meta strong{color:var(--ink);font-weight:700}
+.queue-item-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.queue-progress{font:800 12px var(--mono);color:var(--ink)}
+.queue-cancel{border:1px solid rgba(255,108,108,.35);background:rgba(255,108,108,.08);color:#ffadad;border-radius:8px;padding:5px 9px;font:9px var(--mono);cursor:pointer}
+.queue-cancel:hover{background:var(--bad);color:#111018}
 @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(255,182,92,0);transform:scale(.8)}0%,100%{box-shadow:0 0 0 0 rgba(255,182,92,.32)}}
 .top-action{height:37px;padding:0 13px;border:1px solid var(--line-bright);background:var(--panel-2);border-radius:11px;cursor:pointer;font-size:12px;transition:.16s ease}
 .top-action:hover{background:var(--ink);color:#111018;transform:translateY(-2px)}
@@ -235,7 +263,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .catalog-row:hover{background:var(--panel-2)}
 .catalog-row b{font-size:12px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.catalog-row .slug{font:9px var(--mono);color:var(--muted);margin-top:4px}.source-badge{display:inline-block;margin-left:6px;padding:2px 5px;border-radius:5px;background:rgba(66,215,200,.1);color:var(--cyan);font:8px var(--mono);vertical-align:1px}.agent-badge{display:inline-block;margin-left:6px;padding:2px 5px;border-radius:5px;background:rgba(107,220,139,.1);color:var(--good);font:8px var(--mono);vertical-align:1px}.catalog-price{font:9px/1.5 var(--mono);text-align:right;color:var(--muted);white-space:nowrap}.catalog-price strong{color:var(--good)}
 .tiny-add{border:1px solid var(--line-bright);background:var(--panel-3);border-radius:9px;padding:8px 11px;cursor:pointer;font-size:10px}.tiny-add:hover{background:var(--acid);color:#101014;border-color:var(--acid)}
-.manual-correctness{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.manual-correctness span{font:9px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.6px}.manual-correctness input{width:64px;border:1px solid var(--line-bright);background:#100f16;color:var(--ink);border-radius:9px;padding:7px 9px;font:800 18px var(--mono);text-align:center}
+.score-slider-block{margin:0 0 4px}.score-slider-block + .score-slider-block,.score-slider-block + .quality-block{margin-top:12px;padding-top:14px;border-top:1px solid var(--line)}.score-slider-block .quality-head{margin-bottom:0}
 /* Manual entry: model form + result modal */
 .manual-model-form{padding:20px;display:grid;gap:14px}
 .manual-form-hint{color:var(--muted);font-size:11px;line-height:1.55;margin:0}
@@ -282,10 +310,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .tab-btn.play-tab:hover{background:var(--acid);color:#101014}
 .score-panel{border-left:1px solid var(--line);background:#17151f;overflow:auto;padding:18px}
 .score-panel h3{font-size:14px;margin:0 0 5px}.score-panel .measure{font-size:10.5px;color:var(--muted);line-height:1.5;margin-bottom:17px}
-.rubric-list{display:grid;gap:7px}
-.rubric-item{display:grid;grid-template-columns:22px 1fr auto;gap:9px;align-items:center;border:1px solid var(--line);background:var(--panel-2);border-radius:11px;padding:10px;cursor:pointer;font-size:10.5px;line-height:1.35;transition:.15s ease}
-.rubric-item:hover{border-color:var(--line-bright);transform:translateX(2px)}
-.rubric-item input{position:absolute;opacity:0;width:21px;height:21px;margin:0}.rubric-item:has(input:focus-visible){outline:2px solid var(--acid);outline-offset:2px}.rubric-check{width:21px;height:21px;border:1px solid var(--line-bright);border-radius:7px;display:grid;place-items:center;color:transparent;pointer-events:none}.rubric-item:has(input:checked){border-color:color-mix(in srgb,var(--inspect-color),transparent 45%);background:color-mix(in srgb,var(--inspect-color),transparent 92%)}.rubric-item input:checked + .rubric-check{background:var(--inspect-color);border-color:var(--inspect-color);color:#101014}.rubric-points{font:9px var(--mono);color:var(--muted)}
 .auto-score{border:1px solid rgba(107,220,139,.3);background:rgba(107,220,139,.06);padding:13px;border-radius:12px;margin-bottom:10px}.auto-score b{font:850 23px var(--mono);color:var(--good)}.auto-score p{font-size:10px;color:var(--muted);margin:5px 0 0;line-height:1.45}
 .agent-brief{border:1px solid var(--line);background:#121018;border-radius:12px;padding:12px;margin:0 0 12px;display:grid;gap:10px}
 .agent-brief h4{margin:0;font-size:11px;letter-spacing:.2px}
@@ -306,7 +330,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .quality-range{width:100%;accent-color:var(--inspect-color);margin:12px 0}
 .score-total{display:flex;align-items:center;justify-content:space-between;border:1px solid var(--line-bright);border-radius:12px;padding:11px 13px;margin:13px 0}.score-total span{font:10px var(--mono);color:var(--muted)}.score-total b{font:900 25px var(--mono)}
 .notes-input{width:100%;min-height:75px;resize:vertical;border:1px solid var(--line);background:#100f16;color:var(--ink);border-radius:11px;padding:10px;font-size:10.5px;line-height:1.5}
-.score-actions{display:flex;gap:7px;margin-top:10px}.score-actions button{flex:1}
+.score-actions{display:flex;gap:7px;margin-top:10px;align-items:stretch;flex-wrap:wrap}.score-actions button{flex:1;min-width:110px}
+.score-actions .reasoning-select{flex:1.1;min-width:140px;padding:10px 11px}
+.rerun-row{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.95fr);gap:7px;flex:1.6;min-width:220px}
+.rerun-row .secondary-btn{width:100%}
+@media(max-width:1100px){.rerun-row{grid-template-columns:1fr}}
 .result-meta{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:15px}.result-meta div{background:#111017;border-radius:8px;padding:8px}.result-meta span{display:block;font:8px var(--mono);color:var(--muted);text-transform:uppercase}.result-meta b{display:block;font:10px var(--mono);margin-top:4px;overflow:hidden;text-overflow:ellipsis}
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);z-index:120;background:var(--ink);color:#111018;border-radius:999px;padding:11px 17px;font-size:11px;font-weight:750;opacity:0;pointer-events:none;transition:.22s ease;box-shadow:var(--shadow)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
@@ -356,7 +384,7 @@ body.presenting .compare-header,body.presenting .leader-header{margin-top:0}
 body.presenting .compare-overview{grid-template-columns:420px 1fr}
 @media(max-width:1200px){.test-grid{grid-template-columns:repeat(3,minmax(190px,1fr))}.model-hero{grid-template-columns:1fr}.metric-stack{grid-template-columns:repeat(3,1fr)}.metric-card.wide{grid-column:auto}.compare-overview,.leader-grid{grid-template-columns:1fr}.method-card{position:static}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(340px,1fr))}}
 @media(max-width:900px){:root{--sidebar:280px}.app-shell{display:block}.sidebar{position:fixed;left:0;transform:translateX(-102%);transition:.25s ease;box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:none}.mobile-menu{display:block}.topbar{padding:0 16px}.view{padding:20px 16px 40px}.test-grid{grid-template-columns:repeat(2,minmax(170px,1fr))}.inspector-body{grid-template-columns:1fr}.score-panel{border-left:0;border-top:1px solid var(--line);max-height:46vh}.inspector{height:96vh}.prompt-modal{height:96vh;width:100%}.artifact-panel{min-height:44vh}.compare-header,.leader-header{align-items:flex-start;flex-direction:column}.compare-header p,.leader-header p{text-align:left;margin:0}.modal-backdrop{padding:8px}.sidebar-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:19}body.sidebar-open .sidebar-scrim{display:block}}
-@media(max-width:590px){.status-pill{display:none}.view-heading h1{font-size:14px}.top-action span{display:none}.test-grid{grid-template-columns:1fr}.model-hero{display:block}.metric-stack{margin-top:10px;grid-template-columns:1fr 1fr}.metric-card.wide{grid-column:1/-1}.hero-copy h2{font-size:27px}.suite-bar .right{display:none}.catalog-row{grid-template-columns:1fr auto}.catalog-price{display:none}.compare-overview{display:block}.radar-card{margin-bottom:12px}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(300px,1fr))}.leader-grid{display:block}.method-card{margin-top:12px}}
+@media(max-width:590px){.status-pill span{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.view-heading h1{font-size:14px}.top-action span{display:none}.test-grid{grid-template-columns:1fr}.model-hero{display:block}.metric-stack{margin-top:10px;grid-template-columns:1fr 1fr}.metric-card.wide{grid-column:1/-1}.hero-copy h2{font-size:27px}.suite-bar .right{display:none}.catalog-row{grid-template-columns:1fr auto}.catalog-price{display:none}.compare-overview{display:block}.radar-card{margin-bottom:12px}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(300px,1fr))}.leader-grid{display:block}.method-card{margin-top:12px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -365,7 +393,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 <div class="sidebar-scrim" id="sidebarScrim"></div>
 <div class="app-shell">
   <aside class="sidebar" aria-label="Benchmark navigation">
-    <div class="brand"><div class="brand-mark">M</div><div class="brand-copy"><strong>Model Proving Ground</strong><span>benchmark studio · s01</span></div></div>
+    <div class="brand"><div class="brand-mark">S</div><div class="brand-copy"><strong>Stone Labs</strong><span>proving ground · s01</span></div></div>
     <nav class="nav" aria-label="Views">
       <button class="nav-btn active" data-view="workbench"><span>▦</span>Workbench</button>
       <button class="nav-btn" data-view="compare"><span>⇆</span>Compare</button>
@@ -380,7 +408,10 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
       <button class="icon-btn mobile-menu" id="mobileMenu" aria-label="Open model roster">☰</button>
       <div class="view-heading"><span class="eyebrow" id="viewEyebrow">Active specimen</span><h1 id="viewTitle">Benchmark Workbench</h1></div>
       <div class="topbar-spacer"></div>
-      <div class="status-pill" id="globalStatus"><i class="pulse"></i><span>studio ready</span></div>
+      <div class="queue-wrap">
+        <button type="button" class="status-pill" id="globalStatus" aria-haspopup="true" aria-expanded="false" title="Show live queue"><i class="pulse"></i><span>studio ready</span><i class="queue-caret">▾</i></button>
+        <div class="queue-drawer" id="queueDrawer" role="dialog" aria-label="Live benchmark queue"></div>
+      </div>
       <button class="top-action" id="refreshBtn" title="Refresh benchmark data">↻ <span>Refresh</span></button>
       <button class="top-action" id="exportBtn" title="Export benchmark scores as CSV">↓ <span>Export</span></button>
       <button class="top-action" id="presentBtn" title="Enter video presentation mode">▣ <span>Present</span></button>
@@ -406,7 +437,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 
 <div class="modal-backdrop" id="manualResultModal" role="dialog" aria-modal="true" aria-labelledby="manualResultTitle">
   <div class="modal">
-    <div class="modal-head"><div><span class="eyebrow">Manual entry</span><h2 id="manualResultTitle">Document a result</h2><p>You ran this model yourself. Paste the output, then score it with the rubric.</p></div><button class="close-btn" data-close="manualResultModal" aria-label="Close">×</button></div>
+    <div class="modal-head"><div><span class="eyebrow">Manual entry</span><h2 id="manualResultTitle">Document a result</h2><p>You ran this model yourself. Paste the output, then score it with the sliders.</p></div><button class="close-btn" data-close="manualResultModal" aria-label="Close">×</button></div>
     <div class="manual-result-body">
       <label class="manual-field"><span>Test</span><select id="manualResultTest" class="select-control"></select></label>
       <p class="manual-form-hint" id="manualResultHint"></p>
@@ -449,7 +480,7 @@ const $=id=>document.getElementById(id);
 const state={
   config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",
-  promptBlueprints:{},buildRuns:Number(localStorage.getItem("pg_build_runs"))||1
+  promptBlueprints:{},buildRuns:Number(localStorage.getItem("pg_build_runs"))||1,queueOpen:false
 };
 // Expose state on window for local debugging and Playwright checks.
 // The studio is loopback-only, so this is a dev affordance, not a leak.
@@ -464,11 +495,11 @@ function testById(id){return state.config?.tests.find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
 function resultsFor(modelId,testId){return state.results.filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId)}
 // Rank so empty cancelled/failed re-runs never hide a real completed artifact.
-// Accidental "Run all 8" + cancel used to create newer empty rows that wiped the UI.
+// Accidental full-suite + cancel used to create newer empty rows that wiped the UI.
 function resultRank(result){
   if(!result)return -1;
   const hasOutput=Boolean(result.has_output||(result.output&&String(result.output).trim()));
-  if(result.status==="complete")return 300+(result.scored?20:0)+(hasOutput?10:0);
+  if(result.status==="complete")return 300+(isScoredResult(result)?20:0)+(hasOutput?10:0);
   if(result.status==="running"||result.status==="queued")return 200;
   if(result.status==="error"||result.status==="interrupted")return hasOutput?120:40;
   if(result.status==="cancelled")return hasOutput?80:0;
@@ -492,23 +523,48 @@ function runGroupFor(modelId,testId){
   if(pick.batch_id==null)return [pick];
   return all.filter(r=>r.batch_id===pick.batch_id);
 }
+function isScoredResult(result){
+  if(!result)return false;
+  if(result.scored===true||Number(result.scored)===1)return true;
+  // Manual/import rows sometimes land with a numeric total before scored=1 is stamped.
+  return Number.isFinite(Number(result.score))&&String(result.score).trim()!=="";
+}
 function officialTestScore(modelId,testId){
-  const scored=runGroupFor(modelId,testId).filter(r=>r.scored);
+  const scored=runGroupFor(modelId,testId).filter(isScoredResult);
   if(!scored.length)return null;
   return Math.round(scored.reduce((sum,result)=>sum+Number(result.score||0),0)/scored.length);
 }
-function latestResultsFor(modelId){return state.config.tests.map(test=>latestResult(modelId,test.id)).filter(Boolean)}
+function latestResultsFor(modelId){return (state.config?.tests||[]).map(test=>latestResult(modelId,test.id)).filter(Boolean)}
 function modelStats(modelId){
-  const tests=state.config.tests;
+  const tests=state.config?.tests||[];
   const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete");
   const perTest=tests.map(test=>officialTestScore(modelId,test.id));
-  const scoredValues=perTest.filter(value=>value!=null);
-  const average=scoredValues.length?Math.round(scoredValues.reduce((a,b)=>a+b,0)/scoredValues.length):null;
+  const scoredValues=perTest.filter(value=>value!=null&&Number.isFinite(Number(value)));
+  const average=scoredValues.length?Math.round(scoredValues.reduce((a,b)=>a+Number(b),0)/scoredValues.length):null;
   const allModel=state.results.filter(result=>Number(result.model_id)===Number(modelId));
   const cost=allModel.reduce((sum,result)=>sum+Number(result.usage?.cost||0),0);
   const duration=allModel.reduce((sum,result)=>sum+Number(result.duration_ms||0),0);
   return{latest,complete,scored:scoredValues,average,cost,duration,coverage:complete.length,official:scoredValues.length===tests.length};
 }
+// A result covers a test when work is live or a complete artifact/score exists.
+// Empty complete rows and terminal failures do not count as reusable history.
+function isCoveredResult(result){
+  if(!result)return false;
+  if(result.status==="running"||result.status==="queued")return true;
+  if(result.status!=="complete")return false;
+  return Boolean(result.has_output||isScoredResult(result)||Number.isFinite(Number(result.correctness)));
+}
+function hasPriorBatteryResults(modelId){
+  return state.results.some(result=>Number(result.model_id)===Number(modelId)&&result.test_id!=="gridforge"&&isCoveredResult(result));
+}
+function missingTestIds(modelId){
+  return state.config.tests.filter(test=>!isCoveredResult(latestResult(modelId,test.id))).map(test=>test.id);
+}
+function needsGridForge(modelId){
+  if(!testById("gridforge")||!hasPriorBatteryResults(modelId))return false;
+  return !isCoveredResult(latestResult(modelId,"gridforge"));
+}
+function seasonLabel(){return String(state.config?.version||"season").replace(/^season-/i,"Season ");}
 function activeModel(){return modelById(state.activeModelId)}
 const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh"};
 function normalizeReasoningLevel(level){
@@ -536,7 +592,7 @@ function statusLabel(result){
   if(result.status==="running"||result.status==="queued")return[result.status,"running"];
   if(result.status==="error"||result.status==="interrupted")return["needs retry","error"];
   if(result.status==="cancelled")return["cancelled","error"];
-  if(result.status==="complete"&&!result.scored)return["needs scoring","complete"];
+  if(result.status==="complete"&&!isScoredResult(result))return["needs scoring","complete"];
   return["scored","complete"];
 }
 function setView(view){
@@ -548,10 +604,87 @@ function setView(view){
   render();document.body.classList.remove("sidebar-open");
 }
 function render(){renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus()}
+function liveJobs(){
+  return (state.jobs||[]).filter(job=>job.status==="running"||job.status==="queued"||job.status==="cancelling");
+}
+function jobPhaseLabel(job){
+  if(job.status==="cancelling") return "cancelling";
+  if(job.status==="queued") return "queued";
+  const phase=job.current?.phase||"running";
+  if(job.current?.step!=null&&job.current?.maxSteps) return `${phase} · step ${job.current.step}/${job.current.maxSteps}`;
+  if(job.current?.chars!=null) return `${phase} · ${Number(job.current.chars||0).toLocaleString()} chars`;
+  if(job.current?.reasoningChars) return `${phase} · think ${Number(job.current.reasoningChars||0).toLocaleString()}`;
+  return phase;
+}
+function formatElapsed(ms){
+  if(!Number.isFinite(Number(ms))||Number(ms)<=0) return "";
+  const seconds=Math.round(Number(ms)/1000);
+  if(seconds<60) return `${seconds}s`;
+  return `${Math.floor(seconds/60)}m ${seconds%60}s`;
+}
 function renderGlobalStatus(){
-  const live=state.jobs.find(job=>job.status==="running"||job.status==="cancelling")||state.jobs.find(job=>job.status==="queued");
-  const pill=$("globalStatus");pill.classList.toggle("busy",Boolean(live));
-  pill.querySelector("span").textContent=live?`${live.done}/${live.total} · ${live.current?.test||"queued"}`:"studio ready";
+  const live=liveJobs();
+  const running=live.filter(j=>j.status==="running"||j.status==="cancelling");
+  const queued=live.filter(j=>j.status==="queued");
+  const pill=$("globalStatus");
+  if(!pill) return;
+  pill.classList.toggle("busy",live.length>0);
+  pill.classList.toggle("open",Boolean(state.queueOpen));
+  pill.setAttribute("aria-expanded",state.queueOpen?"true":"false");
+  let label="studio ready";
+  if(live.length){
+    const head=running[0]||queued[0];
+    const headName=head.current?.model||head.items?.[0]?.model||"job";
+    const headTest=head.current?.test||head.items?.[0]?.test||"queued";
+    const bits=[];
+    if(running.length) bits.push(`${running.length} run`);
+    if(queued.length) bits.push(`${queued.length} queue`);
+    label=`${bits.join(" · ")} · ${headName.split(":").pop().trim()} · ${headTest}`;
+  }
+  pill.querySelector("span").textContent=label;
+  renderQueueDrawer(live);
+}
+function renderQueueDrawer(live=liveJobs()){
+  const drawer=$("queueDrawer");
+  if(!drawer) return;
+  drawer.classList.toggle("open",Boolean(state.queueOpen));
+  if(!state.queueOpen){drawer.innerHTML="";return;}
+  const running=live.filter(j=>j.status==="running"||j.status==="cancelling");
+  const queued=live.filter(j=>j.status==="queued");
+  const head=`<div class="queue-drawer-head"><div><b>Live queue</b><div><span>${running.length} running · ${queued.length} queued · concurrency parallel</span></div></div><button type="button" class="close-btn" id="queueDrawerClose" aria-label="Close queue">×</button></div>`;
+  if(!live.length){
+    drawer.innerHTML=`${head}<div class="queue-empty">Nothing in flight.<br>Queue a suite or single test and it will show up here live.</div>`;
+  }else{
+    // Running first, then queued, oldest first within each bucket so the list feels chronological.
+    const ordered=[
+      ...running.slice().sort((a,b)=>Number(a.created||0)-Number(b.created||0)),
+      ...queued.slice().sort((a,b)=>Number(a.created||0)-Number(b.created||0))
+    ];
+    drawer.innerHTML=head+ordered.map(job=>{
+      const model=job.current?.model||job.items?.[0]?.model||"Model";
+      const test=job.current?.test||job.items?.[0]?.test||"Test";
+      const phase=jobPhaseLabel(job);
+      const elapsed=formatElapsed(job.current?.elapsedMs);
+      const pass=job.current?.pass!=null&&job.current?.total!=null?`${job.current.pass}/${job.current.total} tests` : "";
+      const meta=[phase,elapsed,pass].filter(Boolean).join(" · ");
+      const itemBits=(job.items||[]).map(item=>`${item.model?.split(":").pop()?.trim()||item.model||"?"} · ${item.test||item.testId} · ${item.status}`).join("<br>");
+      return `<article class="queue-item ${escapeHtml(job.status)}">
+        <div class="queue-item-top"><b title="${escapeHtml(model)} · ${escapeHtml(test)}">${escapeHtml(model)} · ${escapeHtml(test)}</b><span class="queue-badge">${escapeHtml(job.status)}</span></div>
+        <div class="queue-meta"><strong>${escapeHtml(meta||"waiting")}</strong>${itemBits&&(job.items||[]).length>1?`<div style="margin-top:4px">${itemBits}</div>`:""}</div>
+        <div class="queue-item-foot"><span class="queue-progress">${job.done||0}/${job.total||0}</span><button type="button" class="queue-cancel" data-queue-cancel="${escapeHtml(job.id)}">Cancel</button></div>
+      </article>`;
+    }).join("");
+  }
+  $("queueDrawerClose")?.addEventListener("click",event=>{event.stopPropagation();state.queueOpen=false;renderGlobalStatus()});
+  drawer.querySelectorAll("[data-queue-cancel]").forEach(button=>button.addEventListener("click",event=>{
+    event.stopPropagation();
+    cancelJob(button.dataset.queueCancel);
+  }));
+}
+function toggleQueueDrawer(force){
+  state.queueOpen=force==null?!state.queueOpen:Boolean(force);
+  renderGlobalStatus();
+  if(state.queueOpen) schedulePoll();
 }
 function renderRoster(){
   const list=$("modelList");
@@ -559,11 +692,18 @@ function renderRoster(){
   list.innerHTML=state.models.map(model=>{
     const stats=modelStats(model.id),active=Number(model.id)===Number(state.activeModelId),compared=state.compareIds.includes(Number(model.id));
     const think=modelReasoningLevel(model);
-    return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, thinking ${reasoningShort(think)}">
-      <i class="model-swatch"></i><div><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div><div>${thinkingBadge(think,{compact:true})}</div></div>
-      <div class="model-score">${stats.average??"··"}<small>${stats.scored.length}/${state.config.tests.length}</small></div>
-      <button class="compare-toggle ${compared?"on":""}" data-compare-id="${model.id}" title="${compared?"Remove from":"Add to"} comparison">${compared?"✓":"+"}</button>
-      <button class="model-delete" data-delete-model="${model.id}" title="Remove ${escapeHtml(model.display_name)} from roster">✕</button>
+    const avgLabel=stats.average==null?"··":String(stats.average);
+    const coverageLabel=`${stats.scored.length}/${(state.config?.tests||[]).length}`;
+    return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, average ${avgLabel}, thinking ${reasoningShort(think)}">
+      <i class="model-swatch"></i>
+      <div class="model-main"><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div><div>${thinkingBadge(think,{compact:true})}</div></div>
+      <div class="model-side">
+        <div class="model-score ${stats.average==null?"pending":""}" title="${stats.average==null?"No scored tests yet":`Average ${avgLabel} across ${coverageLabel} scored tests`}">${avgLabel}<small>${coverageLabel}</small></div>
+        <div class="model-actions">
+          <button class="compare-toggle ${compared?"on":""}" data-compare-id="${model.id}" title="${compared?"Remove from":"Add to"} comparison" aria-label="${compared?"Remove from":"Add to"} comparison">${compared?"✓":"+"}</button>
+          <button class="model-delete" data-delete-model="${model.id}" title="Remove ${escapeHtml(model.display_name)} from roster" aria-label="Remove ${escapeHtml(model.display_name)}">✕</button>
+        </div>
+      </div>
     </div>`}).join("");
   list.querySelectorAll(".model-card").forEach(card=>{
     const select=()=>{state.activeModelId=Number(card.dataset.modelId);localStorage.setItem("pg_active_model",state.activeModelId);render()};
@@ -575,7 +715,27 @@ function renderRoster(){
     card.addEventListener("drop",async event=>{event.preventDefault();const source=Number(event.dataTransfer.getData("text/plain")),target=Number(card.dataset.modelId);await reorderModels(source,target)});
   });
   list.querySelectorAll(".compare-toggle").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();toggleCompare(Number(button.dataset.compareId))}));
-  list.querySelectorAll(".model-delete").forEach(button=>button.addEventListener("click",async event=>{event.stopPropagation();const id=Number(button.dataset.deleteModel);const model=modelById(id);if(!model)return;if(!confirm(`Remove ${model.display_name} from the roster? Existing results are kept.`))return;try{await api(`/api/models/${id}`,{method:"DELETE"});if(state.activeModelId===id){state.activeModelId=null;localStorage.removeItem("pg_active_model")}state.compareIds=state.compareIds.filter(cid=>cid!==id);await refreshModels();toast(`${model.display_name} removed`)}catch(error){toast(error.message)}}));
+  list.querySelectorAll(".model-delete").forEach(button=>button.addEventListener("click",async event=>{event.stopPropagation();const id=Number(button.dataset.deleteModel);const model=modelById(id);if(!model)return;const purgeJunk=/smoke\s*probe|test manual|probe/i.test(model.display_name||"")||/^manual\/(pi-smoke|test-manual)/i.test(model.openrouter_id||"");const msg=purgeJunk
+    ? `Permanently delete ${model.display_name} and all of its results?`
+    : `Remove ${model.display_name} from the roster? Existing results are kept.`;
+    if(!confirm(msg))return;
+    try{
+      await api(`/api/models/${id}${purgeJunk?"?hard=1":""}`,{method:"DELETE"});
+      if(state.activeModelId===id){state.activeModelId=null;localStorage.removeItem("pg_active_model")}
+      state.compareIds=state.compareIds.filter(cid=>cid!==id);
+      // Drop locally first so a stuck card cannot survive a failed refresh.
+      state.models=state.models.filter(item=>Number(item.id)!==id);
+      if(purgeJunk) state.results=state.results.filter(result=>Number(result.model_id)!==id);
+      await refreshModels();
+      if(purgeJunk) await refreshResults();
+      render();
+      toast(purgeJunk?`${model.display_name} purged`:`${model.display_name} removed`);
+    }catch(error){
+      // Still resync: common failure is "already archived" on a stale client card.
+      try{await refreshModels();if(purgeJunk)await refreshResults();render()}catch{}
+      toast(error.message);
+    }
+  }));
 }
 function toggleCompare(id){
   if(state.compareIds.includes(id))state.compareIds=state.compareIds.filter(value=>value!==id);else state.compareIds.push(id);
@@ -588,16 +748,31 @@ async function reorderModels(sourceId,targetId){
   const[moved]=ordered.splice(from,1);ordered.splice(to,0,moved);state.models=ordered;renderRoster();
   await Promise.all(ordered.map((model,index)=>api(`/api/models/${model.id}`,{method:"PATCH",body:JSON.stringify({sortOrder:index})}))).catch(error=>toast(error.message));
   await refreshModels();
+  render();
 }
 function renderWorkbench(){
   const root=$("workbenchView"),model=activeModel();
-  if(!model){root.innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">M+</div><span class="eyebrow">Your proving ground is ready</span><h2>Add the first model specimen</h2><p>Build a roster from OpenRouter or a local LM Studio server, then send any model through the same fixed eight-test battery.</p><button class="primary-btn" data-open-catalog>Add a model</button></div></div>`;bindCommon(root);return}
+  if(!model){root.innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">S+</div><span class="eyebrow">Stone Labs Proving Ground</span><h2>Add the first model specimen</h2><p>Build a roster from OpenRouter or a local LM Studio server, then send any model through the same fixed ${state.config.tests.length}-test battery.</p><button class="primary-btn" data-open-catalog>Add a model</button></div></div>`;bindCommon(root);return}
   const stats=modelStats(model.id),activeJob=state.jobs.find(job=>(job.status==="running"||job.status==="queued"||job.status==="cancelling")&&job.items.some(item=>Number(item.modelId)===Number(model.id)&&(item.status==="running"||item.status==="queued")));
   const tests=state.config.tests.filter(test=>state.filter==="all"||test.category.toLowerCase()===state.filter);
+  const priorResults=hasPriorBatteryResults(model.id);
+  const missingIds=missingTestIds(model.id);
+  const gridCatchup=missingIds.length===1&&missingIds[0]==="gridforge";
+  const primaryLabel=activeJob
+    ? "Suite running..."
+    : model.source==="manual"
+    ? "Document results"
+    : gridCatchup
+    ? `Run GridForge only${state.buildRuns>1?` · ${state.buildRuns}×`:""}`
+    : priorResults&&missingIds.length
+    ? `Run ${missingIds.length} missing test${missingIds.length===1?"":"s"}`
+    : priorResults
+    ? `Re-run all ${state.config.tests.length} tests`
+    : `Run all ${state.config.tests.length} tests`; 
   root.innerHTML=`
     <div class="job-banner ${activeJob?"":"hidden"}"><div class="job-spinner"></div><div class="job-copy"><b>${activeJob?escapeHtml(activeJob.status==="cancelling"?"Cancelling safely":activeJob.current?.phase||"Queued for benchmark"):""}</b><div>${activeJob?escapeHtml((activeJob.current?.model||model.display_name)+" · "+(activeJob.current?.test||"waiting for runner")):""}</div></div><div class="job-count">${activeJob?activeJob.done+" / "+activeJob.total:""}</div>${activeJob?`<button class="job-cancel" data-cancel-job="${activeJob.id}">Cancel queue</button>`:""}</div>
     <div class="model-hero" style="--model-color:${escapeHtml(model.color)}">
-      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · season 01 · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${activeJob?"Suite running...":model.source==="manual"?"Document results":"Run all 8 tests"}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-build-runs title="Attempts per build test (the mean becomes the official score). Reason and agent tests always run once.">${[1,3,5].map(n=>`<option value="${n}" ${Number(state.buildRuns)===n?"selected":""}>${n===1?"1× casual":n+"× official"}</option>`).join("")}</select><select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
+      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · ${escapeHtml(seasonLabel())} · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${escapeHtml(primaryLabel)}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-build-runs title="Attempts per build test (the mean becomes the official score). Reason and agent tests always run once.">${[1,3,5].map(n=>`<option value="${n}" ${Number(state.buildRuns)===n?"selected":""}>${n===1?"1× casual":n+"× official"}</option>`).join("")}</select><select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
   <option value="" ${!model.reasoning_level?"selected":""}>Default thinking</option>
   <option value="none" ${model.reasoning_level==="none"?"selected":""}>No reasoning</option>
   <option value="minimal" ${model.reasoning_level==="minimal"?"selected":""}>Minimal</option>
@@ -608,18 +783,23 @@ function renderWorkbench(){
 </select>`:""}</div></div></article>
       <div class="metric-stack">
         <article class="metric-card"><div class="metric-label">Average score</div><div class="metric-value">${stats.average??"··"}<small> / 100</small></div></article>
-        <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / 7</small></div></article>
+        <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / ${state.config.tests.length}</small></div></article>
         <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span>${formatMoney(stats.cost)} spent</span><span>${formatTime(stats.duration)} runtime</span></div></article>
       </div>
     </div>
-    <div class="suite-bar"><div><span class="eyebrow">Fixed battery · 70 correctness + 30 quality</span><h3>Eight capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
+    <div class="suite-bar"><div><span class="eyebrow">Fixed battery · 70 correctness + 30 quality</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
     <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>`;
   bindCommon(root);
-  root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{if(model.source==="manual")openDocumentResult();else runBenchmarks([model.id],state.config.tests.map(test=>test.id))});
+  root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{
+    if(model.source==="manual"){openDocumentResult(gridCatchup?"gridforge":undefined);return}
+    if(priorResults&&missingIds.length){runBenchmarks([model.id],missingIds);return}
+    if(priorResults&&!confirm(`Re-run all ${state.config.tests.length} tests for ${model.display_name}? Existing completed results will remain in history.`))return;
+    runBenchmarks([model.id],state.config.tests.map(test=>test.id));
+  });
   root.querySelector("[data-document-result]")?.addEventListener("click",()=>openDocumentResult());
   root.querySelector("[data-toggle-active-compare]")?.addEventListener("click",()=>toggleCompare(Number(model.id)));
   root.querySelector("[data-build-runs]")?.addEventListener("change",event=>{state.buildRuns=Number(event.target.value)||1;localStorage.setItem("pg_build_runs",String(state.buildRuns));toast(`Build tests will run ${state.buildRuns}× (mean becomes the official score)`)});
-  root.querySelector("[data-reasoning-model]")?.addEventListener("change",async event=>{const level=event.target.value;try{await api(`/api/models/${model.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:level})});await refreshModels();toast(level?`Reasoning set to ${level}`:"Reasoning set to default")}catch(error){toast(error.message)}});
+  root.querySelector("[data-reasoning-model]")?.addEventListener("change",async event=>{const level=event.target.value;try{await api(`/api/models/${model.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:level})});await refreshModels();render();toast(level?`Reasoning set to ${level}`:"Reasoning set to default")}catch(error){toast(error.message)}});
   root.querySelector("[data-cancel-job]")?.addEventListener("click",()=>cancelJob(activeJob.id));
   root.querySelectorAll("[data-filter]").forEach(button=>button.addEventListener("click",()=>{state.filter=button.dataset.filter;renderWorkbench()}));
   root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run")&&!event.target.closest(".test-prompt"))openLatestResult(model.id,card.dataset.testId)}));
@@ -629,7 +809,7 @@ function renderWorkbench(){
 function renderTestCard(model,test){
   const result=latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
   const group=runGroupFor(model.id,test.id),meanScore=officialTestScore(model.id,test.id);
-  const score=meanScore!=null?String(meanScore):(result?.scored?result.score:"··");
+  const score=meanScore!=null?String(meanScore):(isScoredResult(result)?result.score:"··");
   const runBadge=group.length>1?`<span class="run-badge" title="${group.length} attempts · official score is the mean">×${group.length}</span>`:"";
   // Prefer the snapshotted run effort; fall back to the model setting for unrun cards.
   const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);
@@ -643,30 +823,68 @@ function renderTestCard(model,test){
 }
 function bindCommon(root){root.querySelectorAll("[data-open-catalog]").forEach(button=>button.addEventListener("click",openCatalog))}
 function canRunModel(model){return model&&model.source!=="manual"&&(model.source==="lm-studio"||Boolean(state.config.keyConfigured))}
-async function runBenchmarks(modelIds,testIds){
+async function runBenchmarks(modelIds,testIds,options={}){
   const unavailable=modelIds.map(modelById).find(model=>!canRunModel(model));
   if(unavailable){toast("OpenRouter key is not configured for this model");return}
-  try{const job=await api("/api/jobs",{method:"POST",body:JSON.stringify({modelIds,testIds,buildRuns:state.buildRuns})});state.jobs.unshift(job);toast(`${job.total} run${job.total===1?"":"s"} queued`);await refreshResults();render();schedulePoll()}
-  catch(error){toast(error.message)}
+  const payload={modelIds,testIds,buildRuns:state.buildRuns};
+  // Optional one-off thinking override for this job only. Empty string means "default thinking".
+  if(options.reasoningLevel!==undefined) payload.reasoningLevel=options.reasoningLevel;
+  try{
+    const job=await api("/api/jobs",{method:"POST",body:JSON.stringify(payload)});
+    state.jobs.unshift(job);
+    const think=options.reasoningLevel===undefined?null:normalizeReasoningLevel(options.reasoningLevel);
+    const thinkLabel=options.reasoningLevel===undefined?"":(think?` · think ${reasoningShort(think)}`:` · default thinking`);
+    toast(`${job.total} run${job.total===1?"":"s"} queued${thinkLabel}`);
+    await refreshResults();render();schedulePoll();
+  }catch(error){toast(error.message)}
+}
+function reasoningOptionsHtml(selected){
+  const current=selected==null?"":String(selected);
+  const opts=[
+    ["","Default thinking"],
+    ["none","No reasoning"],
+    ["minimal","Minimal"],
+    ["low","Low"],
+    ["medium","Medium"],
+    ["high","High"],
+    ["xhigh","XHigh"]
+  ];
+  return opts.map(([value,label])=>`<option value="${value}" ${current===value?"selected":""}>${label}</option>`).join("");
 }
 async function cancelJob(id){
   try{const cancelled=await api(`/api/jobs/${id}/cancel`,{method:"POST",body:"{}"});state.jobs=state.jobs.map(job=>job.id===id?cancelled:job);await refreshResults();render();toast("Benchmark queue cancelled")}
   catch(error){toast(error.message)}
 }
-async function refreshModels(){state.models=await api("/api/models");if(!modelById(state.activeModelId))state.activeModelId=state.models[0]?.id||null;state.compareIds=state.compareIds.filter(id=>modelById(id));render()}
+async function refreshModels(){state.models=await api("/api/models");if(!modelById(state.activeModelId))state.activeModelId=state.models[0]?.id||null;state.compareIds=state.compareIds.filter(id=>modelById(id))}
 async function refreshResults(){state.results=await api("/api/results?limit=5000")}
 async function refreshJobs(){state.jobs=await api("/api/jobs")}
 let pollTimer=null;
-function jobFingerprint(){return state.jobs.map(job=>[job.id,job.status,job.done,job.failed,job.current?.model,job.current?.testId].join(":" )).join("|")}
+function jobFingerprint(){
+  // Include live phase/progress so the queue drawer and banners refresh mid-run.
+  return state.jobs.map(job=>[
+    job.id,job.status,job.done,job.failed,
+    job.current?.model,job.current?.testId,job.current?.phase,
+    job.current?.step,job.current?.chars,job.current?.reasoningChars,job.current?.pass
+  ].join(":")).join("|");
+}
+function resultsFingerprint(){
+  // Include scores so manual saves / external graders force a roster re-render.
+  return state.results.map(r=>[r.id,r.model_id,r.test_id,r.status,r.scored?1:0,r.score??"",r.correctness??"",r.quality??""].join(":")).join("|");
+}
 function schedulePoll(){
   clearTimeout(pollTimer);
   const active=state.jobs.some(job=>job.status==="running"||job.status==="queued"||job.status==="cancelling");
-  if(!active)return;
+  // Keep a light poll while the queue drawer is open so elapsed/phase stay live.
+  if(!active&&!state.queueOpen)return;
   pollTimer=setTimeout(async()=>{
-    const before=jobFingerprint();
-    try{await Promise.all([refreshJobs(),refreshResults()]);if(jobFingerprint()!==before)render();else renderGlobalStatus()}catch{}
+    const beforeJobs=jobFingerprint(),beforeResults=resultsFingerprint();
+    try{
+      await Promise.all([refreshJobs(), ...(active?[refreshResults()]:[]) ]);
+      if(jobFingerprint()!==beforeJobs||resultsFingerprint()!==beforeResults)render();
+      else renderGlobalStatus();
+    }catch{}
     schedulePoll();
-  },1300)
+  },active?1300:2000)
 }
 function renderCompare(){
   const root=$("compareView"),models=state.compareIds.map(modelById).filter(Boolean);
@@ -684,18 +902,18 @@ function renderRadar(models){
   const point=(index,value=1)=>{const angle=-Math.PI/2+index*(Math.PI*2/count);return[cx+Math.cos(angle)*radius*value,cy+Math.sin(angle)*radius*value]};
   const rings=[.25,.5,.75,1].map(level=>`<polygon points="${state.config.tests.map((_,index)=>point(index,level).join(",")).join(" ")}" fill="none" stroke="#34313f" stroke-width="1"/>`).join("");
   const axes=state.config.tests.map((test,index)=>{const[a,b]=point(index),[lx,ly]=point(index,1.19);return`<line x1="${cx}" y1="${cy}" x2="${a}" y2="${b}" stroke="#2b2834"/><text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="middle" fill="#9896a7" font-size="9" font-family="monospace">${escapeHtml(test.shortName)}</text>`}).join("");
-  const shapes=models.map(model=>{const points=state.config.tests.map((test,index)=>{const result=latestResult(model.id,test.id),value=result?.scored?Number(result.score)/100:0;return point(index,value).join(",")}).join(" ");return`<polygon points="${points}" fill="${model.color}1f" stroke="${model.color}" stroke-width="2"><animate attributeName="opacity" from="0" to="1" dur=".5s" fill="freeze"/></polygon>`}).join("");
+  const shapes=models.map(model=>{const points=state.config.tests.map((test,index)=>{const result=latestResult(model.id,test.id),value=isScoredResult(result)?Number(result.score)/100:0;return point(index,value).join(",")}).join(" ");return`<polygon points="${points}" fill="${model.color}1f" stroke="${model.color}" stroke-width="2"><animate attributeName="opacity" from="0" to="1" dur=".5s" fill="freeze"/></polygon>`}).join("");
   return`<svg viewBox="0 0 ${size} ${size}" role="img" aria-label="Radar chart comparing model benchmark scores">${rings}${axes}${shapes}<circle cx="${cx}" cy="${cy}" r="3" fill="#f5f4ec"/></svg>`;
 }
 function renderScoreMatrix(models){
-  return`<table class="score-matrix"><thead><tr><th>Test</th>${models.map(model=>`<th style="color:${escapeHtml(model.color)}">${escapeHtml(model.display_name)}</th>`).join("")}</tr></thead><tbody>${state.config.tests.map(test=>`<tr><td>${escapeHtml(test.shortName)}</td>${models.map(model=>{const result=latestResult(model.id,test.id);return`<td><span class="matrix-score ${result?.scored?"":"pending"}">${result?.scored?result.score:"··"}</span></td>`}).join("")}</tr>`).join("")}<tr><td><b>Average</b></td>${models.map(model=>`<td><span class="matrix-score">${modelStats(model.id).average??"··"}</span></td>`).join("")}</tr></tbody></table>`;
+  return`<table class="score-matrix"><thead><tr><th>Test</th>${models.map(model=>`<th style="color:${escapeHtml(model.color)}">${escapeHtml(model.display_name)}</th>`).join("")}</tr></thead><tbody>${state.config.tests.map(test=>`<tr><td>${escapeHtml(test.shortName)}</td>${models.map(model=>{const result=latestResult(model.id,test.id);const scored=isScoredResult(result);return`<td><span class="matrix-score ${scored?"":"pending"}">${scored?result.score:"··"}</span></td>`}).join("")}</tr>`).join("")}<tr><td><b>Average</b></td>${models.map(model=>`<td><span class="matrix-score">${modelStats(model.id).average??"··"}</span></td>`).join("")}</tr></tbody></table>`;
 }
 async function renderCompareOutputs(models){
   const columns=$("outputColumns");if(!columns)return;
-  columns.innerHTML=models.map(model=>{const result=latestResult(model.id,state.compareTestId);const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${result?.scored?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
+  columns.innerHTML=models.map(model=>{const result=latestResult(model.id,state.compareTestId);const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
   const details=await Promise.all(models.map(async model=>{const result=latestResult(model.id,state.compareTestId);if(!result||!result.has_output)return{model,result,detail:null};try{return{model,result,detail:await getResultDetail(result.id)}}catch{return{model,result,detail:null}}}));
   if(!$("outputColumns"))return;
-  columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${result?.scored?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
+  columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
 }
 function compareArtifact(detail,test){
   if(!detail?.output)return`<div class="no-output">No completed output for this test.</div>`;
@@ -705,14 +923,21 @@ function compareArtifact(detail,test){
 function renderLeaderboard(){
   const root=$("leaderboardView"),ranked=[...state.models].sort((a,b)=>(modelStats(b.id).average??-1)-(modelStats(a.id).average??-1));
   const holdout=state.config?.holdout;
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):"Season 01 · casual mode"}</span><h2>The model field</h2></div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}An official average needs all eight tests scored${state.buildRuns>1?" (build tests are the mean of "+state.buildRuns+" attempts)":""}. Partial averages stay visible with their coverage.</p></div>
+  const gridCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&needsGridForge(model.id));
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · casual mode"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}An official average needs all ${state.config.tests.length} tests scored${state.buildRuns>1?" (build tests are the mean of "+state.buildRuns+" attempts)":""}. Existing eight-test results carry forward; only GridForge must be added for Season 2.</p></div>
     <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th><th>Avg</th><th>Cost</th><th>Time</th></tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
-    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>8 tests</b></li><li><span>Temperature</span><b>0</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
+    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
+  root.querySelector("[data-run-missing-gridforge]")?.addEventListener("click",()=>{
+    const ids=gridCatchups.map(model=>Number(model.id));
+    if(!ids.length){toast("Every eligible model already has GridForge");return}
+    if(!confirm(`Queue GridForge only for ${ids.length} existing model${ids.length===1?"":"s"}${state.buildRuns>1?` (${state.buildRuns} attempts each)`:""}? Their previous eight test results will be reused.`))return;
+    runBenchmarks(ids,["gridforge"]);
+  });
 }
 function renderLeaderRow(model,index){
   const stats=modelStats(model.id);
   const think=modelReasoningLevel(model);
-  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:result?.scored?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· official":"· partial"}</td><td class="leader-total ${stats.average==null?"pending":""}">${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
+  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· official":"· partial"}</td><td class="leader-total ${stats.average==null?"pending":""}">${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
 }
 async function openLatestResult(modelId,testId){
   const result=latestResult(modelId,testId);
@@ -816,7 +1041,7 @@ function renderInspector(){
   openButton.disabled=!playable;
   openButton.onclick=playable?()=>openArtifactInBrowser(result.id):null;
   const think=resultReasoningLevel(result,model);
-  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div><div class="inspector-score"><b>${result.scored?result.score:"··"}</b><span>${result.scored?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
+  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div><div class="inspector-score"><b>${isScoredResult(result)?result.score:"··"}</b><span>${isScoredResult(result)?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
   $("inspectorHead").querySelector("[data-close]").addEventListener("click",()=>closeModal("inspectorModal"));
   document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.classList.toggle("active",button.dataset.inspectorTab===state.inspectorTab));
   renderArtifactPanel(result,test);renderScorePanel(result,test);
@@ -860,9 +1085,17 @@ function humanFailLine(line){
 function parseAgentFailures(output){
   return String(output||"").split(/\r?\n/).map(line=>line.trim()).filter(line=>/^FAIL\b/i.test(line)).map(humanFailLine);
 }
+const TOOL_LOOP_BASELINE_PASS=2;
+function toolLoopCorrectnessFromPass(pass,total=25){
+  const p=Math.max(0,Number(pass)||0),t=Math.max(1,Number(total)||25);
+  const b=Math.min(t-1,TOOL_LOOP_BASELINE_PASS);
+  return Math.max(0,Math.min(70,Math.round(((p-b)/Math.max(1,t-b))*70)));
+}
 function summarizeToolLoopAgent(agent){
   if(!agent)return null;
   const pass=Number(agent.pass??0),total=Number(agent.total||25)||25,steps=Number(agent.steps||0),death=agent.deathStep,finished=Boolean(agent.finished);
+  const baseline=TOOL_LOOP_BASELINE_PASS;
+  const climb=Math.max(0,pass-baseline),possible=Math.max(1,total-baseline);
   const trail=(agent.progress||[]).map(p=>Number(p.pass||0));
   const first=trail.length?trail[0]:pass,last=trail.length?trail[trail.length-1]:pass;
   const lastOut=(agent.progress||[]).at(-1)?.output||"";
@@ -879,14 +1112,14 @@ function summarizeToolLoopAgent(agent){
     return{...area,still};
   });
   const story=finished
-    ?`Finished on its own after ${steps} steps with ${pass}/${total} tests green.`
+    ?`Finished on its own after ${steps} steps with ${pass}/${total} tests green (climb ${climb}/${possible} over the free baseline).`
     :death
-      ?`Stopped around step ${death} after making no more progress for several steps. Final score ${pass}/${total} tests green.`
-      :`Ended after ${steps} steps at ${pass}/${total} tests green.`;
+      ?`Stopped around step ${death} after making no more progress for several steps. Final ${pass}/${total} green (climb ${climb}/${possible}; baseline ${baseline} was already free).`
+      :`Ended after ${steps} steps at ${pass}/${total} tests green (climb ${climb}/${possible}).`;
   const progressStory=trail.length
     ?`Progress over time: started at ${first}/${total}, peaked/ended at ${last}/${total}. Trail: ${trail.join(" → ")}.`
     :`Final grade only: ${pass}/${total}.`;
-  return{pass,total,steps,death,finished,fails,areas,story,progressStory,gain:Math.max(0,last-first)};
+  return{pass,total,baseline,climb,possible,steps,death,finished,fails,areas,story,progressStory,gain:Math.max(0,last-first),correctness:toolLoopCorrectnessFromPass(pass,total)};
 }
 function summarizeFakeBugAgent(agent,output){
   // Prefer structured metadata if present; else scrape the grade table from the log.
@@ -913,14 +1146,14 @@ function renderAgentCoach(result,test){
       <h4>Plain-English grade (you do not need to read the code)</h4>
       <div class="agent-stat-row">
         <div class="agent-stat"><span>Hidden tests green</span><b>${s.pass}/${s.total}</b></div>
-        <div class="agent-stat"><span>Auto correctness</span><b>${Math.round((s.pass/s.total)*70)}/70</b></div>
+        <div class="agent-stat"><span>Auto correctness</span><b>${s.correctness}/70</b></div>
         <div class="agent-stat"><span>Steps used</span><b>${s.steps}${s.death?` · died @ ${s.death}`:""}</b></div>
-        <div class="agent-stat"><span>Net progress</span><b>+${s.gain} tests</b></div>
+        <div class="agent-stat"><span>Net climb</span><b>+${s.climb}/${s.possible}</b></div>
       </div>
       <p>${escapeHtml(s.story)}</p>
       <p>${escapeHtml(s.progressStory)}</p>
       <div><h4>What is still broken</h4>${failList}<div style="margin-top:8px">${areaBits}</div></div>
-      <div class="quality-guide"><b>Auto quality (0-30)</b><p>Derived from green-test ratio, finish, efficiency, and stall-death. Slider is an override, not required.</p></div>
+      <div class="quality-guide"><b>Auto quality (0-30)</b><p>Derived from climb over the free baseline (${s.baseline} already green), finish, efficiency, and stall-death. Slider is an override, not required.</p></div>
     </div>`;
   }
   if(test.id==="fake-bug"){
@@ -943,25 +1176,66 @@ function renderQualityBands(test){
   return`<div class="quality-guide"><b>Quality bands (0-30) - anchor your score</b>${test.qualityBands.map(b=>`<p><b>${escapeHtml(b.range)}:</b> ${escapeHtml(b.desc)}</p>`).join("")}</div>`;
 }
 function renderScorePanel(result,test){
-  const rubric=result.rubric||{},checked=new Set(rubric.checked||[]);
+  const rubric=result.rubric||{};
   const auto=test.tier==="agent"||Boolean(test.grader),manualAuto=auto&&result.source==="manual";
   const fullyAuto=auto&&!manualAuto; // Reason + Agent auto runs: correctness AND quality
-  const baseCorrectness=auto?Number(result.correctness||0):test.checks.reduce((sum,check,index)=>sum+(checked.has(index)?check.points:0),0);
-  const quality=result.scored?Number(result.quality||0):Number(rubric.quality||rubric.autoQuality?.quality||0);
+  const manualScore=!auto||manualAuto;
+  const baseCorrectness=Number.isFinite(Number(result.correctness))?Number(result.correctness):0;
+  const quality=isScoredResult(result)?Number(result.quality||0):Number(rubric.quality||rubric.autoQuality?.quality||0);
   const autoBrief=auto?(test.tier==="agent"?renderAgentCoach(result,test):renderReasoningBrief(result,test)):"";
   const qualityBands=fullyAuto?"":renderQualityBands(test);
+  const correctnessSlider=manualScore
+    ?`<div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Correctness</span><b><span id="correctnessSliderValue">${baseCorrectness}</span>/70</b></div><input class="quality-range" id="correctnessRange" type="range" min="0" max="70" step="1" value="${baseCorrectness}"></div>`
+    :"";
+  const autoBanner=auto&&!manualAuto
+    ?`<div class="auto-score"><b>${baseCorrectness+quality}/100</b><p>${fullyAuto?`Fully auto-scored: correctness ${baseCorrectness}/70 + quality ${quality}/30. Override below only if you disagree.`:`Correctness is automatic from the hidden grader. You only set the quality slider using the guide below.`}</p></div>${autoBrief}`
+    :manualAuto
+    ?`<div class="auto-score"><p>No auto-grader ran for this manual entry. Set correctness and quality with the sliders.</p></div>`
+    :"";
   $("scorePanel").innerHTML=`<h3>${fullyAuto?"Auto score":"Score the run"}</h3><div class="measure">${escapeHtml(test.measures)}</div>
-    ${auto?(manualAuto?`<div class="auto-score"><label class="manual-correctness"><span>Correctness</span><b><input type="number" id="manualCorrectness" min="0" max="70" step="1" placeholder="0-70" value="${result.correctness==null?"":baseCorrectness}"> / 70</b></label><p>No auto-grader ran for this manual entry. Enter the correctness yourself, then use the guide below.</p></div>`:`<div class="auto-score"><b>${baseCorrectness+quality}/100</b><p>${fullyAuto?`Fully auto-scored: correctness ${baseCorrectness}/70 + quality ${quality}/30. Override below only if you disagree.`:`Correctness is automatic from the hidden grader. You only set the quality slider using the guide below.`}</p></div>${autoBrief}`):`<div class="rubric-list">${test.checks.map((check,index)=>`<label class="rubric-item"><input type="checkbox" data-rubric-index="${index}" data-points="${check.points}" ${checked.has(index)?"checked":""}><span class="rubric-check">✓</span><span>${escapeHtml(check.label)}</span><span class="rubric-points">+${check.points}</span></label>`).join("")}</div>`}
-    <div class="quality-block"><div class="quality-head"><span>${fullyAuto?"Quality (auto, overridable)":auto?"Quality":"Quality and craft"}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
+    ${autoBanner}
+    ${correctnessSlider}
+    <div class="quality-block"><div class="quality-head"><span>${fullyAuto?"Quality (auto, overridable)":"Quality"}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
     ${qualityBands}
     <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
     <textarea class="notes-input" id="scoreNotes" placeholder="${fullyAuto?"Optional notes. Score is already final.":"What worked, what failed, and why this score?"}">${escapeHtml(result.notes||"")}</textarea>
-    <div class="score-actions"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><button class="primary-btn" id="saveScore">${fullyAuto?"Override score":"Save score"}</button></div>
-    <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b>${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Tokens</span><b>${Number(result.usage?.total_tokens||0).toLocaleString()}</b></div></div>`;
-  const recalc=()=>{const correctness=auto?(manualAuto?Math.max(0,Math.min(70,Number($("manualCorrectness")?.value??baseCorrectness))):baseCorrectness):[...document.querySelectorAll("[data-rubric-index]")].reduce((sum,input)=>sum+(input.checked?Number(input.dataset.points):0),0),qualityNow=Number($("qualityRange").value);$("qualityValue").textContent=qualityNow;$("correctnessValue").textContent=correctness+"/70";$("scoreTotal").textContent=correctness+qualityNow;return{correctness,quality:qualityNow}};
-  document.querySelectorAll("[data-rubric-index]").forEach(input=>input.addEventListener("change",recalc));$("qualityRange").addEventListener("input",recalc);if(manualAuto)$("manualCorrectness")?.addEventListener("input",recalc);
-  $("saveScore").addEventListener("click",async()=>{if(manualAuto){const cv=$("manualCorrectness")?.value;if(cv===""||cv==null||Number.isNaN(Number(cv))){toast("Enter the correctness score first");$("manualCorrectness")?.focus();return;}}const scores=recalc(),checkedNow=[...document.querySelectorAll("[data-rubric-index]")].filter(input=>input.checked).map(input=>Number(input.dataset.rubricIndex));try{const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{checked:checkedNow,quality:scores.quality}})});detailCache.delete(result.id);state.inspectorResult={...result,...updated,output:result.output};await refreshResults();render();renderInspector();toast("Score saved")}catch(error){toast(error.message)}});
-  $("rerunTest").addEventListener("click",()=>{closeModal("inspectorModal");const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")openDocumentResult(result.test_id);else runBenchmarks([result.model_id],[result.test_id])});
+    <div class="score-actions">${(()=>{const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">${fullyAuto?"Override score":"Save score"}</button></div>
+    <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b id="qualityMetaValue">${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Tokens</span><b>${Number(result.usage?.total_tokens||0).toLocaleString()}</b></div></div>`;
+  const recalc=()=>{
+    const correctness=manualScore
+      ?Math.max(0,Math.min(70,Number($("correctnessRange")?.value??baseCorrectness)))
+      :baseCorrectness;
+    const qualityNow=Number($("qualityRange").value);
+    if($("correctnessSliderValue"))$("correctnessSliderValue").textContent=correctness;
+    $("qualityValue").textContent=qualityNow;
+    $("correctnessValue").textContent=correctness+"/70";
+    if($("qualityMetaValue"))$("qualityMetaValue").textContent=qualityNow+"/30";
+    $("scoreTotal").textContent=correctness+qualityNow;
+    return{correctness,quality:qualityNow};
+  };
+  $("qualityRange").addEventListener("input",recalc);
+  if(manualScore)$("correctnessRange")?.addEventListener("input",recalc);
+  $("saveScore").addEventListener("click",async()=>{
+    const scores=recalc();
+    try{
+      const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{quality:scores.quality}})});
+      detailCache.delete(result.id);
+      state.inspectorResult={...result,...updated,output:result.output};
+      await refreshResults();
+      render();
+      renderInspector();
+      toast("Score saved");
+    }catch(error){toast(error.message)}
+  });
+  $("rerunTest")?.addEventListener("click",()=>{
+    const rerunModel=modelById(result.model_id);
+    // Read the picker BEFORE closing the modal (closing unmounts the score panel).
+    const pick=$("rerunReasoning");
+    const level=pick?pick.value:undefined;
+    closeModal("inspectorModal");
+    if(rerunModel&&rerunModel.source==="manual"){openDocumentResult(result.test_id);return;}
+    runBenchmarks([result.model_id],[result.test_id],level===undefined?{}:{reasoningLevel:level});
+  });
 }
 async function downloadCurrentArtifact(){
   const result=state.inspectorResult;if(!result)return;
@@ -1088,7 +1362,7 @@ function exportResults(){
   const quote=value=>`"${String(value??"").replace(/"/g,'""')}"`;
   const rows=[["Model","Model ID","Test","Status","Score","Correctness","Quality","Date","Runtime ms","Prompt tokens","Completion tokens","Cost","Notes"]];
   for(const result of state.results){const model=modelById(result.model_id);rows.push([result.model,model?.openrouter_id||"",result.test,result.status,result.score,result.correctness,result.quality,result.date,result.duration_ms,result.usage?.prompt_tokens,result.usage?.completion_tokens,result.usage?.cost,result.notes])}
-  const csv=rows.map(row=>row.map(quote).join(",")).join("\r\n"),link=document.createElement("a");link.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));link.download="model-proving-ground-results.csv";link.click();URL.revokeObjectURL(link.href);toast(`${state.results.length} results exported`)
+  const csv=rows.map(row=>row.map(quote).join(",")).join("\r\n"),link=document.createElement("a");link.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));link.download="stone-labs-proving-ground-results.csv";link.click();URL.revokeObjectURL(link.href);toast(`${state.results.length} results exported`)
 }
 async function init(){
   try{
@@ -1107,6 +1381,8 @@ async function init(){
 document.querySelectorAll(".nav-btn").forEach(button=>button.addEventListener("click",()=>setView(button.dataset.view)));
 $("addModelBtn").addEventListener("click",openCatalog);$("refreshBtn").addEventListener("click",refreshAll);$("exportBtn").addEventListener("click",exportResults);$("presentBtn").addEventListener("click",()=>document.body.classList.add("presenting"));$("presentExit").addEventListener("click",()=>document.body.classList.remove("presenting"));
 $("mobileMenu").addEventListener("click",()=>document.body.classList.add("sidebar-open"));$("sidebarScrim").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
+$("globalStatus").addEventListener("click",event=>{event.stopPropagation();toggleQueueDrawer()});
+document.addEventListener("click",event=>{if(!state.queueOpen)return;if(event.target.closest(".queue-wrap"))return;toggleQueueDrawer(false)});
 document.querySelectorAll("[data-close]").forEach(button=>button.addEventListener("click",()=>closeModal(button.dataset.close)));
 $("manualResultSave").addEventListener("click",saveManualResult);
 $("manualResultTest").addEventListener("change",updateManualResultHint);
@@ -1115,7 +1391,7 @@ $("catalogSearch").addEventListener("input",renderCatalog);document.querySelecto
 document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEventListener("click",()=>{state.inspectorTab=button.dataset.inspectorTab;renderInspector()}));$("downloadArtifact").addEventListener("click",downloadCurrentArtifact);
 document.addEventListener("click",event=>{const copyBtn=event.target.closest("[data-copy-blueprint]");if(!copyBtn)return;const text=blueprintJson(copyBtn.dataset.copyBlueprint);if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast("Prompt copied as JSON")).catch(()=>fallbackCopy(text));else fallbackCopy(text)});
 window.addEventListener("message",event=>{if(event.data?.__pgArtifactError){const alert=$("runtimeAlert");if(alert){alert.style.display="block";alert.textContent=`Runtime ${event.data.type}: ${event.data.msg}`}}});
-document.addEventListener("keydown",event=>{if(event.key==="Escape"){document.body.classList.remove("presenting","sidebar-open");document.querySelectorAll(".modal-backdrop.open").forEach(modal=>closeModal(modal.id))}});
+document.addEventListener("keydown",event=>{if(event.key==="Escape"){if(state.queueOpen){toggleQueueDrawer(false);return;}document.body.classList.remove("presenting","sidebar-open");document.querySelectorAll(".modal-backdrop.open").forEach(modal=>closeModal(modal.id))}});
 document.addEventListener("click",event=>{if(event.target.closest("button,input,select,textarea,a,.model-card,.test-card"))return;const symbols=["✦","◈","✺","◇","+","⌁"],pop=document.createElement("div");pop.className="pop";pop.textContent=symbols[Math.floor(Math.random()*symbols.length)];pop.style.left=event.clientX-8+"px";pop.style.top=event.clientY-8+"px";pop.style.color=["#e8ff65","#42d7c8","#ff7890","#8b7cff"][Math.floor(Math.random()*4)];document.body.appendChild(pop);setTimeout(()=>pop.remove(),900)});
 init();
 </script>
