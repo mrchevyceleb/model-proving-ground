@@ -1,4 +1,4 @@
-// Model Proving Ground local benchmark server.
+// Stone Labs Proving Ground local benchmark server.
 // Node 22+ with --experimental-sqlite. No dependencies and no build step.
 import http from "http";
 import fs from "fs";
@@ -16,6 +16,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
 const DB_PATH = process.env.PG_DB_PATH || path.join(__dirname, "results.db");
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
+// How many independent jobs may run at once. Items inside one job still run sequentially.
+// Override with PG_JOB_CONCURRENCY. Floor 1, cap 6 so we do not melt OpenRouter quotas.
+const JOB_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.PG_JOB_CONCURRENCY || 3)));
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
@@ -143,11 +146,17 @@ function migrateLegacyResults(){
   }catch(error){ db.exec("ROLLBACK");throw error; }
 }
 migrateLegacyResults();
-// Backfill full auto-scores for Reason/Agent tests that already have correctness
-// but were left on "needs scoring" waiting for a human quality slider.
+// Regrade every completed Reason result with the current deterministic grader so
+// Season 1 carry-forward rows are comparable to new Season 2 runs. Tool-loop rows
+// also regrade when the progress-over-baseline formula version advances.
+const REASON_GRADER_VERSION="season-2-reason-v2";
+const TOOL_LOOP_GRADER_VERSION="tool-loop-baseline-v1";
 function backfillAutoScores(){
   const rows=db.prepare(`SELECT id,test_id,output,correctness,quality,scored,rubric_json,status
-    FROM results WHERE status='complete' AND scored=0 AND test_id IN ('riddle','hardproblem','tool-loop','fake-bug')`).all();
+    FROM results WHERE status='complete' AND (
+      (test_id IN ('riddle','hardproblem') AND output IS NOT NULL AND output!='')
+      OR (test_id IN ('tool-loop','fake-bug') AND (scored=0 OR test_id='tool-loop'))
+    )`).all();
   if(!rows.length) return 0;
   let updated=0;
   db.exec("BEGIN IMMEDIATE");
@@ -160,15 +169,24 @@ function backfillAutoScores(){
       let metadata=null;
       const rubric=parseJson(row.rubric_json,{})||{};
       if(test.grader && row.output){
+        // Idempotent: skip rows already stamped with the current grader version.
+        if(rubric.graderVersion===REASON_GRADER_VERSION && row.scored) continue;
         const graded=gradeReasoningOutput(test, row.output);
         if(graded){
           correctness=graded.correctness;
           checks=graded.checks;
           rubric.reasoning=graded;
+          rubric.graderVersion=REASON_GRADER_VERSION;
         }
       }
       if(test.tier==="agent"){
         metadata=rubric.agent||null;
+        if(row.test_id==="tool-loop"){
+          // Re-run only when the baseline formula is missing or outdated.
+          if(rubric.toolLoopGraderVersion===TOOL_LOOP_GRADER_VERSION && row.scored && metadata) continue;
+        }else if(row.scored){
+          continue;
+        }
         if(!Number.isFinite(correctness) && metadata && Number.isFinite(Number(metadata.correctness))){
           correctness=Number(metadata.correctness);
         }
@@ -176,8 +194,15 @@ function backfillAutoScores(){
       const auto=buildAutoScore(test,{ correctness, checks, metadata });
       if(!auto) continue;
       rubric.autoQuality=auto.autoQuality;
-      db.prepare(`UPDATE results SET correctness=?,corr=?,quality=?,qual=?,score=?,scored=1,rubric_json=? WHERE id=?`)
-        .run(auto.correctness,String(auto.correctness),auto.quality,String(auto.quality),String(auto.score),JSON.stringify(rubric),row.id);
+      if(row.test_id==="tool-loop"){
+        rubric.toolLoopGraderVersion=TOOL_LOOP_GRADER_VERSION;
+        if(metadata && typeof metadata==="object"){
+          metadata={ ...metadata, correctness:auto.correctness };
+          rubric.agent=metadata;
+        }
+      }
+      db.prepare(`UPDATE results SET correctness=?,corr=?,quality=?,qual=?,score=?,scored=1,rubric_json=?,benchmark_version=CASE WHEN test_id IN ('riddle','hardproblem') THEN ? ELSE benchmark_version END WHERE id=?`)
+        .run(auto.correctness,String(auto.correctness),auto.quality,String(auto.quality),String(auto.score),JSON.stringify(rubric),BENCHMARK_VERSION,row.id);
       updated++;
     }
     db.exec("COMMIT");
@@ -446,10 +471,43 @@ async function fetchLocalCatalog(){
 
 const jobs=new Map();
 const jobQueue=[];
-const activeControllers=new Set();
-const activeAgentChildren=new Set();
-let queueRunning=false;
+// Controllers / agent children are scoped per job so Cancel only kills that job.
+const jobControllers=new Map(); // jobId -> Set<AbortController>
+const jobAgentChildren=new Map(); // jobId -> Set<ChildProcess>
+let activeJobCount=0;
 let shuttingDown=false;
+
+function trackController(jobId, controller){
+  if(!jobControllers.has(jobId)) jobControllers.set(jobId, new Set());
+  jobControllers.get(jobId).add(controller);
+}
+function untrackController(jobId, controller){
+  const set=jobControllers.get(jobId);
+  if(!set) return;
+  set.delete(controller);
+  if(!set.size) jobControllers.delete(jobId);
+}
+function trackAgentChild(jobId, child){
+  if(!jobAgentChildren.has(jobId)) jobAgentChildren.set(jobId, new Set());
+  jobAgentChildren.get(jobId).add(child);
+}
+function untrackAgentChild(jobId, child){
+  const set=jobAgentChildren.get(jobId);
+  if(!set) return;
+  set.delete(child);
+  if(!set.size) jobAgentChildren.delete(jobId);
+}
+function abortJobResources(jobId){
+  const controllers=jobControllers.get(jobId);
+  if(controllers) for(const controller of controllers) controller.abort();
+  const children=jobAgentChildren.get(jobId);
+  if(children) for(const child of children) child.kill();
+  jobControllers.delete(jobId);
+  jobAgentChildren.delete(jobId);
+}
+function abortAllJobResources(){
+  for(const jobId of [...jobControllers.keys(), ...jobAgentChildren.keys()]) abortJobResources(jobId);
+}
 
 function publicJob(job){
   return{
@@ -478,15 +536,20 @@ function persistItem(job,item){
 function loadPersistedJob(id){
   const row=db.prepare("SELECT * FROM jobs WHERE id=?").get(id);
   if(!row)return null;
-  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.source,m.color,m.created AS model_created,m.sort_order,m.archived,m.reasoning_level
-    FROM job_items ji JOIN models m ON m.id=ji.model_id WHERE ji.job_id=? ORDER BY ji.position`).all(id);
+  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.source,m.color,m.created AS model_created,m.sort_order,m.archived,m.reasoning_level AS model_reasoning_level,r.reasoning_level AS result_reasoning_level
+    FROM job_items ji
+    JOIN models m ON m.id=ji.model_id
+    JOIN results r ON r.id=ji.result_id
+    WHERE ji.job_id=? ORDER BY ji.position`).all(id);
   const items=[];
   for(const itemRow of itemRows){
     const test=TEST_BY_ID[itemRow.test_id];
     if(!test)continue;
+    // Prefer the snapshotted result effort so a one-off "rerun at high" survives restarts.
+    const reasoningLevel=itemRow.result_reasoning_level||itemRow.model_reasoning_level||null;
     items.push({
       resultId:Number(itemRow.result_id),
-      model:{ id:Number(itemRow.model_id),openrouter_id:itemRow.openrouter_id,display_name:itemRow.display_name,provider:itemRow.provider,source:itemRow.source||"openrouter",color:itemRow.color,created:itemRow.model_created,sort_order:itemRow.sort_order,archived:itemRow.archived,reasoning_level:itemRow.reasoning_level||null },
+      model:{ id:Number(itemRow.model_id),openrouter_id:itemRow.openrouter_id,display_name:itemRow.display_name,provider:itemRow.provider,source:itemRow.source||"openrouter",color:itemRow.color,created:itemRow.model_created,sort_order:itemRow.sort_order,archived:itemRow.archived,reasoning_level:reasoningLevel },
       test,status:itemRow.status,error:itemRow.error||null,started:itemRow.started||null,completed:itemRow.completed||null
     });
   }
@@ -496,9 +559,17 @@ function loadPersistedJob(id){
     cancelRequested:row.status==="cancelling",items
   };
 }
-function createPersistedJob(models,tests,runsPerBuild=1){
+const VALID_REASONING_LEVELS=new Set(["none","minimal","low","medium","high","xhigh"]);
+function normalizeReasoningLevel(level){
+  if(level==null||level==="") return null;
+  const value=String(level).trim().toLowerCase();
+  return VALID_REASONING_LEVELS.has(value)?value:null;
+}
+function createPersistedJob(models,tests,runsPerBuild=1,reasoningOverride=undefined){
   const id=randomUUID(),created=Date.now(),items=[];
   const buildK=Math.max(1,Math.min(Number(runsPerBuild)||1,5));
+  // undefined = use each model's current setting. null/valid string = pin this job to that effort.
+  const forcedReasoning=reasoningOverride===undefined?undefined:normalizeReasoningLevel(reasoningOverride);
   db.exec("BEGIN IMMEDIATE");
   try{
     let total=0;
@@ -507,6 +578,8 @@ function createPersistedJob(models,tests,runsPerBuild=1){
     db.prepare("INSERT INTO jobs(id,status,created,total,done,failed) VALUES(?,?,?,?,0,0)").run(id,"queued",created,total);
     let position=0;
     for(const model of models){
+      const reasoningLevel=forcedReasoning!==undefined?forcedReasoning:(model.reasoning_level||null);
+      const runModel={ ...model, reasoning_level:reasoningLevel };
       for(const test of tests){
         const k=test.category==="Build"?buildK:1;
         for(let runIndex=1; runIndex<=k; runIndex++){
@@ -515,12 +588,12 @@ function createPersistedJob(models,tests,runsPerBuild=1){
             test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total,reasoning_level
           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
             model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
-            test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,runIndex,k,model.reasoning_level||null
+            test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,runIndex,k,reasoningLevel
           );
           const resultId=Number(info.lastInsertRowid);
           db.prepare("INSERT INTO job_items(job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,'queued')")
             .run(id,resultId,model.id,test.id,position++);
-          items.push({ model,test,resultId,runIndex,runTotal:k,status:"queued",error:null,started:null,completed:null });
+          items.push({ model:runModel,test,resultId,runIndex,runTotal:k,status:"queued",error:null,started:null,completed:null });
         }
       }
     }
@@ -763,11 +836,11 @@ function sleep(ms, signal){
   });
 }
 
-async function runSimpleTest(model, test, onProgress){
+async function runSimpleTest(model, test, onProgress, jobId=null){
   const started=Date.now();
   // One parent controller covers every attempt so Cancel still works between retries.
   const controller=new AbortController();
-  activeControllers.add(controller);
+  if(jobId) trackController(jobId, controller);
   const baseMessages = (() => {
     const holdoutPrompt = getHoldoutPrompt(test.id);
     return holdoutPrompt ? [{ role:"user", content:holdoutPrompt }] : buildPromptBlueprint(test.id).messages;
@@ -901,7 +974,7 @@ async function runSimpleTest(model, test, onProgress){
     // Unreachable: loop either returns or throws.
     throw new Error("Provider retry loop exhausted");
   }finally{
-    activeControllers.delete(controller);
+    if(jobId) untrackController(jobId, controller);
   }
 }
 
@@ -913,7 +986,7 @@ function agentChildEnv(){
   env.OPENROUTER_API_KEY=OPENROUTER_KEY;
   return env;
 }
-function runAgentTest(model, test, onProgress){
+function runAgentTest(model, test, onProgress, jobId=null){
   return new Promise((resolve, reject)=>{
     const started=Date.now();
     const endpoint=model.source==="lm-studio"?`${LM_STUDIO_API}/chat/completions`:`${OPENROUTER_API}/chat/completions`;
@@ -924,12 +997,13 @@ function runAgentTest(model, test, onProgress){
       windowsHide:true,
       stdio:["ignore","pipe","pipe"]
     });
-    activeAgentChildren.add(child);
+    if(jobId) trackAgentChild(jobId, child);
     let output="", stderr="", settled=false;
+    const release=()=>{ if(jobId) untrackAgentChild(jobId, child); };
     const timeout=setTimeout(()=>{
       if(settled) return;
       child.kill();
-      activeAgentChildren.delete(child);
+      release();
       settled=true;
       reject(new Error(`Agent test timed out after ${Math.round(AGENT_TEST_TIMEOUT_MS/60000)} minutes`));
     },AGENT_TEST_TIMEOUT_MS);
@@ -952,10 +1026,10 @@ function runAgentTest(model, test, onProgress){
     child.stderr.on("data",chunk=>consume(chunk,true));
     child.on("error",error=>{
       if(settled) return;
-      settled=true; clearTimeout(timeout); activeAgentChildren.delete(child); reject(error);
+      settled=true; clearTimeout(timeout); release(); reject(error);
     });
     child.on("close",code=>{
-      activeAgentChildren.delete(child);
+      release();
       if(settled) return;
       settled=true; clearTimeout(timeout);
       const match=[...output.matchAll(/PG_RESULT_JSON:(\{.*\})\s*$/gm)].at(-1);
@@ -1025,8 +1099,8 @@ function requestJobCancellation(job){
   const wasRunning=job.status==="running";
   job.cancelRequested=true;job.status="cancelling";persistJob(job);
   if(wasRunning){
-    for(const controller of activeControllers)controller.abort();
-    for(const child of activeAgentChildren)child.kill();
+    // Only kill THIS job's in-flight work. Sibling parallel jobs keep running.
+    abortJobResources(job.id);
   }else finalizeCancellation(job);
 }
 async function processJob(job){
@@ -1047,20 +1121,25 @@ async function processJob(job){
         if(Date.now()-lastProgressWrite>1000){persistJob(job);lastProgressWrite=Date.now();}
       };
       const result=item.test.tier==="agent"
-        ?await runAgentTest(item.model,item.test,onProgress)
-        :await runSimpleTest(item.model,item.test,onProgress);
+        ?await runAgentTest(item.model,item.test,onProgress,job.id)
+        :await runSimpleTest(item.model,item.test,onProgress,job.id);
       // Reason + Agent tests are fully auto-scored (correctness + quality).
       const reasoningGrade=item.test.grader && result.output ? gradeReasoningOutput(item.test, result.output) : null;
-      const correctness=Number.isFinite(result.correctness)?result.correctness:(reasoningGrade?reasoningGrade.correctness:null);
+      let correctness=Number.isFinite(result.correctness)?result.correctness:(reasoningGrade?reasoningGrade.correctness:null);
       const autoScore=buildAutoScore(item.test,{
         correctness,
         checks:reasoningGrade?.checks||null,
         metadata:result.metadata||null
       });
+      if(autoScore) correctness=autoScore.correctness;
       item.status="complete";item.completed=Date.now();
-      const runRubric=result.metadata?{agent:result.metadata}:{};
-      if(reasoningGrade) runRubric.reasoning=reasoningGrade;
+      const runRubric=result.metadata?{agent:{...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})}}:{};
+      if(reasoningGrade){
+        runRubric.reasoning=reasoningGrade;
+        runRubric.graderVersion=REASON_GRADER_VERSION;
+      }
       if(autoScore) runRubric.autoQuality=autoScore.autoQuality;
+      if(item.test.id==="tool-loop") runRubric.toolLoopGraderVersion=TOOL_LOOP_GRADER_VERSION;
       if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
       if(result.attempts>1) runRubric.attempts=result.attempts;
       if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
@@ -1109,22 +1188,37 @@ async function processJob(job){
   job.status=job.failed===job.items.length?"error":"complete";job.completed=Date.now();
   persistJob(job);
 }
-async function processQueue(){
-  if(queueRunning||PAUSE_QUEUE)return;
-  queueRunning=true;
-  while(jobQueue.length){
+function processQueue(){
+  if(PAUSE_QUEUE)return;
+  // JS is single-threaded: this while only yields after scheduling promises, so
+  // concurrent processQueue callers cannot double-claim the same job.
+  while(jobQueue.length && activeJobCount < JOB_CONCURRENCY){
     const job=jobQueue.shift();
-    try{await processJob(job);}
-    catch(error){job.status="error";job.error=error.message;job.completed=Date.now();persistJob(job);}
+    if(!job) break;
+    activeJobCount++;
+    // Fire and forget: each job runs independently up to JOB_CONCURRENCY.
+    Promise.resolve()
+      .then(()=>processJob(job))
+      .catch(error=>{
+        job.status="error";
+        job.error=error.message;
+        job.completed=Date.now();
+        persistJob(job);
+      })
+      .finally(()=>{
+        activeJobCount=Math.max(0, activeJobCount-1);
+        abortJobResources(job.id);
+        // Free slot: pull any jobs that arrived while we were full.
+        processQueue();
+      });
   }
-  queueRunning=false;
 }
 
 async function handleApi(req,res,url){
   const pathname=url.pathname;
   try{
     if(req.method==="GET" && pathname==="/api/health"){
-      return sendJson(res,200,{ ok:true, keyConfigured:Boolean(OPENROUTER_KEY), queueRunning, queuedJobs:jobQueue.length, version:BENCHMARK_VERSION, holdout: holdoutsActive() ? activeSeasonMeta() : null });
+      return sendJson(res,200,{ ok:true, keyConfigured:Boolean(OPENROUTER_KEY), queueRunning:activeJobCount>0, activeJobs:activeJobCount, jobConcurrency:JOB_CONCURRENCY, queuedJobs:jobQueue.length, version:BENCHMARK_VERSION, holdout: holdoutsActive() ? activeSeasonMeta() : null });
     }
     if(req.method==="GET" && pathname==="/api/config"){
       return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null });
@@ -1205,6 +1299,7 @@ async function handleApi(req,res,url){
       if(!model) return sendJson(res,404,{ error:"model not found" });
       const updates=[]; const values=[];
       if(body.displayName!=null){ updates.push("display_name=?"); values.push(String(body.displayName).trim().slice(0,100)); }
+      if(body.provider!=null){ updates.push("provider=?"); values.push(String(body.provider).trim().slice(0,60)||"Manual"); }
       if(body.color!=null){ updates.push("color=?"); values.push(String(body.color).slice(0,20)); }
       if(body.sortOrder!=null){ updates.push("sort_order=?"); values.push(clampInt(body.sortOrder,0,10000)); }
       if(body.reasoningLevel!==undefined){
@@ -1216,10 +1311,23 @@ async function handleApi(req,res,url){
       return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(model.id));
     }
     if(match && req.method==="DELETE"){
-      const model=getModel(match[1]);
+      // Include already-archived rows so delete is idempotent (stale UI / double-click).
+      const model=db.prepare("SELECT * FROM models WHERE id=?").get(Number(match[1]));
       if(!model) return sendJson(res,404,{ error:"model not found" });
+      const hard=url.searchParams.get("hard")==="1" || url.searchParams.get("purge")==="1";
+      if(hard){
+        // Full purge: drop this model's results, queue items, then the roster row.
+        db.exec("BEGIN IMMEDIATE");
+        try{
+          db.prepare("DELETE FROM job_items WHERE model_id=?").run(model.id);
+          db.prepare("DELETE FROM results WHERE model_id=?").run(model.id);
+          db.prepare("DELETE FROM models WHERE id=?").run(model.id);
+          db.exec("COMMIT");
+        }catch(error){ db.exec("ROLLBACK"); throw error; }
+        return sendJson(res,200,{ ok:true, purged:true, id:model.id });
+      }
       db.prepare("UPDATE models SET archived=1 WHERE id=?").run(model.id);
-      return sendJson(res,200,{ ok:true });
+      return sendJson(res,200,{ ok:true, archived:true, id:model.id });
     }
     if(req.method==="POST" && pathname==="/api/results"){
       const body=await readBody(req,5_000_000);
@@ -1233,11 +1341,49 @@ async function handleApi(req,res,url){
       if(output.length>4_000_000) return sendJson(res,400,{ error:"Output is too large (4 MB max)" });
       const now=Date.now(),cost=Number(body.cost);
       const durationMs=clampInt(body.durationMs,0,Number.MAX_SAFE_INTEGER);
-      const correctness=clampInt(body.correctness,0,70);
+      let correctness=clampInt(body.correctness,0,70);
+      let quality=clampInt(body.quality,0,30);
       const usage={cost:Number.isFinite(cost)&&cost>0?cost:null};
-      const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed,reasoning_level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,"complete",durationMs,JSON.stringify(usage),String(body.notes||"").slice(0,4000),BENCHMARK_VERSION,"manual",now,now,model.reasoning_level||null);
-      if(correctness!=null) db.prepare("UPDATE results SET correctness=? WHERE id=?").run(correctness,Number(info.lastInsertRowid));
+      const notes=String(body.notes||"").slice(0,4000);
+      const rubric={};
+      if(body.agentMeta && typeof body.agentMeta==="object") rubric.agent=body.agentMeta;
+      // Auto-grade Reason tests on document/self-run submit so Pi entries score immediately.
+      const wantAuto=body.autoScore!==false;
+      let reasoningGrade=null;
+      if(wantAuto && test.grader && output){
+        reasoningGrade=gradeReasoningOutput(test, output);
+        if(reasoningGrade){
+          correctness=reasoningGrade.correctness;
+          rubric.reasoning=reasoningGrade;
+          rubric.graderVersion=REASON_GRADER_VERSION;
+        }
+      }
+      const auto=wantAuto ? buildAutoScore(test,{
+        correctness,
+        checks:reasoningGrade?.checks||null,
+        metadata:rubric.agent||null
+      }) : null;
+      if(auto){
+        correctness=auto.correctness;
+        quality=auto.quality;
+        rubric.autoQuality=auto.autoQuality;
+      }else if(quality==null && correctness!=null && body.quality!=null){
+        quality=clampInt(body.quality,0,30);
+      }
+      // If caller provided both scores explicitly, honor them for Build / overrides.
+      if(body.correctness!=null && body.quality!=null && body.autoScore===false){
+        correctness=clampInt(body.correctness,0,70);
+        quality=clampInt(body.quality,0,30);
+      }
+      const scored=correctness!=null && quality!=null ? 1 : 0;
+      const score=scored ? String(Number(correctness)+Number(quality)) : "";
+      const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed,reasoning_level,correctness,quality,corr,qual,score,scored,rubric_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(
+          model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,"complete",durationMs,
+          JSON.stringify(usage),notes,BENCHMARK_VERSION,"manual",now,now,model.reasoning_level||null,
+          correctness,quality,correctness!=null?String(correctness):"",quality!=null?String(quality):"",score,scored,
+          Object.keys(rubric).length?JSON.stringify(rubric):null
+        );
       return sendJson(res,201,publicResult(db.prepare("SELECT * FROM results WHERE id=?").get(Number(info.lastInsertRowid)),true));
     }
     if(req.method==="GET" && pathname==="/api/results"){
@@ -1317,7 +1463,12 @@ async function handleApi(req,res,url){
       const tests=requested.map(id=>TEST_BY_ID[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
       const buildRuns=Math.max(1,Math.min(Number(body.buildRuns)||1,5));
-      const job=createPersistedJob(models,tests,buildRuns);
+      // Optional one-off thinking override for this job only (does not change model default).
+      const reasoningOverride=body.reasoningLevel===undefined?undefined:body.reasoningLevel;
+      if(reasoningOverride!==undefined && reasoningOverride!==null && reasoningOverride!=="" && !normalizeReasoningLevel(reasoningOverride)){
+        return sendJson(res,400,{ error:"Invalid reasoningLevel. Use none|minimal|low|medium|high|xhigh or empty for default." });
+      }
+      const job=createPersistedJob(models,tests,buildRuns,reasoningOverride);
       jobs.set(job.id,job);jobQueue.push(job);processQueue();
       return sendJson(res,202,publicJob(job));
     }
@@ -1370,7 +1521,7 @@ const server=http.createServer(async(req,res)=>{
 server.listen(PORT,"127.0.0.1",()=>{
   const address=server.address();
   const actualPort=typeof address==="object" ? address.port : PORT;
-  console.log("\n  MODEL PROVING GROUND · BENCHMARK STUDIO");
+  console.log("\n  STONE LABS PROVING GROUND");
   console.log(`  Open:       http://localhost:${actualPort}`);
   console.log(`  Results DB: ${DB_PATH}`);
   console.log(`  OpenRouter: ${OPENROUTER_KEY ? "ready" : "key missing"}`);
@@ -1384,8 +1535,7 @@ server.listen(PORT,"127.0.0.1",()=>{
 function shutdown(){
   if(shuttingDown)return;
   shuttingDown=true;
-  for(const controller of activeControllers)controller.abort();
-  for(const child of activeAgentChildren)child.kill();
+  abortAllJobResources();
   for(const child of activeOpenScadChildren)terminateProcessTree(child);
   try{
     db.exec("BEGIN IMMEDIATE");
