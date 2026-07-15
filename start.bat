@@ -1,9 +1,9 @@
 @echo off
 setlocal
-title Model Proving Ground - Benchmark Studio
+title Stone Labs Proving Ground
 cd /d "%~dp0"
 echo.
-echo   MODEL PROVING GROUND - BENCHMARK STUDIO
+echo   STONE LABS PROVING GROUND
 echo   Starting the local runner at http://localhost:8777 ...
 echo.
 node --experimental-sqlite server.mjs

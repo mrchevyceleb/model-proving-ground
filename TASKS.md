@@ -1,4 +1,4 @@
-# Model Proving Ground Build
+# Stone Labs Proving Ground Build
 
 ## Benchmark engine
 - [x] Centralize the seven benchmark definitions

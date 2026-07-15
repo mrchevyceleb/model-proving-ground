@@ -1,6 +1,6 @@
-# Model Proving Ground
+# Stone Labs Proving Ground
 
-A local, repeatable benchmarking studio for open AI models. Add a model from the live OpenRouter catalog, run the same eight-test battery, inspect every artifact, score it on a fixed 100-point rubric, and compare models side by side.
+A local, repeatable benchmarking studio for open AI models. Add a model from the live OpenRouter catalog, run the same nine-test battery, inspect every artifact, score it on a fixed 100-point rubric, and compare models side by side.
 
 The studio is intentionally lightweight. There is no framework, bundler, or build step. The interface is one self-contained `tester.html` file backed by a small Node server and SQLite database.
 
@@ -26,14 +26,34 @@ Requirements:
 1. Select **+** beside Model roster.
 2. Choose **OpenRouter catalog** for hosted models, or **LM Studio local** to discover models available in LM Studio.
 3. Select the model in the left sidebar. For local models, make sure the model is loaded in LM Studio before running it.
-4. Run one test, or choose **Run all 8 tests**.
+4. Run one test, or choose **Run all 9 tests**. Existing Season 1 models can use **Run GridForge only** so tests 1–8 are not repeated.
 5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart.
 6. Open completed test cards to inspect artifacts and apply the 70/30 scorecard.
 7. Mark two or more models for **Compare** to see score shapes and outputs side by side.
 8. Use **Ranks** for the season leaderboard.
 9. Select **Present** for a clean video-friendly view.
 
-## The eight tests
+## Pi slash prompt (`/model-test`)
+
+From **any Pi session**, drive a specimen through the battery while the chat agent monitors:
+
+```text
+/model-test muse spark
+/model-test glm 5.2 reasoning=xhigh
+/model-test sol missing
+```
+
+- Fuzzy-matches the target from Pi `models.json`
+- Runs `scripts/mpg-drive.mjs` (direct provider API, no specimen subagents)
+- Submits results into the local studio as a monitored Manual card
+- Reason/Agent auto-score; Build waits for human scoring
+
+```text
+npm run drive -- --list "muse"
+npm run drive -- --model "muse spark" --reasoning xhigh
+```
+
+## The nine tests
 
 | # | Test | Tier | Capability portrait |
 |---|---|---|---|
@@ -45,6 +65,7 @@ Requirements:
 | 6 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |
 | 7 | Tool Endurance | Agent | Multi-file repo navigation, tool use, recovery, and goal retention |
 | 8 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy |
+| 9 | GridForge | Simple | Spreadsheet parser, formulas, dependency graph, cycle detection, recalculation, and live visualization |
 
 The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs).
 
@@ -55,17 +76,17 @@ Every test uses the same 0 to 100 structure:
 - **Correctness, 0 to 70:** objective requirements and behavior
 - **Quality, 0 to 30:** craft, rigor, recovery, clarity, and polish
 
-The two agent tests receive deterministic correctness scores from hidden fixture graders. Quality remains a human judgment. A model receives an official leaderboard average only when all eight tests are scored.
+The two Reason and two Agent tests are fully auto-scored from deterministic graders and telemetry. Build artifacts use the visible 70/30 rubric. A model receives an official Season 2 leaderboard average only when all nine tests are scored. Prior results carry forward, so existing models only need GridForge run and scored.
 
 ## Views
 
 ### Workbench
 
-The active model, suite progress, spend, runtime, and all eight test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls. Printable Object results have a **Download STL** button that converts the generated OpenSCAD server-side into a Bambu Studio-ready `.stl` file. Set `OPENSCAD_PATH` if OpenSCAD is not installed in its standard location.
+The active model, suite progress, spend, runtime, and all nine test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls. Printable Object results have a **Download STL** button that converts the generated OpenSCAD server-side into a Bambu Studio-ready `.stl` file. Set `OPENSCAD_PATH` if OpenSCAD is not installed in its standard location.
 
 ### Compare
 
-Two to four selected models plotted on the same eight-axis radar chart, with a score matrix and synchronized artifact wall for test-by-test output review.
+Two to four selected models plotted on the same nine-axis radar chart, with a score matrix and synchronized artifact wall for test-by-test output review.
 
 ### Ranks
 
@@ -101,7 +122,7 @@ The model roster and ordering also live in SQLite. Each pinned model records whe
 - The trusted agent driver receives only the OpenRouter key plus OS essentials. Evaluator subprocesses receive a smaller allowlist with no API keys or unrelated credentials.
 - The VM evaluator is a strong local boundary for this fixed JavaScript fixture, but Node itself does not describe `node:vm` as a formal operating-system sandbox. Use a VM/container as an additional layer when testing intentionally hostile models.
 
-## Completed proving run
+## Legacy completed proving run (pre-Season 2)
 
 On July 9, 2026, the full battery was run and scored for two inexpensive OpenRouter models:
 
@@ -125,7 +146,7 @@ UI changes must also be tested against the served studio with Playwright. The se
 
 - **`tester.html`**: complete benchmark studio UI
 - **`server.mjs`**: static server, SQLite APIs, OpenRouter and LM Studio-compatible proxies, and durable AFK job queue
-- **`benchmark-config.mjs`**: canonical eight-test battery
+- **`benchmark-config.mjs`**: canonical nine-test battery
 - **`agent-runner.mjs`**: file-tool agent loop and deterministic agent graders
 - **`sandbox-evaluator.mjs`**: restricted VM evaluator for model-authored fixture code
 - **`fixtures/`**: hidden-answer agent test fixtures
