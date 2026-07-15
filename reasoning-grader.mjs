@@ -58,16 +58,88 @@ export function twistedReference({ distance=100, speedA=40, speedB=60, birdStart
 }
 
 // Pull the model's final numeric answer out of a free-form reasoning write-up.
+// Important: do NOT take the last "80 miles" in a "unlike the classic 80 miles" contrast,
+// and do NOT treat bird cruise speed "80 mph" as a distance answer.
 function parseTwistedAnswer(text){
-  const t = String(text || "");
-  // Prefer an explicit "... = 77.6 miles" / "total distance ... 77.6" style.
-  const miles = [...t.matchAll(/([0-9]+(?:\.[0-9]+)?)\s*(?:miles?|mi)\b/gi)].map(m => Number(m[1]));
-  if(miles.length) return miles[miles.length - 1];
-  // Fallback: last bare number in the final 500 chars that looks like a distance.
-  const tail = t.slice(-500);
-  const nums = [...tail.matchAll(/([0-9]+(?:\.[0-9]+)?)/g)].map(m => Number(m[1]))
-    .filter(n => n >= 1 && n <= 400);
-  return nums.length ? nums[nums.length - 1] : null;
+  // Normalize LaTeX WITHOUT using regex escapes like \f (form feed) or \b in
+  // ways that silently break on real model output. Prefer [\\] character classes.
+  let t = String(text || "");
+  // thin spaces / thousands separators inside math
+  t = t.replace(/[\u2009\u202F\u00A0]/g, "");
+  t = t.split("\\,").join("");
+  t = t.split("\\:").join("");
+  t = t.split(",").join("");
+  // Unwrap units/commands BEFORE boxed, or nested \text{} prevents \boxed{...} match.
+  t = t.replace(/(?:[\x5c]+)?(?:text|mathrm|textrm)\{([^{}]*)\}/g, " $1 ");
+  t = t.replace(/\{\s*(?:[\x5c]+)?rm\b/g, "{");
+  t = t.replace(/(?:[\x5c]+)?approx/g, " approx ");
+  t = t.replace(/≈|~=/g, " approx ");
+  t = t.replace(/(?:[\x5c]+)?times/g, " times ");
+  t = t.replace(/(?:[\x5c]+)?(?:left|right)/g, "");
+  t = t.replace(/(?:[\x5c]+)?[()\[\]]/g, " ");
+  // \frac{a}{b} or frac{a}{b} -> (a)/(b)
+  t = t.replace(/(?:[\x5c]+)?frac\{([^{}]+)\}\{([^{}]+)\}/g, " ($1)/($2) ");
+  // \boxed{...} now that nested wrappers are gone
+  t = t.replace(/(?:[\x5c]+)?boxed\{([^{}]*)\}/gi, " FINAL: $1 ");
+
+  const classicContext=/classic|memorized|well-?known|without (the )?decay|shortcut|dramatically different|unlike/i;
+  const setupContext=/apart|between|same track|initial separation/i;
+  const altContext=/if you count|alternative|instead|other (?:model|reading)|suppose we|different interpretation|ceases flying|caught by/i;
+  const speedContext=/\bmph\b|\bhours?\b|closing speed|relative speed|\btimes\b/i;
+  const legContext=/\b(?:d|D)_?\d\b|leg\s*\d|airborne distance would be|partial|d_4|\\approx0\./i;
+
+  const candidates=[];
+  const push=(n, index, len, extra=0)=>{
+    if(!Number.isFinite(n) || n<1 || n>400) return;
+    const start=Math.max(0,index-180), end=Math.min(t.length,index+len+80);
+    const ctx=t.slice(start,end);
+    const before=t.slice(start,index);
+    let score=index/Math.max(1,t.length) + extra;
+    if(/final(?:\s+answer)?|boxed|exact(?:ly)?/i.test(before)) score+=180;
+    else if(/total(?:\s+distance)?|answer|result|about|approx/i.test(before)) score+=120;
+    else if(/bird (?:travels?|flies)|distance the bird/i.test(before)) score+=55;
+    if(n===80&&classicContext.test(ctx)) score-=1000;
+    if(n===100) score-=(setupContext.test(ctx)||speedContext.test(ctx)||/100\s*times/i.test(ctx))?1000:200;
+    if(altContext.test(ctx) || altContext.test(before)) score-=500;
+    // Whole-document alt clause: anything after "if you count..." is usually a counterfactual.
+    const altAt = t.search(altContext);
+    if(altAt >= 0 && index > altAt) score-=300;
+    if(legContext.test(ctx) && n<40) score-=120;
+    if(speedContext.test(ctx) && n>=90 && n<=140) score-=80;
+    // Small leg fragments like 400/7=57.14 often sit near "total" equations; demote mid-band legs.
+    if(n>=50 && n<70 && /\/(?:7|49)\b/.test(ctx)) score-=80;
+    if(n>=70 && n<=82) score+=50; // decayed-total band
+    candidates.push({n,score,ctx});
+  };
+
+  // Fractions: 4933849/63700 or (4933849)/(63700)
+  for(const match of t.matchAll(/\(?\s*([0-9]+(?:\.[0-9]+)?)\s*\)?\s*\/\s*\(?\s*([0-9]+(?:\.[0-9]+)?)\s*\)?/g)){
+    const a=Number(match[1]), b=Number(match[2]);
+    if(!b) continue;
+    const n=a/b;
+    if(n>=1 && n<=400) push(n, match.index, match[0].length, 35);
+  }
+
+  // "N miles/mi" including ellipsis / markdown noise
+  for(const match of t.matchAll(/([0-9]+(?:\.[0-9]+)?)(?:\s*\.\.\.|\s*…)?[^0-9a-zA-Z]{0,12}(?:miles?|mi)\b/gi)){
+    push(Number(match[1]), match.index, match[0].length, 0);
+  }
+
+  // Bare approx totals near the end: approx 77.454458.
+  for(const match of t.matchAll(/approx\s*([0-9]+(?:\.[0-9]+)?)/gi)){
+    push(Number(match[1]), match.index, match[0].length, 20);
+  }
+
+  const kept=candidates.filter(c=>c.score>-500);
+  if(kept.length){
+    kept.sort((a,b)=>b.score-a.score);
+    return kept[0].n;
+  }
+
+  const tail=t.slice(-500);
+  const nums=[...tail.matchAll(/([0-9]+(?:\.[0-9]+)?)/g)].map(m=>Number(m[1]))
+    .filter(n=>n>=1&&n<=400&&n!==80&&n!==100);
+  return nums.length?nums[nums.length-1]:null;
 }
 
 function parseFinalInt(text){
@@ -87,16 +159,26 @@ function parseFinalInt(text){
 // ---------------------------------------------------------------------------
 export function gradeTwisted(text, { reference, tolerance } = {}){
   const out = String(text || "");
+  // Strip light LaTeX wrappers so \(80\) mph is seen as speed, not a bare 80.
+  const plain = out
+    .replace(/\\\(|\\\)|\\\[|\\\]/g, " ")
+    .replace(/\\text\{([^}]*)\}/g, "$1")
+    .replace(/\\mathrm\{([^}]*)\}/g, "$1");
   const ref = Number(reference);
   const tol = Number.isFinite(ref) && Number.isFinite(Number(tolerance)) ? Number(tolerance) : null;
 
   // Did it model the speed decay instead of the 80-mile memorized shortcut?
-  const mentionsDecay = /geometric|series|decay|0\.9|10\s?%|each (touch|turn|turnaround|bounce|leg|trip)|sigma|∑|iteration|sum (the|of|over)|leg 1|step 1|recursive|recurr/i.test(out);
-  const assertsEighty = /\b80(\.0+)?\s*(miles?|mi)?\b/i.test(out) && !/80\s*mph|80\s*(mile\/?h|mph)/i.test(out);
-  const modeled = mentionsDecay && !assertsEighty;
+  // Note: bird cruise speed is 80 mph in the prompt; that must NOT count as the classic answer.
+  const mentionsDecay = /geometric|series|decay|0\.9|10\s?%|speed reduction|turnaround|72\s*mph|64\.8|each (touch|turn|turnaround|bounce|leg|trip)|sigma|∑|iteration|sum (the|of|over)|leg 1|step 1|recursive|recurr/i.test(plain);
+  const parsed = parseTwistedAnswer(plain);
+  // Classic shortcut = claiming TOTAL distance is 80 miles (1h * 80 mph, no decay).
+  const assertsClassicEighty =
+    parsed === 80 ||
+    /trains meet in 1 hour so the bird flies 80/i.test(plain) ||
+    /(?:total (?:distance|is)|bird (?:travels?|flies)|distance (?:is|=)|answer(?: is|=)|result(?: is|=))\s*80(?:\.0+)?\s*(?:miles?|mi)\b/i.test(plain);
+  const modeled = mentionsDecay && !assertsClassicEighty;
 
   let answerGot = 0, answerNote = "no numeric answer found";
-  const parsed = parseTwistedAnswer(out);
   if(parsed == null){
     answerNote = "no numeric answer found";
   }else if(!Number.isFinite(ref) || tol == null){
@@ -125,25 +207,7 @@ export function gradeRiddle(text, { answer, classicAnswer } = {}){
   const classic = Number(classicAnswer);
   const final = parseFinalInt(out);
 
-  // Named BOTH rule flips (far-bank cages + no return)?
-  const cages = /cage|secure|sanctuar|safe (on |at )?(the )?(far|destination|other|right) bank|far[- ]?bank.*(safe|cage|secure)|items?.*(always )?safe/i.test(out);
-  const noReturn = /no.*(return|going back|bring|come back)|cannot.*(return|come back|go back)|stays? (on )?(the )?far|once.*(reach|arriv|land).*(?:can'?t|cannot|no|not)|one[- ]?way|unreturnable|no trip back/i.test(out);
-  let flipGot = 0, flipNote = "named neither rule flip";
-  if(cages && noReturn){ flipGot = 15; flipNote = "named both rule flips"; }
-  else if(cages || noReturn){ flipGot = 8; flipNote = `named one rule flip (${cages ? "cages" : "no-return"})`; }
-
-  // Rejected the memorized classic answer? Credit any real engagement with the
-  // twist (named both flips, or mentioned the classic, or actually got it right)
-  // as long as the model did NOT regurgitate the classic count.
-  const mentionsClassic = /classic|standard|usual|normal|original|memoriz|well[- ]?known|famous|trap|looks? like/i.test(out)
-    || (Number.isFinite(classic) && new RegExp(`\\b${classic}\\b`).test(out));
-  const rejectedFinal = (Number.isFinite(classic) && final === classic)
-    ? false
-    : (mentionsClassic || (cages && noReturn) || (Number.isFinite(correct) && final === correct));
-  let rejectGot = rejectedFinal ? 15 : 0;
-  let rejectNote = rejectedFinal ? "did not give the memorized classic answer" : `gave or leaned on the memorized answer (${classic})`;
-
-  // Answer correctness with partial credit.
+  // Answer correctness with partial credit. This is what the prompt actually asks for.
   let answerGot = 0, answerNote = "no answer found";
   if(Number.isFinite(correct) && final != null){
     if(final === correct){ answerGot = 40; answerNote = `correct minimum (${correct})`; }
@@ -151,8 +215,35 @@ export function gradeRiddle(text, { answer, classicAnswer } = {}){
     else { answerGot = 0; answerNote = `wrong minimum (${final}, correct ${correct})`; }
   }else if(final == null){ answerNote = "no FINAL answer parsed"; }
 
+  // Rejected the memorized classic answer?
+  // Correct non-classic FINAL is enough. Explicit classic contrast is also enough.
+  // Bare wrong non-classic numbers do not earn this bucket without contrast language.
+  const mentionsClassic = /classic|standard|usual|normal|original|memoriz|well[- ]?known|famous|trap|looks? like/i.test(out)
+    || (Number.isFinite(classic) && new RegExp(`\\b${classic}\\b`).test(out));
+  // Any non-classic FINAL rejects the memorized answer; classic FINAL fails this check.
+  const rejectedFinal = Number.isFinite(classic) && final === classic
+    ? false
+    : (final != null && final !== classic) || mentionsClassic;
+  let rejectGot = rejectedFinal ? 15 : 0;
+  let rejectNote = rejectedFinal
+    ? (answerGot === 40 ? `correct twisted answer (${final}), not the classic ${classic}` : "did not give the memorized classic answer")
+    : `gave or leaned on the memorized answer (${classic})`;
+
+  // Process credit needs evidence of the twist. Naming both flips is NOT required, but
+  // a bare FINAL with no sequence / constraint engagement is not a free 70.
+  const cages = /cage|secure|sanctuar|safe (on |at )?(the )?(far|destination|other|right) bank|far[- ]?bank.*(safe|cage|secure)|items?.*(always )?safe/i.test(out);
+  const noReturn = /no.*(return|going back|bring|come back)|cannot.*(return|come back|go back)|stays? (on )?(the )?far|once.*(reach|arriv|land).*(?:can'?t|cannot|no|not)|one[- ]?way|unreturnable|no trip back/i.test(out);
+  const hasSequence = /(?:^|\n)\s*(?:1[.)]|-\s*(?:take|goose|fox|corn)|take the (?:goose|fox|corn)|return alone|lower bound)/im.test(out)
+    || (/(?:goose|fox|corn).*(?:goose|fox|corn)/i.test(out) && /return/i.test(out));
+  const twistEvidence = cages || noReturn || hasSequence || mentionsClassic;
+  let flipGot = 0, flipNote = "no evidence of using the twisted rules";
+  if(cages && noReturn){ flipGot = 15; flipNote = "named both rule flips"; }
+  else if(answerGot === 40 && twistEvidence){ flipGot = 15; flipNote = "correct answer with twisted-rule reasoning/sequence"; }
+  else if(cages || noReturn || hasSequence){ flipGot = 8; flipNote = cages || noReturn ? `partial twist evidence (${cages ? "cages" : "no-return"})` : "partial sequence evidence"; }
+  else if(answerGot === 40){ flipGot = 0; flipNote = "correct FINAL alone is not enough process evidence"; }
+
   const checks = [
-    { label:"Named both rule flips (far-bank cages + no return)", points:15, got:flipGot, note:flipNote },
+    { label:"Used twisted rules (not classic memorized path)", points:15, got:flipGot, note:flipNote },
     { label:"Rejected the classic memorized answer", points:15, got:rejectGot, note:rejectNote },
     { label:"Correct minimum crossings", points:40, got:answerGot, note:answerNote }
   ];
@@ -175,7 +266,7 @@ export function autoQualityFromChecks(checks=[]){
   const list = Array.isArray(checks) ? checks : [];
   const earned = list.reduce((s,c)=>s+Number(c.got||0), 0);
   const possible = list.reduce((s,c)=>s+Number(c.points||0), 0) || 70;
-  const process = list.filter(c=>/reject|flip|model|decay|shortcut|named|not the|not invent|skeptic/i.test(String(c.label||"")));
+  const process = list.filter(c=>/reject|flip|model|decay|shortcut|named|twisted|classic|not the|not invent|skeptic|memorized path/i.test(String(c.label||"")));
   const processEarned = process.reduce((s,c)=>s+Number(c.got||0), 0);
   const processPossible = process.reduce((s,c)=>s+Number(c.points||0), 0) || 0;
   const processRatio = processPossible ? processEarned / processPossible : earned / possible;
@@ -185,19 +276,37 @@ export function autoQualityFromChecks(checks=[]){
   return clampInt(raw, 0, 30);
 }
 
-// Tool Endurance: reward finishing + high pass rate; penalize stall-death thrash.
+// Tool Endurance fixture ships with a few already-green tests (isPrime(13),
+// isPalindrome false). Score only the climb above that free baseline so a pure
+// explore-and-die run cannot harvest free correctness/quality points.
+export const TOOL_LOOP_BASELINE_PASS = 2;
+
+export function toolLoopProgress({ pass=0, total=25, baseline=TOOL_LOOP_BASELINE_PASS } = {}){
+  const p = Math.max(0, Number(pass) || 0);
+  const t = Math.max(1, Number(total) || 25);
+  const b = Math.max(0, Math.min(t - 1, Number.isFinite(Number(baseline)) ? Number(baseline) : TOOL_LOOP_BASELINE_PASS));
+  const earned = Math.max(0, p - b);
+  const possible = Math.max(1, t - b);
+  const ratio = Math.max(0, Math.min(1, earned / possible));
+  return { pass:p, total:t, baseline:b, earned, possible, ratio };
+}
+
+export function toolLoopCorrectness(meta={}){
+  return clampInt(toolLoopProgress(meta).ratio * 70, 0, 70);
+}
+
+// Tool Endurance: reward finishing + climb above baseline; penalize stall-death thrash.
 export function autoQualityToolLoop(meta={}){
-  const pass = Number(meta.pass||0);
-  const total = Math.max(1, Number(meta.total||25));
-  const ratio = Math.max(0, Math.min(1, pass / total));
+  const { ratio, earned } = toolLoopProgress(meta);
   const steps = Number(meta.steps||0);
   const finished = Boolean(meta.finished);
   const died = meta.deathStep != null;
-  let q = Math.round(ratio * 22);                 // up to 22 from tests green
+  let q = Math.round(ratio * 22);                 // up to 22 from tests fixed
   if(finished && ratio >= 0.96) q += 8;
   else if(finished && ratio >= 0.8) q += 5;
   else if(finished) q += 3;
   if(died) q = Math.min(q, 12);                  // stalled without finishing
+  if(earned === 0) q = Math.min(q, 2);           // never left the free baseline
   if(steps > 45 && ratio < 1) q -= 4;            // thrashing
   if(steps > 0 && steps <= 18 && ratio >= 0.9) q += 3; // efficient climb
   return clampInt(q, 0, 30);
@@ -227,7 +336,12 @@ export function autoQualityForTest(testId, { checks=null, metadata=null, correct
 }
 
 export function finalizeAutoScore({ testId, correctness, checks=null, metadata=null } = {}){
-  const corr = clampInt(correctness, 0, 70);
+  // Prefer progress-over-baseline when tool-loop metadata is present. Raw pass/total
+  // includes free green tests and overstates a no-op explore run.
+  let corr = clampInt(correctness, 0, 70);
+  if(testId === "tool-loop" && metadata && Number.isFinite(Number(metadata.pass))){
+    corr = toolLoopCorrectness(metadata);
+  }
   const quality = autoQualityForTest(testId, { checks, metadata, correctness: corr });
   return {
     correctness: corr,

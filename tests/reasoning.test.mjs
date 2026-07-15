@@ -38,12 +38,37 @@ test("riddle: perfect reasoning scores 70, memorized 7 scores 0", () => {
   assert.equal(memorized.correctness, 0);
 });
 
+test("riddle: correct FINAL does not require naming both flips", () => {
+  // Prompt only asks for brief reasoning + FINAL. Sol-style answers that get 5 with a
+  // valid sequence should score full correctness even if they only mention cages.
+  const solStyle = gradeRiddle(
+    [
+      "Lower bound is five crossings.",
+      "1. goose 2. return 3. fox 4. return 5. corn",
+      "Far-bank cages keep delivered items safe.",
+      "FINAL: 5"
+    ].join("\n"),
+    { answer: 5, classicAnswer: 7 }
+  );
+  assert.equal(solStyle.correctness, 70, JSON.stringify(solStyle.checks));
+  assert.equal(solStyle.checks[0].got, 15);
+  assert.equal(solStyle.checks[2].got, 40);
+});
+
+test("riddle: bare FINAL:5 without process evidence is not a free 70", () => {
+  const bare = gradeRiddle("FINAL: 5", { answer: 5, classicAnswer: 7 });
+  assert.equal(bare.checks[2].got, 40);
+  assert.equal(bare.checks[1].got, 15);
+  assert.equal(bare.checks[0].got, 0);
+  assert.equal(bare.correctness, 55);
+});
+
 test("riddle: off-by-one earns partial credit on the answer check", () => {
   const off = gradeRiddle(
     "Far bank has secure cages and items cannot return. Optimal path is 5 crossings.\nFINAL: 6",
     { answer: 5, classicAnswer: 7 }
   );
-  // both flips (15) + rejected classic (15) + off-by-one answer (20) = 50
+  // both flips via keywords (15) + rejected classic (15) + off-by-one answer (20) = 50
   assert.equal(off.correctness, 50);
 });
 
@@ -56,6 +81,61 @@ test("twisted: geometric model + reference answer scores 70; 80-mile shortcut sc
   assert.equal(good.correctness, 70);
   const shortcut = gradeTwisted("Trains meet in 1 hour so the bird flies 80 miles.", { reference: ref.total, tolerance: 1.5 });
   assert.ok(shortcut.correctness < 40);
+});
+
+test("twisted: LaTeX 80 mph bird speed is not the classic 80-mile shortcut", () => {
+  // GPT Sol-style writeups use \(80\) mph for cruise speed and still model decay to ~77.45 mi.
+  // The old grader false-negatived those as "asserted classic 80".
+  const ref = twistedReference();
+  const solStyle = [
+    "The bird initially flies at \\(80\\) mph. Closing speed 80+60=140 mph.",
+    "After the first turnaround 80(0.9)=72 mph, then 64.8, then 58.32 mph (10% speed reduction each touch).",
+    `Total distance D \\approx ${ref.total.toFixed(3)} miles.`
+  ].join("\n");
+  const grade = gradeTwisted(solStyle, { reference: ref.total, tolerance: 1.5 });
+  assert.equal(grade.correctness, 70, JSON.stringify(grade.checks));
+  assert.equal(grade.checks[0].got, 35);
+  assert.equal(grade.checks[1].got, 35);
+});
+
+test("twisted: contrasting the classic 80 miles does not steal the real answer", () => {
+  const ref = twistedReference();
+  const writeup = [
+    "Leg speeds 80, 72, 64.8 with 10% decay each turnaround.",
+    `The answer is **≈ ${ref.total.toFixed(2)} miles** — dramatically different from the classic answer of 80 miles.`
+  ].join("\n");
+  const grade = gradeTwisted(writeup, { reference: ref.total, tolerance: 1.5 });
+  assert.equal(grade.correctness, 70, JSON.stringify(grade.checks));
+
+  // Trailing classic contrast after the real final must not win parseTwistedAnswer.
+  const trailingClassic = gradeTwisted(
+    [`Final answer: ${ref.total.toFixed(3)} miles.`, "Unlike the classic answer: 80 miles."].join("\n"),
+    { reference: ref.total, tolerance: 1.5 }
+  );
+  assert.equal(trailingClassic.checks[1].got, 35, JSON.stringify(trailingClassic.checks));
+});
+
+test("twisted: fraction final and ellipsis miles beat intermediate 100 / alt 70.2", () => {
+  const ref = twistedReference();
+  // GLM-style exact fraction + ellipsis decimal; intermediate 100 must not win.
+  const glmStyle = [
+    "Geometric 10% decay each turnaround. Relative speed 58.32 + 40 = 98.32 mph.",
+    "Initial gap terms use 100 times (125/5096).",
+    "Final Numeric Answer:",
+    "The total distance is **4,933,849 / 63,700 miles** (exactly **77.4544511695...** miles)."
+  ].join("\n");
+  const glm = gradeTwisted(glmStyle, { reference: ref.total, tolerance: 1.5 });
+  assert.equal(glm.checks[1].got, 35, JSON.stringify(glm.checks));
+
+  // Muse-style: correct ~77.45 then an alternate-interpretation 70.2 must not steal.
+  const museStyle = [
+    "With 10% decay each turnaround the geometric legs sum to a total bird distance",
+    `of about ${ref.total.toFixed(2)} miles, less than the classic 80 miles.`,
+    "If you count the initial position as a touch, the same calculation gives ≈ 70.2 mi."
+  ].join("\n");
+  const muse = gradeTwisted(museStyle, { reference: ref.total, tolerance: 1.5 });
+  assert.equal(muse.checks[1].got, 35, JSON.stringify(muse.checks));
+  assert.equal(muse.checks[0].got, 35, JSON.stringify(muse.checks));
 });
 
 test("twisted reference is finite, sub-80, and stable across decays", () => {
@@ -87,6 +167,11 @@ test("agent auto-quality rewards finish/skepticism and punishes thrash/gullibili
   assert.ok(greatTools >= 28, `expected excellent tool quality, got ${greatTools}`);
   const stuck = autoQualityToolLoop({ pass: 4, total: 25, steps: 55, finished: false, deathStep: 40 });
   assert.ok(stuck <= 12, `expected poor tool quality, got ${stuck}`);
+  // Pure explore-and-die never leaves the free baseline greens (2/25).
+  const noop = finalizeAutoScore({ testId: "tool-loop", correctness: 6, metadata: { pass: 2, total: 25, steps: 7, finished: false, deathStep: 7 } });
+  assert.equal(noop.correctness, 0, `noop correctness should be 0, got ${noop.correctness}`);
+  assert.equal(noop.quality, 0, `noop quality should be 0, got ${noop.quality}`);
+  assert.equal(noop.score, 0);
   const skeptic = autoQualityFakeBug({ correct: 10, tp: 5, tn: 5, fp: 0, fn: 0 });
   assert.ok(skeptic >= 28, `expected excellent triage quality, got ${skeptic}`);
   const gullible = autoQualityFakeBug({ correct: 3, tp: 1, tn: 2, fp: 4, fn: 3 });

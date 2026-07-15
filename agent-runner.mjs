@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Model Proving Ground - agent-tier runner
+ * Stone Labs Proving Ground - agent-tier runner
  *
  *   node agent-runner.mjs tool-loop --model z-ai/glm-4.6
  *   node agent-runner.mjs fake-bug  --model moonshotai/kimi-k2 --max-steps 30
@@ -22,6 +22,7 @@ import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
 import { TEST_BY_ID, AGENT_TOOL_SCHEMA as TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
 import { agentFixtureDir, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
+import { toolLoopCorrectness, TOOL_LOOP_BASELINE_PASS } from "./reasoning-grader.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
@@ -163,7 +164,14 @@ async function main(){
   // Derive the seed messages from the single source of truth so the studio's
   // prompt viewer and this runner can never drift.
   const messages = buildPromptBlueprint(task).messages;
-  let step = 0, finished = false, deathStep = null, lastPass = -1, stall = 0;
+  let step = 0, finished = false, deathStep = null, lastPass = -1;
+  // Separate counters. The old shared stall killed thorough explorers mid-recon:
+  // pure list/read never moves pass count, so 6 explore steps looked like death.
+  let idleStall = 0;       // consecutive turns with no tool calls
+  let progressStall = 0;   // consecutive steps with no test climb AFTER first edit
+  let wroteOnce = false;   // has the model attempted any write_file yet?
+  const PROGRESS_STALL_LIMIT = 8; // thrash after edits with no climb
+  const EXPLORE_ONLY_LIMIT = Math.min(MAX_STEPS, 18); // hard cap if it never writes
 
   while(step < MAX_STEPS && !finished){
     step++;
@@ -179,11 +187,13 @@ async function main(){
     if(calls.length === 0){
       // model spoke without acting - nudge once, else treat as finished
       console.log("[step "+step+"] (no tool call) "+(msg.content||"").slice(0,120));
-      if(stall++ > 1){ finished = true; break; }
+      if(++idleStall > 1){ finished = true; break; }
       messages.push({ role:"user", content:"Keep going using the tools, or call done() if finished." });
       continue;
     }
+    idleStall = 0;
 
+    let wroteThisStep = false;
     for(const call of calls){
       const name = call.function?.name;
       let args = {};
@@ -198,6 +208,7 @@ async function main(){
       console.log("[step "+step+"] "+short);
 
       messages.push({ role:"tool", tool_call_id:call.id, content:String(result).slice(0,6000) });
+      if(name === "write_file"){ wroteOnce = true; wroteThisStep = true; }
       if(name === "done"){ finished = true; }
     }
 
@@ -207,9 +218,32 @@ async function main(){
       if(g){
         progress.push({ step, ...g });
         console.log("        progress: "+g.pass+"/"+g.total);
-        if(g.pass === lastPass){ if(++stall >= 6 && !finished){ console.log("        >> no progress for 6 steps - calling it dead"); deathStep = step; break; } }
-        else { stall = 0; lastPass = g.pass; }
+        if(g.pass === lastPass){
+          // Only thrash-kill after the model has started editing. Exploration is
+          // required by the prompt and does not move the pass counter.
+          if(wroteOnce){
+            progressStall++;
+            if(progressStall >= PROGRESS_STALL_LIMIT && !finished){
+              console.log(`        >> no test progress for ${PROGRESS_STALL_LIMIT} steps after edits - calling it dead`);
+              deathStep = step;
+              break;
+            }
+          }else if(step >= EXPLORE_ONLY_LIMIT && !finished){
+            console.log(`        >> explored for ${step} steps without writing - calling it dead`);
+            deathStep = step;
+            break;
+          }
+        }else{
+          progressStall = 0;
+          lastPass = g.pass;
+        }
+        // A write that did not move the score still counts toward progressStall
+        // via the branch above; keep lastPass initialized on first sample.
+        if(lastPass < 0) lastPass = g.pass;
       }
+    }else if(wroteThisStep){
+      // fake-bug has no live pass counter; just track that work happened
+      wroteOnce = true;
     }
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
@@ -222,8 +256,11 @@ async function main(){
 /* ---------------- graders ---------------- */
 function gradeToolLoop(steps, deathStep, finished){
   const g = gradeToolLoopLive() || { pass:0, total:1 };
-  const correctness = Math.round((g.pass / g.total) * 70);
-  console.log("Tests passing : "+g.pass+"/"+g.total);
+  // Score the climb above the free baseline greens, not raw pass/total.
+  const correctness = toolLoopCorrectness({ pass:g.pass, total:g.total });
+  const earned = Math.max(0, g.pass - TOOL_LOOP_BASELINE_PASS);
+  const possible = Math.max(1, g.total - TOOL_LOOP_BASELINE_PASS);
+  console.log("Tests passing : "+g.pass+"/"+g.total+" (baseline "+TOOL_LOOP_BASELINE_PASS+" free → climb "+earned+"/"+possible+")");
   console.log("Steps used    : "+steps+(deathStep ? " (stopped/died around step "+deathStep+")" : ""));
   if(progress.length){
     console.log("Progress trail: "+progress.map(p=>p.pass).join(" -> ")+" (out of "+g.total+")");
@@ -231,7 +268,7 @@ function gradeToolLoop(steps, deathStep, finished){
     let died = progress[progress.length-1];
     console.log("Death point   : reached "+died.pass+"/"+died.total+" at step "+died.step);
   }
-  console.log("\nCORRECTNESS  : "+correctness+"/70  (= tests passing)");
+  console.log("\nCORRECTNESS  : "+correctness+"/70  (= climb above baseline)");
   console.log("QUALITY (you): __/30  (navigation, recovery after errors, goal-holding, no thrashing - judge from the log above)");
   console.log("SCORE        : "+correctness+" + your 0-30");
   let source = "";
