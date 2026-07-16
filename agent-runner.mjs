@@ -137,6 +137,10 @@ const TOOLS = {
 const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:0 };
 const EMPTY_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_EMPTY_RETRIES || 2));
 const EMPTY_STEP_RETRY_MS = Math.max(250, Number(process.env.PG_AGENT_EMPTY_RETRY_MS || 1_500));
+// Provider rate limits (esp. Moonshot via OpenRouter) used to zero whole agent runs
+// after a single 429. Retry with backoff so a transient limit is not a capability score.
+const PROVIDER_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_PROVIDER_RETRIES || 8));
+const PROVIDER_STEP_RETRY_MS = Math.max(1_000, Number(process.env.PG_AGENT_PROVIDER_RETRY_MS || 20_000));
 
 function sleep(ms){ return new Promise(resolve=>setTimeout(resolve, ms)); }
 
@@ -189,13 +193,43 @@ function describeEmptyPayload(data){
   }catch{ return "(unprintable empty payload)"; }
 }
 
+function isRetryableProviderError(error){
+  const msg=String(error?.message||error||"");
+  if(/HTTP\s*5\d\d/i.test(msg)) return true;
+  if(/HTTP\s*429|\b429\b|rate[- ]?limit|temporar(?:y|ily)|unavailable|overloaded|bad gateway|gateway timeout|cloudflare/i.test(msg)) return true;
+  if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up|UND_ERR|other side closed/i.test(msg)) return true;
+  return false;
+}
+function retryAfterMsFromError(error, attempt){
+  const msg=String(error?.message||"");
+  const header=msg.match(/"[Rr]etry-[Aa]fter"\s*:\s*"?(\d+)/);
+  const body=msg.match(/retry_after_seconds(?:_raw)?"\s*:\s*(\d+)/);
+  const hinted=Number(header?.[1]||body?.[1]||0);
+  // Prefer the provider's Retry-After when present, but never wait less than our backoff floor.
+  const backoff=PROVIDER_STEP_RETRY_MS*Math.pow(2, Math.min(attempt, 5));
+  return Math.max(hinted>0?hinted*1000:0, backoff, 5_000);
+}
+function isMoonshotEndpoint(){ return /api\.moonshot\.(ai|cn)/i.test(API); }
+function reasoningRequestFields(){
+  if(!REASONING_LEVEL) return {};
+  // Moonshot direct API uses reasoning_effort (minimal|low|medium|high|max),
+  // not OpenRouter's reasoning:{effort} envelope. Map xhigh -> max for max thinking.
+  if(isMoonshotEndpoint()){
+    const map={none:"minimal",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"max",max:"max"};
+    return { reasoning_effort: map[String(REASONING_LEVEL).toLowerCase()] || "max" };
+  }
+  return { reasoning:{ effort:REASONING_LEVEL } };
+}
 async function chatOnce(messages){
+  // Kimi K3 on Moonshot direct rejects temperature!=1 ("only 1 is allowed for this model").
+  // Keep temperature 0 for every other provider so the battery stays deterministic there.
+  const temperature = isMoonshotEndpoint() ? 1 : 0;
   const res = await fetch(API, {
     method:"POST",
     headers:{ ...(KEY&&!localEndpoint?{"Authorization":"Bearer "+KEY}:{}), "Content-Type":"application/json" },
     // Per-step LLM call timeout. Frontier models may think for several minutes per tool turn.
     signal: AbortSignal.timeout(Number(process.env.PG_AGENT_STEP_TIMEOUT_MS || 15*60_000)),
-    body: JSON.stringify({ model, messages, tools:TOOL_SCHEMA, tool_choice:"auto", temperature:0, ...(REASONING_LEVEL?{reasoning:{effort:REASONING_LEVEL}}:{}) })
+    body: JSON.stringify({ model, messages, tools:TOOL_SCHEMA, tool_choice:"auto", temperature, ...reasoningRequestFields() })
   });
   if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()).slice(0,500));
   const data = await res.json();
@@ -203,14 +237,31 @@ async function chatOnce(messages){
   accumulateUsage(data.usage || {});
   return data;
 }
+async function chatOnceWithProviderRetry(messages){
+  let lastError=null;
+  for(let attempt=0; attempt<=PROVIDER_STEP_RETRIES; attempt++){
+    try{
+      return await chatOnce(messages);
+    }catch(error){
+      lastError=error;
+      if(!isRetryableProviderError(error) || attempt>=PROVIDER_STEP_RETRIES) throw error;
+      const wait=retryAfterMsFromError(error, attempt);
+      console.log(`[retry] provider error (attempt ${attempt+1}/${PROVIDER_STEP_RETRIES}) · ${String(error.message||error).slice(0,180)} · waiting ${Math.round(wait/1000)}s`);
+      await sleep(wait);
+    }
+  }
+  throw lastError||new Error("Provider retry exhausted");
+}
 
 async function chat(messages){
   // Retry empty/malformed provider replies. Gemini Pro Preview intermittently returns
   // a 200 with no choices/message after a successful first tool turn; dying immediately
   // made strong tool models look like 0/100 failures.
+  // Provider 429/5xx retries live in chatOnceWithProviderRetry so a rate limit mid-loop
+  // does not zero the whole agent battery.
   let lastData=null;
   for(let attempt=0; attempt<=EMPTY_STEP_RETRIES; attempt++){
-    lastData=await chatOnce(messages);
+    lastData=await chatOnceWithProviderRetry(messages);
     const msg=normalizeAssistantMessage(lastData?.choices?.[0]?.message);
     if(msg) return { data:lastData, message:msg, emptyRetries:attempt };
     if(attempt<EMPTY_STEP_RETRIES){
