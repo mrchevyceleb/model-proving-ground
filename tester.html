@@ -138,6 +138,13 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .hero-copy .provider{font:10px var(--mono);letter-spacing:1.3px;text-transform:uppercase;color:var(--model-color)}
 .hero-copy h2{font-size:34px;letter-spacing:-1.2px;margin:9px 0 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hero-copy .model-slug{font:11px var(--mono);color:var(--muted)}
+.price-chip{display:inline-flex;align-items:center;gap:4px;font:9.5px/1 var(--mono);color:var(--good);white-space:nowrap;vertical-align:2px}
+.price-chip small{font-size:8px;color:var(--muted);letter-spacing:.3px}
+.price-chip.local{color:var(--cyan)}
+.price-chip.na{color:var(--muted);opacity:.65}
+.hero-price{margin-top:9px;display:inline-flex;align-items:center;gap:9px;flex-wrap:wrap}
+.hero-price-label{font:8.5px var(--mono);letter-spacing:1.4px;text-transform:uppercase;color:var(--muted)}
+.hero-price .price-chip{font-size:11px}
 .hero-actions{display:flex;gap:9px;margin-top:20px;flex-wrap:wrap;align-items:center}
 .reasoning-select{background:var(--panel-3);color:var(--ink);border:1px solid var(--line-bright);border-radius:11px;padding:10px 13px;font-size:12px;cursor:pointer;transition:.16s ease;font-family:var(--mono)}
 .reasoning-select:hover{border-color:var(--model-color,var(--acid));transform:translateY(-2px);background:#2b2835}
@@ -181,6 +188,12 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .test-score{font:850 19px var(--mono)}
 .run-badge{font:800 10px var(--mono);color:var(--test-color,var(--acid));background:color-mix(in srgb,var(--test-color,var(--acid)) 14%,transparent);border:1px solid color-mix(in srgb,var(--test-color,var(--acid)) 40%,transparent);padding:2px 7px;border-radius:8px;margin-left:8px;white-space:nowrap}
 .test-score small{font-size:8px;color:var(--dim);font-weight:500}
+.test-usage{margin-top:9px;position:relative;z-index:1}
+.usage-chip{display:inline-flex;align-items:center;gap:4px;font:8.5px/1.2 var(--mono);color:var(--muted);background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:8px;padding:4px 7px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.usage-chip b{color:var(--ink);font-weight:700}
+.usage-chip .think{color:var(--violet)}
+.usage-chip .answer{color:var(--good)}
+.usage-chip .cost{color:var(--amber)}
 .test-run{width:29px;height:29px;border-radius:9px;border:1px solid var(--line-bright);background:var(--panel-3);cursor:pointer;position:absolute;right:13px;bottom:13px;z-index:4;opacity:0;transform:translateY(5px);transition:.16s ease}
 .test-card:hover .test-run{opacity:1;transform:none}
 .test-prompt{position:absolute;left:13px;bottom:13px;z-index:4;border:1px solid var(--line-bright);background:var(--panel-3);border-radius:9px;padding:5px 9px;cursor:pointer;font:9px var(--mono);color:var(--muted);opacity:0;transform:translateY(5px);transition:.16s ease;display:flex;align-items:center;gap:5px}
@@ -488,7 +501,58 @@ if(typeof window!=="undefined") window.state=state;
 const detailCache=new Map();
 const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
 const formatMoney=value=>Number(value||0)<.0001?"<$0.0001":"$"+Number(value||0).toFixed(4);
+// Resolve published OpenRouter input/output pricing (per 1M tokens) for a roster model
+// from the live catalog. Local (LM Studio) and manual specimens have no usage cost.
+function pricingFor(model){
+  if(model.source==="lm-studio"||model.source==="manual")return null;
+  const cat=state.catalog.find(entry=>entry.id===model.openrouter_id);
+  if(!cat||cat.promptPrice==null||cat.completionPrice==null)return null;
+  return{in:cat.promptPrice*1e6,out:cat.completionPrice*1e6};
+}
+function pricingRef(model,{compact=false}={}){
+  const p=pricingFor(model),title="OpenRouter published pricing · per 1M tokens · input / output";
+  if(!p){
+    if(model.source==="lm-studio")return compact?"":`<span class="price-chip local" title="LM Studio runs locally · no per-token usage cost">local · no usage cost</span>`;
+    if(model.source==="manual")return compact?"":`<span class="price-chip local" title="Manually documented specimen · no published per-token cost">manual · no cost</span>`;
+    return compact?`<span class="price-chip na" title="Published OpenRouter pricing not available">price n/a</span>`:`<span class="price-chip na" title="Published OpenRouter pricing not available">pricing unavailable</span>`;
+  }
+  if(compact)return`<span class="price-chip" title="${title}">$${p.in.toFixed(2)}<small>/</small>$${p.out.toFixed(2)}</span>`;
+  return`<span class="price-chip" title="${title}">$${p.in.toFixed(2)} in<small>·</small>$${p.out.toFixed(2)} out<small>/ 1M tok</small></span>`;
+}
 const formatTime=milliseconds=>{if(!milliseconds)return "-";const seconds=Math.round(milliseconds/1000);return seconds<60?seconds+"s":Math.floor(seconds/60)+"m "+(seconds%60)+"s"};
+// Compact token count for test cards and meta (1.2k, 14.8k, 310).
+const formatTok=n=>{const v=Number(n||0);if(!Number.isFinite(v)||v<=0)return"0";if(v>=10000)return(v/1000).toFixed(1).replace(/\.0$/,"")+"k";if(v>=1000)return(v/1000).toFixed(1).replace(/\.0$/,"")+"k";return String(Math.round(v))};
+// Split usage into prompt / thinking / answer. Providers bill reasoning as part of
+// completion_tokens; answer = completion - reasoning when reasoning_tokens is reported.
+function usageBreakdown(resultOrResults){
+  const list=(Array.isArray(resultOrResults)?resultOrResults:[resultOrResults]).filter(Boolean);
+  let prompt=0,completion=0,total=0,reasoning=0,cost=0,hasCost=false,hasReasoning=false;
+  for(const result of list){
+    const u=result?.usage||{};
+    prompt+=Number(u.prompt_tokens||0)||0;
+    completion+=Number(u.completion_tokens||0)||0;
+    total+=Number(u.total_tokens||0)||0;
+    const r=Number(u.completion_tokens_details?.reasoning_tokens||0)||0;
+    if(r>0){reasoning+=r;hasReasoning=true}
+    if(u.cost!=null&&Number.isFinite(Number(u.cost))){cost+=Number(u.cost);hasCost=true}
+  }
+  if(!total)total=prompt+completion;
+  const answer=hasReasoning?Math.max(0,completion-reasoning):completion;
+  return{prompt,completion,total,reasoning,answer,hasReasoning,cost:hasCost?cost:null,runs:list.length};
+}
+function usageChip(resultOrResults,{compact=true}={}){
+  const u=usageBreakdown(resultOrResults);
+  if(!u.prompt&&!u.completion&&u.cost==null)return"";
+  const multi=u.runs>1?` · ${u.runs} runs`:"";
+  const costPart=u.cost==null?"":` · <span class="cost">${formatMoney(u.cost)}</span>`;
+  if(u.hasReasoning){
+    const title=`Thinking tokens are billed as output. Answer tokens are the non-thinking remainder of completion.${multi?` Summed across ${u.runs} runs.`:""}`;
+    if(compact)return`<span class="usage-chip" title="${escapeHtml(title)}"><b class="think">${formatTok(u.reasoning)}</b> think · <b class="answer">${formatTok(u.answer)}</b> out${costPart}${multi?` · ${u.runs}×`:""}</span>`;
+    return`<span class="usage-chip" title="${escapeHtml(title)}"><b class="think">${formatTok(u.reasoning)}</b> think · <b class="answer">${formatTok(u.answer)}</b> answer · <b>${formatTok(u.prompt)}</b> in${costPart}${multi?` · ${u.runs} runs`:""}</span>`;
+  }
+  const title=`Prompt / completion tokens.${multi?` Summed across ${u.runs} runs.`:""} Reasoning split not reported by provider.`;
+  return`<span class="usage-chip" title="${escapeHtml(title)}"><b>${formatTok(u.prompt)}</b> in · <b>${formatTok(u.completion)}</b> out${costPart}${multi?` · ${u.runs}×`:""}</span>`;
+}
 const api=async(path,options={})=>{const response=await fetch(path,{headers:{"Content-Type":"application/json",...(options.headers||{})},...options});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);return data};
 function toast(message){const element=$("toast");element.textContent=message;element.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>element.classList.remove("show"),2200)}
 function testById(id){return state.config?.tests.find(test=>test.id===id)}
@@ -574,6 +638,18 @@ function modelStats(modelId){
     cost,duration,coverage:complete.length,official:scoredValues.length===tests.length,
     scoreMode:state.config?.scoreMode||"weighted"
   };
+}
+// Model field ranking: higher weighted avg wins. Exact avg ties break to lower suite cost
+// (cheaper model ranks above), then higher flat avg, then name. Cost is total recorded spend.
+function compareModelsForRank(a,b){
+  const sa=modelStats(a.id),sb=modelStats(b.id);
+  const avgA=sa.average??-1,avgB=sb.average??-1;
+  if(avgB!==avgA) return avgB-avgA;
+  const costA=Number(sa.cost||0),costB=Number(sb.cost||0);
+  if(costA!==costB) return costA-costB;
+  const flatA=sa.flatAverage??-1,flatB=sb.flatAverage??-1;
+  if(flatB!==flatA) return flatB-flatA;
+  return String(a.display_name||"").localeCompare(String(b.display_name||""));
 }
 // A result covers a test when work is live or a complete artifact/score exists.
 // Empty complete rows and terminal failures do not count as reusable history.
@@ -733,7 +809,7 @@ function renderRoster(){
         :"No scored tests yet";
     return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, ${showScore?`score ${avgLabel}`:`coverage ${coverageLabel}`}, thinking ${reasoningShort(think)}">
       <i class="model-swatch"></i>
-      <div class="model-main"><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div><div>${thinkingBadge(think,{compact:true})}</div></div>
+      <div class="model-main"><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div><div>${thinkingBadge(think,{compact:true})} ${pricingRef(model,{compact:true})}</div></div>
       <div class="model-side">
         <div class="model-score ${showScore?"":"pending"}" title="${escapeHtml(scoreTitle)}">${avgLabel}<small>${coverageLabel}</small></div>
         <div class="model-actions">
@@ -809,7 +885,7 @@ function renderWorkbench(){
   root.innerHTML=`
     <div class="job-banner ${activeJob?"":"hidden"}"><div class="job-spinner"></div><div class="job-copy"><b>${activeJob?escapeHtml(activeJob.status==="cancelling"?"Cancelling safely":activeJob.current?.phase||"Queued for benchmark"):""}</b><div>${activeJob?escapeHtml((activeJob.current?.model||model.display_name)+" · "+(activeJob.current?.test||"waiting for runner")):""}</div></div><div class="job-count">${activeJob?activeJob.done+" / "+activeJob.total:""}</div>${activeJob?`<button class="job-cancel" data-cancel-job="${activeJob.id}">Cancel queue</button>`:""}</div>
     <div class="model-hero" style="--model-color:${escapeHtml(model.color)}">
-      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · ${escapeHtml(seasonLabel())} · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${escapeHtml(primaryLabel)}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-build-runs title="Attempts per build test (the mean becomes the official score). Reason and agent tests always run once.">${[1,3,5].map(n=>`<option value="${n}" ${Number(state.buildRuns)===n?"selected":""}>${n===1?"1× casual":n+"× official"}</option>`).join("")}</select><select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
+      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · ${escapeHtml(seasonLabel())} · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-price"><span class="hero-price-label">published price</span>${pricingRef(model)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${escapeHtml(primaryLabel)}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-build-runs title="Attempts per build test (the mean becomes the official score). Reason and agent tests always run once.">${[1,3,5].map(n=>`<option value="${n}" ${Number(state.buildRuns)===n?"selected":""}>${n===1?"1× casual":n+"× official"}</option>`).join("")}</select><select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
   <option value="" ${!model.reasoning_level?"selected":""}>Default thinking</option>
   <option value="none" ${model.reasoning_level==="none"?"selected":""}>No reasoning</option>
   <option value="minimal" ${model.reasoning_level==="minimal"?"selected":""}>Minimal</option>
@@ -851,9 +927,12 @@ function renderTestCard(model,test){
   const runBadge=group.length>1?`<span class="run-badge" title="${group.length} attempts · official score is the mean">×${group.length}</span>`:"";
   // Prefer the snapshotted run effort; fall back to the model setting for unrun cards.
   const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);
+  // Token split across the official run group (sums multi-attempt build runs).
+  const usageHtml=group.length?usageChip(group,{compact:true}):"";
   return `<article class="test-card ${statusClass}" style="--test-color:${escapeHtml(test.accent)}" data-test-id="${test.id}" tabindex="0">
     <div class="test-top"><span class="test-number">TEST ${String(test.order).padStart(2,"0")} · ${escapeHtml(test.category)} · ×${weight}</span><span class="test-icon">${escapeHtml(test.icon)}</span></div>
     <h4>${escapeHtml(test.name)}</h4><p>${escapeHtml(test.description)}</p>
+    ${usageHtml?`<div class="test-usage">${usageHtml}</div>`:""}
     <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span>${thinkingBadge(think,{compact:true})}<span class="test-score">${score}<small>/100</small></span>${runBadge}</div>
     <button class="test-prompt" data-prompt-test="${test.id}" title="See the exact prompt this model gets">▤ prompt</button>
     <button class="test-run" data-run-test="${test.id}" title="Run only ${escapeHtml(test.name)}" ${result?.status==="running"||result?.status==="queued"?"disabled":""}>▶</button>
@@ -959,12 +1038,12 @@ function compareArtifact(detail,test){
   return`<pre class="output-pre">${escapeHtml(cleanOutput(detail.output,test.outputType))}</pre>`;
 }
 function renderLeaderboard(){
-  const root=$("leaderboardView"),ranked=[...state.models].sort((a,b)=>(modelStats(b.id).average??-1)-(modelStats(a.id).average??-1));
+  const root=$("leaderboardView"),ranked=[...state.models].sort(compareModelsForRank);
   const holdout=state.config?.holdout;
   const gridCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&needsGridForge(model.id));
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1. Existing scores recompute live. Full coverage still needs all ${state.config.tests.length} tests scored.</p></div>
-    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th><th>Avg</th><th>Cost</th><th>Time</th></tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
-    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1. Exact average ties break to the cheaper suite (lower recorded spend ranks above). Existing scores recompute live. Full coverage still needs all ${state.config.tests.length} tests scored.</p></div>
+    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th><th>Avg</th><th>Cost</th><th>Time</th></tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
+    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty. Tied averages: cheaper run wins the rank.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Tiebreak</span><b>lower cost</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
   root.querySelector("[data-run-missing-gridforge]")?.addEventListener("click",()=>{
     const ids=gridCatchups.map(model=>Number(model.id));
     if(!ids.length){toast("Every eligible model already has GridForge");return}
@@ -972,10 +1051,17 @@ function renderLeaderboard(){
     runBenchmarks(ids,["gridforge"]);
   });
 }
-function renderLeaderRow(model,index){
+function renderLeaderRow(model,index,ranked=[]){
   const stats=modelStats(model.id);
   const think=modelReasoningLevel(model);
-  return`<tr><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)} ×${testWeight(test)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.average==null?"pending":""}" title="Difficulty-weighted average">${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
+  // Flag rows that share a weighted avg with a neighbor so the cost tiebreak is visible.
+  const prev=ranked[index-1],next=ranked[index+1];
+  const tiedWithPrev=prev&&(modelStats(prev.id).average??null)!=null&&(modelStats(prev.id).average===stats.average);
+  const tiedWithNext=next&&(modelStats(next.id).average??null)!=null&&(modelStats(next.id).average===stats.average);
+  const tieNote=(tiedWithPrev||tiedWithNext)&&stats.average!=null
+    ?` title="Tied at ${stats.average}. Cheaper suite ranks above (cost ${formatMoney(stats.cost)})."`
+    :` title="Difficulty-weighted average"`;
+  return`<tr${tiedWithPrev||tiedWithNext?` class="leader-tied"`:""}><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same weighted avg as neighbor · lower cost ranks above">TIE·COST</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)} ×${testWeight(test)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.average==null?"pending":""}"${tieNote}>${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
 }
 async function openLatestResult(modelId,testId){
   const result=latestResult(modelId,testId);
@@ -1084,7 +1170,11 @@ function renderInspector(){
   openButton.disabled=!playable;
   openButton.onclick=playable?()=>openArtifactInBrowser(result.id):null;
   const think=resultReasoningLevel(result,model);
-  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div><div class="inspector-score"><b>${isScoredResult(result)?result.score:"··"}</b><span>${isScoredResult(result)?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
+  const headUsage=usageBreakdown(result);
+  const headTok=headUsage.hasReasoning
+    ?`${formatTok(headUsage.reasoning)} think / ${formatTok(headUsage.answer)} out`
+    :(headUsage.completion||headUsage.prompt)?`${formatTok(headUsage.prompt)} in / ${formatTok(headUsage.completion)} out`:"";
+  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)}${headTok?` · ${escapeHtml(headTok)}`:""} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div><div class="inspector-score"><b>${isScoredResult(result)?result.score:"··"}</b><span>${isScoredResult(result)?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
   $("inspectorHead").querySelector("[data-close]").addEventListener("click",()=>closeModal("inspectorModal"));
   document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.classList.toggle("active",button.dataset.inspectorTab===state.inspectorTab));
   renderArtifactPanel(result,test);renderScorePanel(result,test);
@@ -1235,6 +1325,10 @@ function renderScorePanel(result,test){
     :manualAuto
     ?`<div class="auto-score"><p>No auto-grader ran for this manual entry. Set correctness and quality with the sliders.</p></div>`
     :"";
+  const metaUsage=usageBreakdown(result);
+  const tokenMeta=metaUsage.hasReasoning
+    ?`<div><span>Think tokens</span><b title="Billed as output tokens · completion_tokens_details.reasoning_tokens">${formatTok(metaUsage.reasoning)}</b></div><div><span>Answer tokens</span><b title="completion_tokens minus reasoning_tokens">${formatTok(metaUsage.answer)}</b></div>`
+    :`<div><span>Completion</span><b title="Provider did not report a reasoning split">${formatTok(metaUsage.completion)}</b></div>`;
   $("scorePanel").innerHTML=`<h3>${fullyAuto?"Auto score":"Score the run"}</h3><div class="measure">${escapeHtml(test.measures)}</div>
     ${autoBanner}
     ${correctnessSlider}
@@ -1243,7 +1337,7 @@ function renderScorePanel(result,test){
     <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
     <textarea class="notes-input" id="scoreNotes" placeholder="${fullyAuto?"Optional notes. Score is already final.":"What worked, what failed, and why this score?"}">${escapeHtml(result.notes||"")}</textarea>
     <div class="score-actions">${(()=>{const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">${fullyAuto?"Override score":"Save score"}</button></div>
-    <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b id="qualityMetaValue">${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Tokens</span><b>${Number(result.usage?.total_tokens||0).toLocaleString()}</b></div></div>`;
+    <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b id="qualityMetaValue">${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
   const recalc=()=>{
     const correctness=manualScore
       ?Math.max(0,Math.min(70,Number($("correctnessRange")?.value??baseCorrectness)))
@@ -1403,8 +1497,8 @@ async function refreshAll(){try{await Promise.all([refreshModels(),refreshResult
 function exportResults(){
   if(!state.results.length){toast("No benchmark results to export");return}
   const quote=value=>`"${String(value??"").replace(/"/g,'""')}"`;
-  const rows=[["Model","Model ID","Test","Status","Score","Correctness","Quality","Date","Runtime ms","Prompt tokens","Completion tokens","Cost","Notes"]];
-  for(const result of state.results){const model=modelById(result.model_id);rows.push([result.model,model?.openrouter_id||"",result.test,result.status,result.score,result.correctness,result.quality,result.date,result.duration_ms,result.usage?.prompt_tokens,result.usage?.completion_tokens,result.usage?.cost,result.notes])}
+  const rows=[["Model","Model ID","Test","Status","Score","Correctness","Quality","Date","Runtime ms","Prompt tokens","Completion tokens","Reasoning tokens","Answer tokens","Cost","Notes"]];
+  for(const result of state.results){const model=modelById(result.model_id),u=usageBreakdown(result);rows.push([result.model,model?.openrouter_id||"",result.test,result.status,result.score,result.correctness,result.quality,result.date,result.duration_ms,u.prompt,u.completion,u.hasReasoning?u.reasoning:"",u.hasReasoning?u.answer:u.completion,u.cost,result.notes])}
   const csv=rows.map(row=>row.map(quote).join(",")).join("\r\n"),link=document.createElement("a");link.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));link.download="stone-labs-proving-ground-results.csv";link.click();URL.revokeObjectURL(link.href);toast(`${state.results.length} results exported`)
 }
 async function init(){
@@ -1415,6 +1509,11 @@ async function init(){
     state.activeModelId=Number(localStorage.getItem("pg_active_model"))||null;
     try{state.compareIds=JSON.parse(localStorage.getItem("pg_compare")||"[]").map(Number)}catch{}
     await Promise.all([refreshModels(),refreshResults(),refreshJobs()]);
+    // Preload published OpenRouter pricing so the dashboard can show per-model input/output
+    // costs for reference. Non-blocking: a missing key or offline leaves pricing as "unavailable".
+    if(state.config?.keyConfigured&&!state.catalogLoaded){
+      api("/api/catalog").then(payload=>{state.catalog=payload.models||[];state.catalogLoaded=true;render();}).catch(()=>{});
+    }
     if(!state.activeModelId&&state.models.length)state.activeModelId=state.models[0].id;
     $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio local ready · OpenRouter key missing";
     const phrases=state.config.tests.map(test=>`<b>${String(test.order).padStart(2,"0")}</b>${escapeHtml(test.name)} · ${escapeHtml(test.measures)}`).join(" &nbsp;&nbsp; ");$("tickerTrack").innerHTML=phrases+" &nbsp;&nbsp; "+phrases;
