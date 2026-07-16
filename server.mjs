@@ -773,9 +773,14 @@ function artifactLooksTruncated(output, test, finishReason=null){
     return false;
   }
   if(test.outputType==="text" && finishReason==="length"){
+    // Any length-ceiling stop on a reason writeup is worth one continue. XHIGH models
+    // often die mid-equation (e.g. "$D = \\frac{") after correct modeling.
     if(text.length<48) return true;
-    // Incomplete mid-sentence writeups are worth one continue; finished short answers are not.
-    if(/[,:;]\s*$/.test(text) || /\b(the|a|an|to|of|and|or|with)\s*$/i.test(text)) return true;
+    if(/[,:;=+\-*/^_\\({\[|]\s*$/.test(text)) return true;
+    if(/\\frac\s*\{?\s*$/i.test(text) || /\\[a-zA-Z]+\s*\{?\s*$/.test(text)) return true;
+    if(/\b(the|a|an|to|of|and|or|with|total|distance|answer|equals|is)\s*$/i.test(text)) return true;
+    if(!/\b(FINAL\s*:|final answer|boxed)\b/i.test(text) && text.length>200) return true;
+    return true;
   }
   return false;
 }
@@ -798,12 +803,18 @@ function stitchContinuation(partial, continuation, test){
       if(closes>=opens) return restarted;
     }
   }
+  if(test.outputType==="text"){
+    // Prefer a restarted full writeup that already contains a final answer.
+    if(/\b(FINAL\s*:|final answer|\\boxed)\b/i.test(tail) && tail.length>=Math.min(head.length,400)) return tail;
+  }
   // Overlap stitch so a repeated tail does not duplicate.
   const maxOverlap=Math.min(500, head.length, tail.length);
   for(let n=maxOverlap;n>=12;n-=1){
     if(head.slice(-n)===tail.slice(0,n)) return head+tail.slice(n);
   }
-  return head+tail;
+  // Math continue often resumes mid-token; join without a space when the head is open.
+  if(test.outputType==="text" && /[=+\-*/{(\\]\s*$/.test(head) && !/^\s/.test(tail)) return head+tail;
+  return head+(/\s$/.test(head)||/^\s/.test(tail)?"":" ")+tail;
 }
 function mergeUsage(a={}, b={}){
   const keys=["prompt_tokens","completion_tokens","total_tokens","cost"];

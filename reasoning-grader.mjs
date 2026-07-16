@@ -327,10 +327,18 @@ export function autoQualityFakeBug(meta={}){
 }
 
 export function autoQualityForTest(testId, { checks=null, metadata=null, correctness=null } = {}){
-  if(testId === "tool-loop") return autoQualityToolLoop(metadata||{});
-  if(testId === "fake-bug") return autoQualityFakeBug(metadata||{});
+  const meta = metadata && typeof metadata==="object" ? metadata : {};
+  const hasToolMeta = testId === "tool-loop" && Number.isFinite(Number(meta.pass));
+  const hasFakeMeta = testId === "fake-bug" && (
+    Number.isFinite(Number(meta.correct)) ||
+    Number.isFinite(Number(meta.tp)) ||
+    Number.isFinite(Number(meta.tn))
+  );
+  if(testId === "tool-loop" && hasToolMeta) return autoQualityToolLoop(meta);
+  if(testId === "fake-bug" && hasFakeMeta) return autoQualityFakeBug(meta);
   if(checks && checks.length) return autoQualityFromChecks(checks);
-  // Fallback: soft map from correctness alone (should rarely fire).
+  // Fallback when agent metadata was dropped on submit (legacy meta-run rows).
+  // Soft-map from correctness so a perfect 70 is not stuck at quality 0 forever.
   if(Number.isFinite(Number(correctness))) return clampInt((Number(correctness) / 70) * 22, 0, 30);
   return 0;
 }

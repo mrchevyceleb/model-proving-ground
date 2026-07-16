@@ -48,13 +48,16 @@ export const REASONING_RETRY_NUDGE = {
   Agent: "CRITICAL RECOVERY: Continue the task and finish with a concrete result."
 };
 
-// Used only when a build artifact is cut off by the token ceiling mid-file.
-// Full thinking stays on; this is a pure continue-the-file recovery.
+// Used only when a build/reason artifact is cut off by the token ceiling mid-output.
+// Full thinking stays on; this is a pure continue recovery.
 export function truncationContinueNudge(outputType="html", tail=""){
-  const kind=outputType==="openscad"?"OpenSCAD file":outputType==="html"?"HTML file":"answer";
+  const kind=outputType==="openscad"?"OpenSCAD file":outputType==="html"?"HTML file":"solution writeup";
   const tailBlock=String(tail||"").trim()
     ? `\n\nThe previous response ended with this exact tail:\n---\n${String(tail).slice(-1200)}\n---`
     : "";
+  if(outputType==="text"){
+    return `CRITICAL CONTINUATION: Your previous response was truncated by the output token limit mid-solution. Continue EXACTLY from where you left off and finish the complete writeup.\n\nRules:\n- Output ONLY the remaining characters needed to finish the solution.\n- Do not restart from the beginning.\n- Do not repeat earlier steps unless needed for a tiny overlap stitch.\n- Finish any incomplete math/expression and end with a clear final numeric answer.\n- No meta commentary about truncation.${tailBlock}`;
+  }
   return `CRITICAL CONTINUATION: Your previous response was truncated by the output token limit mid-${kind}. Continue EXACTLY from where you left off and finish the complete ${kind}.\n\nRules:\n- Output ONLY the remaining characters needed to finish.\n- Do not restart from the beginning.\n- Do not repeat earlier code unless needed for a tiny overlap stitch.\n- Do not add commentary, markdown fences, or explanation.${tailBlock}`;
 }
 
@@ -370,7 +373,8 @@ Show brief reasoning, then end with the integer only on its own line as: FINAL: 
     accent: "#f4d35e",
     measures: "mathematical modeling, assumptions, and resistance to recall shortcuts",
     description: "A famous trains-and-bird problem changes one condition so the memorized shortcut fails.",
-    maxTokens: 16384,
+    // XHIGH writeups routinely burn 16k mid-total. Keep room for full modeling + final answer.
+    maxTokens: 32768,
     checks: [
       { label: "Modeled speed decay, not the 80-mile memorized shortcut", points: 35 },
       { label: "Defensible numeric answer within tolerance of the reference", points: 35 }

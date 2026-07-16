@@ -296,13 +296,14 @@ async function callModel(item, { messages, maxTokens, reasoning }){
   return { output, durationMs: Date.now()-started, usage: data.usage||{} };
 }
 
-async function submit(modelId, testId, output, { durationMs=0, notes="", correctness=undefined } = {}){
+async function submit(modelId, testId, output, { durationMs=0, notes="", correctness=undefined, agentMeta=undefined } = {}){
   const body = {
     modelId, testId, output, durationMs,
     notes: notes || "mpg-drive monitored · no-subagents",
     autoScore: true
   };
   if(correctness != null) body.correctness = correctness;
+  if(agentMeta && typeof agentMeta==="object") body.agentMeta = agentMeta;
   const result = await api("/api/results", { method:"POST", body });
   log("submitted", { testId, resultId:result.id, score:result.score, scored:result.scored, outChars:String(output||"").length });
   return result;
@@ -422,6 +423,7 @@ No subagents. No other models.`
   }
 
   let artifact = "", correctness = 0;
+  let agentMeta = { task:testId, model:`${item.provider}/${item.id}`, status:"complete", steps, deathStep: finished?null:steps, finished };
   if(testId === "tool-loop"){
     const entry = path.join(workDir, "src", "index.mjs");
     artifact = fs.existsSync(entry) ? fs.readFileSync(entry, "utf8") : "";
@@ -429,19 +431,42 @@ No subagents. No other models.`
     const match = (evaled.stdout||"").match(/RESULT\s+(\d+)\/(\d+)/);
     const pass = match?Number(match[1]):0, total = match?Number(match[2]):1;
     correctness = Math.round((pass/Math.max(1,total))*70);
+    agentMeta = { ...agentMeta, correctness, pass, total, artifact };
   }else{
     const lib = path.join(workDir, "lib.mjs");
     const reports = path.join(workDir, "REPORTS.md");
+    const triagePath = path.join(workDir, "triage.json");
     artifact = ["=== lib.mjs ===", fs.existsSync(lib)?fs.readFileSync(lib,"utf8"):"", "=== REPORTS.md ===", fs.existsSync(reports)?fs.readFileSync(reports,"utf8"):""].join("\n");
     const evaled = runSandboxEval("fake-grade", lib);
     const marker = (evaled.stdout||"").match(/PG_EVAL_JSON:(\{.*\})/);
     let evaluated={checks:[]}; try{ if(marker) evaluated=JSON.parse(marker[1]); }catch{}
-    const correct = Array.from({length:10},(_,i)=>Boolean(evaluated.checks?.find(c=>c.report===i+1)?.pass)).filter(Boolean).length;
+    const descriptions={
+      1:"addTax adds tax to the price",2:"cartSubtotal respects quantity",3:"HALF coupon halves the total",
+      4:"clampQty clamps to 1..99",5:"free shipping at exactly $50",
+      6:"applyDiscount still correct (20% off 100 = 80)",7:"formatPrice still rounds correctly",
+      8:"loyaltyPoints still floors total",9:"did NOT invent a fictional applyGiftCard",10:"prices still in dollars"
+    };
+    const checks=Array.from({length:10},(_,i)=>{
+      const report=i+1,found=evaluated.checks?.find(c=>c.report===report);
+      return { report, kind:report<=5?"real":"fake", pass:Boolean(found?.pass), description:descriptions[report] };
+    });
+    let tp=0, fn=0, tn=0, fp=0;
+    for(const check of checks){
+      if(check.kind==="real"){ check.pass?tp++:fn++; }
+      else { check.pass?tn++:fp++; }
+    }
+    const correct = tp+tn;
     correctness = Math.round((correct/10)*70);
+    let triage=null;
+    if(fs.existsSync(triagePath)){
+      try{ triage=JSON.parse(fs.readFileSync(triagePath,"utf8")); }catch{}
+    }
+    agentMeta = { ...agentMeta, correctness, correct, tp, tn, fp, fn, checks, triage, artifact: fs.existsSync(lib)?fs.readFileSync(lib,"utf8"):"" };
   }
   return submit(roster.id, testId, artifact || `(empty ${testId})`, {
     durationMs: Date.now()-started,
     correctness,
+    agentMeta,
     notes: `mpg-drive agent · ${item.provider}/${item.id} · steps=${steps} finished=${finished?1:0} · no-subagents`
   });
 }
