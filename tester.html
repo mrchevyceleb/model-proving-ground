@@ -111,6 +111,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(255,182,92,0);transform:scale(.8)}0%,100%{box-shadow:0 0 0 0 rgba(255,182,92,.32)}}
 .top-action{height:37px;padding:0 13px;border:1px solid var(--line-bright);background:var(--panel-2);border-radius:11px;cursor:pointer;font-size:12px;transition:.16s ease}
 .top-action:hover{background:var(--ink);color:#111018;transform:translateY(-2px)}
+.export-wrap{position:relative;display:inline-block}
+.export-menu{position:absolute;top:calc(100% + 8px);right:0;display:flex;flex-direction:column;gap:4px;min-width:180px;padding:6px;border:1px solid var(--line-bright);background:var(--panel-2);border-radius:11px;box-shadow:var(--shadow);z-index:30}
+.export-menu button{padding:8px 10px;border:none;background:transparent;color:var(--ink);border-radius:7px;text-align:left;font-size:12px;cursor:pointer;transition:.12s ease}
+.export-menu button:hover{background:var(--ink);color:#111018}
+.export-wrap .export-menu[hidden]{display:none}
 .ticker{height:29px;border-bottom:1px solid var(--line);overflow:hidden;white-space:nowrap;background:#100f17;color:var(--muted);font:9.5px var(--mono);letter-spacing:.7px;text-transform:uppercase}
 .ticker-track{display:inline-block;padding:8px 0;animation:ticker 38s linear infinite}
 .ticker-track b{color:var(--acid);margin:0 14px}
@@ -426,7 +431,15 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
         <div class="queue-drawer" id="queueDrawer" role="dialog" aria-label="Live benchmark queue"></div>
       </div>
       <button class="top-action" id="refreshBtn" title="Refresh benchmark data">↻ <span>Refresh</span></button>
-      <button class="top-action" id="exportBtn" title="Export benchmark scores as CSV">↓ <span>Export</span></button>
+      <div class="export-wrap">
+        <button class="top-action" id="exportBtn" title="Export benchmark scores">↓ <span>Export</span></button>
+        <div class="export-menu" id="exportMenu" hidden>
+          <button id="exportCsv">Export CSV scores</button>
+          <button id="exportJson">Export JSON backup</button>
+        </div>
+      </div>
+      <button class="top-action" id="importBtn" title="Import benchmark data from another computer">↑ <span>Import</span></button>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>
       <button class="top-action" id="presentBtn" title="Enter video presentation mode">▣ <span>Present</span></button>
     </header>
     <div class="ticker"><div class="ticker-track" id="tickerTrack"></div></div>
@@ -1494,12 +1507,38 @@ async function saveManualResult(){
 function openModal(id){$(id).classList.add("open");document.body.style.overflow="hidden"}
 function closeModal(id){$(id).classList.remove("open");if(!document.querySelector(".modal-backdrop.open"))document.body.style.overflow=""}
 async function refreshAll(){try{await Promise.all([refreshModels(),refreshResults(),refreshJobs()]);render();schedulePoll();toast("Benchmark data refreshed")}catch(error){toast(error.message)}}
-function exportResults(){
+function exportCsv(){
   if(!state.results.length){toast("No benchmark results to export");return}
   const quote=value=>`"${String(value??"").replace(/"/g,'""')}"`;
   const rows=[["Model","Model ID","Test","Status","Score","Correctness","Quality","Date","Runtime ms","Prompt tokens","Completion tokens","Reasoning tokens","Answer tokens","Cost","Notes"]];
   for(const result of state.results){const model=modelById(result.model_id),u=usageBreakdown(result);rows.push([result.model,model?.openrouter_id||"",result.test,result.status,result.score,result.correctness,result.quality,result.date,result.duration_ms,u.prompt,u.completion,u.hasReasoning?u.reasoning:"",u.hasReasoning?u.answer:u.completion,u.cost,result.notes])}
   const csv=rows.map(row=>row.map(quote).join(",")).join("\r\n"),link=document.createElement("a");link.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));link.download="stone-labs-proving-ground-results.csv";link.click();URL.revokeObjectURL(link.href);toast(`${state.results.length} results exported`)
+}
+async function exportJson(){
+  try{
+    const data=await api("/api/export");
+    const date=new Date().toISOString().split("T")[0];
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+    const link=document.createElement("a");link.href=URL.createObjectURL(blob);link.download=`stone-labs-proving-ground-backup-${date}.json`;link.click();URL.revokeObjectURL(link.href);toast(`${data.models.length} models, ${data.results.length} results backed up`)
+  }catch(error){toast(error.message)}
+}
+function toggleExportMenu(show){
+  const menu=$("exportMenu");
+  if(show==null)menu.hidden=!menu.hidden;else menu.hidden=!show;
+}
+function closeExportMenu(){ $("exportMenu").hidden=true; }
+async function importBackup(file){
+  if(!file)return;
+  try{
+    const text=await file.text();
+    const data=JSON.parse(text);
+    if(!data || typeof data!=="object" || !Array.isArray(data.models) || !Array.isArray(data.results)) throw new Error("Invalid backup file: expected {models, results}");
+    const mode=confirm("Replace mode wipes the current database and loads the backup.\n\nCancel for merge mode, which adds/updates models and appends results without deleting anything.\n\nOK = Replace, Cancel = Merge")?"replace":"merge";
+    if(mode==="replace" && !confirm("This will permanently erase all current models and results. Continue?")) return;
+    const result=await api("/api/import",{method:"POST",body:JSON.stringify({mode,data})});
+    await refreshAll();
+    toast(`${result.mode==="replace"?"Restored":"Merged"} ${result.importedModels} models, ${result.importedResults} results`);
+  }catch(error){toast(error.message)}
 }
 async function init(){
   try{
@@ -1521,10 +1560,11 @@ async function init(){
   }catch(error){$("workbenchView").innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">!</div><h2>Studio could not start</h2><p>${escapeHtml(error.message)}</p></div></div>`;toast(error.message)}
 }
 document.querySelectorAll(".nav-btn").forEach(button=>button.addEventListener("click",()=>setView(button.dataset.view)));
-$("addModelBtn").addEventListener("click",openCatalog);$("refreshBtn").addEventListener("click",refreshAll);$("exportBtn").addEventListener("click",exportResults);$("presentBtn").addEventListener("click",()=>document.body.classList.add("presenting"));$("presentExit").addEventListener("click",()=>document.body.classList.remove("presenting"));
+$("addModelBtn").addEventListener("click",openCatalog);$("refreshBtn").addEventListener("click",refreshAll);$("exportBtn").addEventListener("click",()=>toggleExportMenu());$("exportCsv").addEventListener("click",()=>{closeExportMenu();exportCsv();});$("exportJson").addEventListener("click",()=>{closeExportMenu();exportJson();});$("importBtn").addEventListener("click",()=>$("importFile").click());$("importFile").addEventListener("change",event=>{const file=event.target.files[0];if(file)importBackup(file);event.target.value="";});$("presentBtn").addEventListener("click",()=>document.body.classList.add("presenting"));$("presentExit").addEventListener("click",()=>document.body.classList.remove("presenting"));
 $("mobileMenu").addEventListener("click",()=>document.body.classList.add("sidebar-open"));$("sidebarScrim").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
 $("globalStatus").addEventListener("click",event=>{event.stopPropagation();toggleQueueDrawer()});
 document.addEventListener("click",event=>{if(!state.queueOpen)return;if(event.target.closest(".queue-wrap"))return;toggleQueueDrawer(false)});
+document.addEventListener("click",event=>{if(!event.target.closest(".export-wrap"))closeExportMenu();});
 document.querySelectorAll("[data-close]").forEach(button=>button.addEventListener("click",()=>closeModal(button.dataset.close)));
 $("manualResultSave").addEventListener("click",saveManualResult);
 $("manualResultTest").addEventListener("change",updateManualResultHint);

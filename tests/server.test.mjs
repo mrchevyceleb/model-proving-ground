@@ -618,3 +618,91 @@ test("queued and manual results snapshot the model reasoning effort",async()=>{
   // Manual docs use the model setting at document time (now low after the patch).
   assert.equal(manual.body.reasoning_level,"low");
 });
+
+test("export and import endpoints move data between databases",async()=>{
+  let importServer=null;
+  let importDbPath;
+  try{
+    if(!server) await startServer({pauseQueue:true});
+    const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Exportable Model",provider:"Test"})});
+    assert.ok([200,201].includes(model.response.status));
+    const result=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"halo",output:"<html>export</html>",correctness:50,quality:20})});
+    assert.equal(result.response.status,201);
+
+    const exported=await request("/api/export");
+    assert.equal(exported.response.status,200);
+    assert.equal(exported.body.version,"season-2.0");
+    assert.ok(Array.isArray(exported.body.models));
+    assert.ok(Array.isArray(exported.body.results));
+    const modelBackup=exported.body.models.find(m=>m.id===model.body.id);
+    assert.ok(modelBackup);
+    const resultBackup=exported.body.results.find(r=>r.id===result.body.id);
+    assert.ok(resultBackup);
+    assert.equal(resultBackup.model_id,model.body.id);
+
+    importDbPath=path.join(tempDir,"import-test.db");
+    try{fs.unlinkSync(importDbPath);}catch{}
+    const importPort=port+1;
+    importServer=spawn(process.execPath,["--experimental-sqlite","server.mjs"],{
+      cwd:path.resolve(import.meta.dirname,".."),
+      env:{...process.env,PG_PORT:String(importPort),PG_DB_PATH:importDbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:"1"},
+      stdio:["ignore","pipe","pipe"]
+    });
+    let serverOutput="";
+    importServer.stderr.on("data",chunk=>serverOutput+=chunk);
+    importServer.stdout.on("data",chunk=>serverOutput+=chunk);
+    await new Promise((resolve,reject)=>{
+      const deadline=Date.now()+10000;
+      const poll=async()=>{
+        try{
+          const res=await fetch(`http://127.0.0.1:${importPort}/api/health`);
+          if(res.ok){resolve();return;}
+        }catch{}
+        if(Date.now()>deadline){reject(new Error(`import server did not start: ${serverOutput}`));return;}
+        setTimeout(poll,100);
+      };
+      poll();
+    });
+
+    const replace=await fetch(`http://127.0.0.1:${importPort}/api/import`,{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({mode:"replace",data:exported.body})
+    });
+    assert.equal(replace.status,200);
+    const replaceBody=await replace.json();
+    assert.equal(replaceBody.importedModels,exported.body.models.length);
+    assert.equal(replaceBody.importedResults,exported.body.results.length);
+
+    const importedModels=await fetch(`http://127.0.0.1:${importPort}/api/models`);
+    const modelsJson=await importedModels.json();
+    assert.equal(modelsJson.length,exported.body.models.length);
+    assert.ok(modelsJson.find(m=>m.display_name==="Exportable Model"));
+    const importedResults=await fetch(`http://127.0.0.1:${importPort}/api/results`);
+    const resultsJson=await importedResults.json();
+    assert.equal(resultsJson.length,exported.body.results.length);
+    const haloResult=resultsJson.find(r=>r.test_id==="halo" && r.model_id===modelsJson.find(m=>m.display_name==="Exportable Model")?.id);
+    assert.ok(haloResult);
+    assert.equal(haloResult.correctness,50);
+    assert.equal(haloResult.quality,20);
+
+    const merge=await fetch(`http://127.0.0.1:${importPort}/api/import`,{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({mode:"merge",data:exported.body})
+    });
+    assert.equal(merge.status,200);
+    const mergeBody=await merge.json();
+    assert.equal(mergeBody.importedResults,0);
+    assert.equal(mergeBody.skippedResults,exported.body.results.length);
+  }catch(error){
+    console.error("export/import test error:",error);
+    throw error;
+  }finally{
+    if(importServer){
+      importServer.kill();
+      await new Promise(resolve=>importServer.once("close",resolve));
+    }
+    if(importDbPath)try{fs.unlinkSync(importDbPath);}catch{}
+  }
+});

@@ -1280,6 +1280,91 @@ async function handleApi(req,res,url){
       const models=await fetchLocalCatalog();
       return sendJson(res,200,{ models, fetchedAt:localCatalogCache.at, source:"lm-studio", endpoint:LM_STUDIO_API });
     }
+    if(req.method==="GET" && pathname==="/api/export"){
+      const models=db.prepare("SELECT * FROM models ORDER BY sort_order, created, id").all();
+      const results=db.prepare("SELECT * FROM results ORDER BY created, id").all();
+      return sendJson(res,200,{ version:BENCHMARK_VERSION, exportedAt:Date.now(), models, results });
+    }
+    if(req.method==="POST" && pathname==="/api/import"){
+      const body=await readBody(req,50_000_000);
+      const data=body.data;
+      const mode=body.mode==="replace"?"replace":"merge";
+      if(!data || typeof data!=="object" || !Array.isArray(data.models) || !Array.isArray(data.results)){
+        return sendJson(res,400,{ error:"Invalid backup format. Expected { models: [], results: [] }" });
+      }
+      db.exec("BEGIN IMMEDIATE");
+      try{
+        if(mode==="replace"){
+          db.prepare("DELETE FROM job_items").run();
+          db.prepare("DELETE FROM results").run();
+          db.prepare("DELETE FROM jobs").run();
+          db.prepare("DELETE FROM models").run();
+          db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('models','results','job_items','jobs')").run();
+        }
+        const idMap=new Map(); // old model id -> current model id
+        let modelCount=0;
+        for(const m of data.models){
+          const openrouterId=String(m.openrouter_id||"").trim();
+          const source=["lm-studio","manual"].includes(m.source)?m.source:"openrouter";
+          if(!openrouterId) continue;
+          modelCount++;
+          const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=? AND source=?").get(openrouterId,source);
+          if(existing){
+            db.prepare("UPDATE models SET display_name=?, provider=?, color=?, sort_order=?, archived=?, reasoning_level=? WHERE id=?")
+              .run(
+                String(m.display_name||existing.display_name).slice(0,100),
+                String(m.provider||existing.provider||"").slice(0,60),
+                String(m.color||existing.color||COLORS[0]),
+                Number(m.sort_order??existing.sort_order??0),
+                Number(m.archived??existing.archived??0),
+                m.reasoning_level||existing.reasoning_level||null,
+                existing.id
+              );
+            idMap.set(Number(m.id),existing.id);
+          }else{
+            const color=String(m.color||COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count%COLORS.length]);
+            if(mode==="replace"){
+              db.prepare("INSERT INTO models(id, openrouter_id, display_name, provider, color, created, sort_order, archived, source, reasoning_level) VALUES(?,?,?,?,?,?,?,?,?,?)")
+                .run(Number(m.id)||0, openrouterId, String(m.display_name||"").slice(0,100), String(m.provider||"").slice(0,60), color, Number(m.created||Date.now()), Number(m.sort_order||0), Number(m.archived||0), source, m.reasoning_level||null);
+              idMap.set(Number(m.id), Number(m.id));
+            }else{
+              const info=db.prepare("INSERT INTO models(openrouter_id, display_name, provider, color, created, sort_order, archived, source, reasoning_level) VALUES(?,?,?,?,?,?,?,?,?)")
+                .run(openrouterId, String(m.display_name||"").slice(0,100), String(m.provider||"").slice(0,60), color, Number(m.created||Date.now()), Number(m.sort_order||0), Number(m.archived||0), source, m.reasoning_level||null);
+              idMap.set(Number(m.id), Number(info.lastInsertRowid));
+            }
+          }
+        }
+        let imported=0, skipped=0;
+        const resultColumns=["id","model","test","score","corr","qual","date","notes","type","output","created","test_id","model_id","status","correctness","quality","scored","duration_ms","error","finish_reason","usage_json","rubric_json","batch_id","started","completed","benchmark_version","source","run_index","run_total","reasoning_level"];
+        for(const r of data.results){
+          const modelId=idMap.get(Number(r.model_id));
+          if(!modelId){ skipped++; continue; }
+          const displayName=db.prepare("SELECT display_name FROM models WHERE id=?").get(modelId).display_name;
+          const values=[
+            String(displayName||r.model||""), String(r.test||""), String(r.score||""), String(r.corr||""), String(r.qual||""), String(r.date||""), String(r.notes||""), String(r.type||""), String(r.output||""), Number(r.created||Date.now()), String(r.test_id||""), modelId, String(r.status||"complete"), Number(r.correctness??null), Number(r.quality??null), Number(r.scored??0), Number(r.duration_ms??null), String(r.error||null), String(r.finish_reason||null), String(r.usage_json||null), String(r.rubric_json||null), String(r.batch_id||null), Number(r.started??null), Number(r.completed??null), String(r.benchmark_version||BENCHMARK_VERSION), String(r.source||"auto"), Number(r.run_index??1), Number(r.run_total??1), String(r.reasoning_level||null)
+          ];
+          if(mode==="replace"){
+            db.prepare(`INSERT INTO results(${resultColumns.join(",")}) VALUES(${new Array(resultColumns.length).fill("?").join(",")})`)
+              .run(Number(r.id)||0, ...values);
+            imported++;
+          }else{
+            const existingResult=db.prepare("SELECT 1 FROM results WHERE model_id=? AND test_id=? AND created=?").get(modelId,values[10],values[9]);
+            if(existingResult){ skipped++; continue; }
+            db.prepare(`INSERT INTO results(${resultColumns.slice(1).join(",")}) VALUES(${new Array(resultColumns.length-1).fill("?").join(",")})`)
+              .run(...values);
+            imported++;
+          }
+        }
+        if(mode==="replace"){
+          const maxModelId=db.prepare("SELECT COALESCE(MAX(id),0) AS max FROM models").get().max;
+          const maxResultId=db.prepare("SELECT COALESCE(MAX(id),0) AS max FROM results").get().max;
+          db.prepare("INSERT OR REPLACE INTO sqlite_sequence(name, seq) VALUES('models',?)").run(maxModelId);
+          db.prepare("INSERT OR REPLACE INTO sqlite_sequence(name, seq) VALUES('results',?)").run(maxResultId);
+        }
+        db.exec("COMMIT");
+        return sendJson(res,200,{ ok:true, mode, importedModels:modelCount, importedResults:imported, skippedResults:skipped });
+      }catch(error){ db.exec("ROLLBACK"); throw error; }
+    }
     if(req.method==="GET" && pathname==="/api/models"){
       const rows=db.prepare(`SELECT m.*,
         (SELECT COUNT(*) FROM results r WHERE r.model_id=m.id) AS run_count,

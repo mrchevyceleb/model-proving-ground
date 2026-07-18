@@ -10,9 +10,14 @@
     "drive": "node --experimental-sqlite scripts/mpg-drive.mjs",
     "make-holdouts": "node scripts/make-holdouts.mjs",
     "test": "node --experimental-sqlite --test tests/*.test.mjs",
+    "test:ui": "playwright test",
     "check": "node --check server.mjs && node --check agent-runner.mjs && node --check sandbox-evaluator.mjs && node --check benchmark-config.mjs && node --check scripts/mpg-bench.mjs"
   },
   "engines": {
     "node": ">=22"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.61.1",
+    "playwright": "^1.61.1"
   }
 }

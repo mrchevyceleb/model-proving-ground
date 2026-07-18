@@ -16,3 +16,5 @@ games/*.scad
 games/*.txt
 _server.mjs
 .playwright-mcp/
+node_modules/
+test-results/
