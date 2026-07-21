@@ -7,6 +7,7 @@
  *   node --experimental-sqlite scripts/manual-kimi-agent-run.mjs fake-bug
  */
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { spawn } from "child_process";
 import { fileURLToPath } from "url";
@@ -16,6 +17,26 @@ import { finalizeAutoScore } from "../reasoning-grader.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
+// Match server.mjs resolution so manual rows land in the DB the studio reads.
+const SHARED_DB_DIR = process.env.PG_SHARED_DB_DIR
+  || (process.platform === "win32"
+    ? "C:\\GLOBAL-AGENT-CONFIGS\\model-proving-ground"
+    : path.join(os.homedir(), "GLOBAL-AGENT-CONFIGS", "model-proving-ground"));
+const LOCAL_DB_PATH = path.join(ROOT, "results.db");
+function resolveDbPath(){
+  if(process.env.PG_DB_PATH) return path.resolve(process.env.PG_DB_PATH);
+  if(process.env.PG_DB_LOCAL === "1") return LOCAL_DB_PATH;
+  const shared = path.join(SHARED_DB_DIR, "results.db");
+  return fs.existsSync(shared) ? shared : LOCAL_DB_PATH;
+}
+const DB_PATH = resolveDbPath();
+try{
+  const lock = JSON.parse(fs.readFileSync(DB_PATH + ".lock", "utf8"));
+  const age = Date.now() - Number(lock.heartbeatAt || lock.acquiredAt || 0);
+  if(age < 120_000){
+    console.warn(`Warning: results DB lock held by ${lock.host || "another machine"} (heartbeat ${Math.round(age/1000)}s ago). Writes may collide with the running studio.`);
+  }
+}catch{}
 const task = process.argv[2];
 // Roster id (studio / results.db), API model id (provider), optional endpoint + reasoning.
 // Examples:
@@ -34,7 +55,8 @@ if(!["tool-loop","fake-bug"].includes(task)){
 }
 
 const test = TEST_BY_ID[task];
-const db = new DatabaseSync(path.join(ROOT, "results.db"));
+console.log(`Using results DB: ${DB_PATH}`);
+const db = new DatabaseSync(DB_PATH);
 const model = db.prepare("SELECT * FROM models WHERE openrouter_id=? AND archived=0").get(rosterModelId);
 if(!model){
   console.error(`Model not in roster: ${rosterModelId}`);

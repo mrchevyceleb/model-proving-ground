@@ -12,7 +12,7 @@ Double-click **`start.bat`**, or run:
 npm start
 ```
 
-The studio opens at `http://localhost:8777`.
+The studio opens at `http://localhost:8777`. `start.bat` launches the server headless (no terminal window) and opens the browser.
 
 Requirements:
 
@@ -20,6 +20,24 @@ Requirements:
 - An OpenRouter key in `OPENROUTER_API_KEY` or the gitignored `key.local.js` for hosted models
 - Optional: LM Studio with its local server enabled. The default endpoint is `http://127.0.0.1:1234/v1`. Set `PG_LM_STUDIO_URL` to override it.
 - A tool-calling model for the two agent-tier tests
+
+### Shared results (Syncthing)
+
+By default the studio stores results in:
+
+```text
+C:\GLOBAL-AGENT-CONFIGS\model-proving-ground\results.db
+```
+
+That folder rides on your existing **GLOBAL-AGENT-CONFIGS** Syncthing share, so both machines see the same models, scores, and artifacts. A small `results.db.lock` file makes sure only one machine writes at a time. On shutdown the server checkpoints the SQLite WAL into `results.db` so Syncthing mostly syncs one clean file.
+
+Overrides:
+
+- `PG_DB_PATH` — use an explicit database file
+- `PG_DB_LOCAL=1` — force the repo-local `results.db` instead of the shared path
+- `PG_SHARED_DB_DIR` — change the shared directory
+
+If startup says the DB is locked, stop the studio on the other machine (`npx --yes kill-port 8777`) or wait ~2 minutes for a stale lock to expire.
 
 ## Workflow
 
@@ -98,7 +116,7 @@ Hides editing chrome and expands the active view for clean 16:9 capture during d
 
 ## Storage
 
-Results live in `results.db`, which is ignored by Git. Each result stores:
+Results live in the shared Syncthing DB above (or repo-local `results.db` when `PG_DB_LOCAL=1`). The file is ignored by Git. Each result stores:
 
 - Exact model and benchmark version
 - Test status and generated output

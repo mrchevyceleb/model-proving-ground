@@ -3,6 +3,7 @@
 import http from "http";
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { fileURLToPath } from "url";
 import { exec, spawn } from "child_process";
 import { createHash, randomUUID } from "crypto";
@@ -14,8 +15,175 @@ import { getHoldoutPrompt, getReasoningParams, holdoutsActive, activeSeasonMeta 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
-const DB_PATH = process.env.PG_DB_PATH || path.join(__dirname, "results.db");
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
+
+// Shared results live under GLOBAL-AGENT-CONFIGS so Syncthing keeps both machines
+// on one DB. Override with PG_DB_PATH, or force the repo-local file with PG_DB_LOCAL=1.
+const SHARED_DB_DIR = process.env.PG_SHARED_DB_DIR
+  || (process.platform === "win32"
+    ? "C:\\GLOBAL-AGENT-CONFIGS\\model-proving-ground"
+    : path.join(os.homedir(), "GLOBAL-AGENT-CONFIGS", "model-proving-ground"));
+const LOCAL_DB_PATH = path.join(__dirname, "results.db");
+const LOCK_STALE_MS = Math.max(30_000, Number(process.env.PG_DB_LOCK_STALE_MS || 120_000));
+const CHECKPOINT_EVERY_MS = Math.max(15_000, Number(process.env.PG_DB_CHECKPOINT_MS || 60_000));
+// On a second machine's first boot, Syncthing may still be delivering results.db.
+// Wait this long before creating/seeding so we never fork an empty shared DB.
+const SHARED_DB_WAIT_MS = Math.max(0, Number(process.env.PG_DB_WAIT_MS ?? 15_000));
+const INSTANCE_ID = randomUUID();
+const HOST_NAME = os.hostname() || "unknown-host";
+
+function resolveDbPath(){
+  if(process.env.PG_DB_PATH) return path.resolve(process.env.PG_DB_PATH);
+  if(process.env.PG_DB_LOCAL === "1") return LOCAL_DB_PATH;
+  try{
+    fs.mkdirSync(SHARED_DB_DIR, { recursive:true });
+    return path.join(SHARED_DB_DIR, "results.db");
+  }catch{
+    return LOCAL_DB_PATH;
+  }
+}
+
+function waitForSharedDbArrival(dbPath){
+  // Only applies to the default shared resolution; explicit paths are the caller's job.
+  if(process.env.PG_DB_PATH || process.env.PG_DB_LOCAL === "1") return;
+  if(fs.existsSync(dbPath) || !SHARED_DB_WAIT_MS) return;
+  const deadline = Date.now() + SHARED_DB_WAIT_MS;
+  console.log(`  Shared results.db not found. Waiting up to ${Math.round(SHARED_DB_WAIT_MS/1000)}s for Syncthing to deliver it...`);
+  const spin = new Int32Array(new SharedArrayBuffer(4));
+  while(Date.now() < deadline){
+    if(fs.existsSync(dbPath)){ console.log("  Shared results.db arrived."); return; }
+    Atomics.wait(spin, 0, 0, 500);
+  }
+  console.warn("  No shared results.db arrived. Will seed from the repo-local copy if present, else create a fresh DB.");
+  console.warn("  If this is a second machine whose Syncthing has not finished syncing, stop now (Ctrl+C) and retry after sync.");
+}
+
+function seedSharedDbIfNeeded(dbPath){
+  if(dbPath === LOCAL_DB_PATH) return;
+  if(fs.existsSync(dbPath)) return;
+  if(!fs.existsSync(LOCAL_DB_PATH)) return;
+  try{
+    // Collapse any local WAL into the main file before the first shared copy.
+    const seed = new DatabaseSync(LOCAL_DB_PATH);
+    try{ seed.exec("PRAGMA wal_checkpoint(TRUNCATE);"); }catch{}
+    seed.close();
+  }catch{}
+  fs.mkdirSync(path.dirname(dbPath), { recursive:true });
+  fs.copyFileSync(LOCAL_DB_PATH, dbPath);
+  console.log(`  Seeded shared DB from local results.db -> ${dbPath}`);
+}
+
+const DB_PATH = resolveDbPath();
+const DB_LOCK_PATH = `${DB_PATH}.lock`;
+waitForSharedDbArrival(DB_PATH);
+seedSharedDbIfNeeded(DB_PATH);
+
+function readDbLock(){
+  try{
+    return JSON.parse(fs.readFileSync(DB_LOCK_PATH, "utf8"));
+  }catch{
+    return null;
+  }
+}
+
+function dbLockPayload(existing=null){
+  return {
+    instanceId: INSTANCE_ID,
+    pid: process.pid,
+    host: HOST_NAME,
+    port: PORT,
+    dbPath: DB_PATH,
+    acquiredAt: existing?.instanceId === INSTANCE_ID && existing?.acquiredAt ? existing.acquiredAt : Date.now(),
+    heartbeatAt: Date.now()
+  };
+}
+
+function lockAgeMs(lock){
+  const ts = Number(lock?.heartbeatAt || lock?.acquiredAt || 0);
+  return ts ? Date.now() - ts : Number.POSITIVE_INFINITY;
+}
+
+function formatLockHolder(lock){
+  if(!lock) return "unknown";
+  const host = lock.host || "unknown-host";
+  const pid = lock.pid != null ? `pid ${lock.pid}` : "pid ?";
+  const ageSec = Math.max(0, Math.round(lockAgeMs(lock) / 1000));
+  return `${host} (${pid}, heartbeat ${ageSec}s ago)`;
+}
+
+function acquireDbLock(){
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive:true });
+  for(let attempt=0; attempt<4; attempt++){
+    const existing = readDbLock();
+    if(existing && existing.instanceId !== INSTANCE_ID){
+      const age = lockAgeMs(existing);
+      // Same machine + dead PID: safe to steal immediately.
+      let sameHostDead = false;
+      if(existing.host === HOST_NAME && Number.isFinite(Number(existing.pid))){
+        try{ process.kill(Number(existing.pid), 0); }
+        catch{ sameHostDead = true; }
+      }
+      if(!sameHostDead && age < LOCK_STALE_MS){
+        const err = new Error(`Results DB is locked by ${formatLockHolder(existing)}. Stop the studio on that machine, or wait for the lock to go stale (~${Math.ceil(LOCK_STALE_MS/1000)}s).`);
+        err.code = "PG_DB_LOCKED";
+        err.lock = existing;
+        throw err;
+      }
+      if(!sameHostDead){
+        console.warn(`  Stale DB lock from ${formatLockHolder(existing)} — taking over.`);
+      }
+      try{ fs.unlinkSync(DB_LOCK_PATH); }catch{}
+    }
+    try{
+      // Atomic exclusive create: if two processes race, exactly one wins and the
+      // loser re-evaluates instead of overwriting the winner's lock.
+      fs.writeFileSync(DB_LOCK_PATH, JSON.stringify(dbLockPayload(), null, 2), { flag:"wx" });
+      return readDbLock();
+    }catch(error){
+      if(error?.code === "EEXIST") continue;
+      throw error;
+    }
+  }
+  const err = new Error("Could not acquire the results DB lock after repeated races.");
+  err.code = "PG_DB_LOCKED";
+  throw err;
+}
+
+function touchDbLock(){
+  const existing = readDbLock();
+  if(existing && existing.instanceId !== INSTANCE_ID) return false;
+  if(!existing){
+    // Lock vanished (stolen + released, or synced away). Re-acquire atomically;
+    // EEXIST means another machine grabbed it first.
+    try{
+      fs.writeFileSync(DB_LOCK_PATH, JSON.stringify(dbLockPayload(), null, 2), { flag:"wx" });
+      return true;
+    }catch(error){
+      if(error?.code === "EEXIST") return false;
+      throw error;
+    }
+  }
+  const tmp = `${DB_LOCK_PATH}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(dbLockPayload(existing), null, 2));
+  fs.renameSync(tmp, DB_LOCK_PATH);
+  return true;
+}
+
+function releaseDbLock(){
+  const existing = readDbLock();
+  if(existing && existing.instanceId && existing.instanceId !== INSTANCE_ID) return;
+  try{ fs.unlinkSync(DB_LOCK_PATH); }catch{}
+}
+
+try{
+  acquireDbLock();
+}catch(error){
+  if(error?.code === "PG_DB_LOCKED"){
+    console.error(`\n  ${error.message}\n`);
+    process.exit(2);
+  }
+  throw error;
+}
 // How many independent jobs may run at once. Items inside one job still run sequentially.
 // Override with PG_JOB_CONCURRENCY. Floor 1, cap 6 so we do not melt OpenRouter quotas.
 const JOB_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.PG_JOB_CONCURRENCY || 3)));
@@ -41,8 +209,64 @@ function loadKey(){
 }
 const OPENROUTER_KEY = loadKey();
 
+// Qwen Token Plan (OpenAI-compatible). Used for preview models not yet on OpenRouter
+// (e.g. qwen3.8-max-preview). Override region/base with QWEN_BASE_URL.
+const QWEN_API_BASE = (process.env.QWEN_BASE_URL || "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1").replace(new RegExp("/+$"), "");
+function loadQwenKey(){
+  if(process.env.QWEN_API_KEY) return process.env.QWEN_API_KEY.trim();
+  try{
+    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
+    return local.match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0] || "";
+  }catch{ return ""; }
+}
+const QWEN_KEY = loadQwenKey();
+
+// Table-driven provider resolver. Adding a non-OpenRouter source is one entry.
+//   label   - shown in error messages
+//   base    - API root (no trailing chat/completions)
+//   key     - bearer token; "" means no Authorization header (local servers)
+//   usage   - send stream_options.include_usage
+//   thinking- "openrouter" (reasoning:{effort}) | "qwen" (enable_thinking) | null
+function providerFor(source){
+  const s = String(source || "openrouter");
+  if(s === "lm-studio") return { id:"lm-studio", label:"LM Studio", base:LM_STUDIO_API, key:"", usage:false, thinking:null };
+  if(s === "qwen")      return { id:"qwen", label:"Qwen Token Plan", base:QWEN_API_BASE, key:QWEN_KEY, usage:true, thinking:"qwen" };
+  return { id:"openrouter", label:"OpenRouter", base:OPENROUTER_API, key:OPENROUTER_KEY, usage:true, thinking:"openrouter" };
+}
+
 const db = new DatabaseSync(DB_PATH);
-db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;");
+
+function checkpointDb(mode="PASSIVE"){
+  try{
+    // Keep the main results.db file complete so Syncthing mostly ships one file.
+    // TRUNCATE on shutdown; PASSIVE/FULL while live.
+    db.exec(`PRAGMA wal_checkpoint(${mode});`);
+    return true;
+  }catch(error){
+    console.warn("  wal_checkpoint failed:", error.message || error);
+    return false;
+  }
+}
+
+const lockHeartbeatTimer = setInterval(()=>{
+  try{
+    if(!touchDbLock()){
+      console.error("  DB lock was stolen by another machine. Shutting down to protect results.db.");
+      shutdown();
+    }
+  }catch(error){
+    console.warn("  DB lock heartbeat failed:", error.message || error);
+  }
+}, Math.min(30_000, Math.floor(LOCK_STALE_MS / 3)));
+lockHeartbeatTimer.unref?.();
+
+const checkpointTimer = setInterval(()=>{
+  checkpointDb("PASSIVE");
+}, CHECKPOINT_EVERY_MS);
+checkpointTimer.unref?.();
+// Initial collapse so a previous crash's WAL is folded before Syncthing scans.
+checkpointDb("TRUNCATE");
 db.exec(`CREATE TABLE IF NOT EXISTS results(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   model TEXT, test TEXT, score TEXT, corr TEXT, qual TEXT,
@@ -688,26 +912,36 @@ function finalizeSimpleOutput(content, reasoningText, test, finishReason=null){
 }
 
 async function streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, parentSignal){
-  const local=model.source==="lm-studio";
-  const endpoint=local?`${LM_STUDIO_API}/chat/completions`:`${OPENROUTER_API}/chat/completions`;
+  const prov=providerFor(model.source);
+  if(prov.id!=="lm-studio"&&!prov.key) throw new Error(`${prov.label} key is not configured`);
+  const endpoint=`${prov.base}/chat/completions`;
   const reasoningLevel=model.reasoning_level||null;
+  const headers={ "Content-Type":"application/json" };
+  if(prov.key) headers.Authorization=`Bearer ${prov.key}`;
+  const body={
+    model:model.openrouter_id,
+    messages,
+    temperature:0,
+    max_tokens:maxTokens,
+    stream:true,
+    ...(prov.usage?{stream_options:{ include_usage:true }}:{}),
+  };
+  if(reasoningLevel){
+    if(prov.thinking==="openrouter") body.reasoning={effort:reasoningLevel};
+    else if(prov.thinking==="qwen"){
+      if(reasoningLevel==="none") throw new Error(`${prov.label} requires thinking enabled; choose minimal or higher`);
+      body.enable_thinking=true;
+    }
+  }
   const response=await fetch(endpoint,{
     method:"POST",
-    headers:{ ...(local?{}:{ Authorization:`Bearer ${OPENROUTER_KEY}` }), "Content-Type":"application/json" },
+    headers,
     signal:AbortSignal.any([parentSignal,AbortSignal.timeout(SIMPLE_COMPLETION_TIMEOUT_MS)]),
-    body:JSON.stringify({
-      model:model.openrouter_id,
-      messages,
-      temperature:0,
-      max_tokens:maxTokens,
-      stream:true,
-      ...(local?{}:{stream_options:{ include_usage:true }}),
-      ...(reasoningLevel?{reasoning:{effort:reasoningLevel}}:{})
-    })
+    body:JSON.stringify(body)
   });
   if(!response.ok){
     const detail=(await response.text()).slice(0,1000);
-    throw new Error(`${local?"LM Studio":"OpenRouter"} HTTP ${response.status}: ${detail}`);
+    throw new Error(`${prov.label} HTTP ${response.status}: ${detail}`);
   }
   const reader=response.body.getReader();
   const decoder=new TextDecoder();
@@ -1012,22 +1246,27 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
   }
 }
 
-function agentChildEnv(){
+function agentChildEnv(source){
   const env={};
   for(const key of ["PATH","Path","PATHEXT","SystemRoot","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","HOME","USERPROFILE","LANG","LC_ALL","NODE_NO_WARNINGS"]){
     if(process.env[key]!=null)env[key]=process.env[key];
   }
-  env.OPENROUTER_API_KEY=OPENROUTER_KEY;
+  const prov=providerFor(source);
+  // Only expose the credential the selected provider needs, so an LM Studio child
+  // never receives the Qwen or OpenRouter key.
+  if(prov.id==="openrouter") env.OPENROUTER_API_KEY=OPENROUTER_KEY;
+  else if(prov.id==="qwen"){ env.QWEN_API_KEY=QWEN_KEY; env.QWEN_BASE_URL=QWEN_API_BASE; }
   return env;
 }
 function runAgentTest(model, test, onProgress, jobId=null){
   return new Promise((resolve, reject)=>{
     const started=Date.now();
-    const endpoint=model.source==="lm-studio"?`${LM_STUDIO_API}/chat/completions`:`${OPENROUTER_API}/chat/completions`;
-    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", model.openrouter_id, "--endpoint", endpoint, ...(model.source==="lm-studio"?["--local"]:[]), "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[])];
+    const prov=providerFor(model.source);
+    const endpoint=`${prov.base}/chat/completions`;
+    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", model.openrouter_id, "--endpoint", endpoint, "--source", prov.id, "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[])];
     const child=spawn(process.execPath,args,{
       cwd:__dirname,
-      env:agentChildEnv(),
+      env:agentChildEnv(model.source),
       windowsHide:true,
       stdio:["ignore","pipe","pipe"]
     });
@@ -1252,7 +1491,26 @@ async function handleApi(req,res,url){
   const pathname=url.pathname;
   try{
     if(req.method==="GET" && pathname==="/api/health"){
-      return sendJson(res,200,{ ok:true, keyConfigured:Boolean(OPENROUTER_KEY), queueRunning:activeJobCount>0, activeJobs:activeJobCount, jobConcurrency:JOB_CONCURRENCY, queuedJobs:jobQueue.length, version:BENCHMARK_VERSION, holdout: holdoutsActive() ? activeSeasonMeta() : null });
+      const lock = readDbLock();
+      return sendJson(res,200,{
+        ok:true,
+        keyConfigured:Boolean(OPENROUTER_KEY),
+        queueRunning:activeJobCount>0,
+        activeJobs:activeJobCount,
+        jobConcurrency:JOB_CONCURRENCY,
+        queuedJobs:jobQueue.length,
+        version:BENCHMARK_VERSION,
+        holdout: holdoutsActive() ? activeSeasonMeta() : null,
+        dbPath:DB_PATH,
+        dbShared: path.resolve(DB_PATH) !== path.resolve(LOCAL_DB_PATH),
+        dbLock: lock ? {
+          host: lock.host,
+          pid: lock.pid,
+          heartbeatAt: lock.heartbeatAt,
+          ageMs: lockAgeMs(lock),
+          mine: lock.instanceId === INSTANCE_ID
+        } : null
+      });
     }
     if(req.method==="GET" && pathname==="/api/config"){
       return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null });
@@ -1374,7 +1632,7 @@ async function handleApi(req,res,url){
     }
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
-      const source=["lm-studio","manual"].includes(body.source)?body.source:"openrouter";
+      const source=["lm-studio","manual","qwen"].includes(body.source)?body.source:"openrouter";
       const VALID_REASONING=["none","minimal","low","medium","high","xhigh"];
       const reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       if(source==="manual"){
@@ -1577,7 +1835,8 @@ async function handleApi(req,res,url){
       const models=modelIds.map(getModel).filter(Boolean);
       if(!models.length || models.length!==modelIds.length) return sendJson(res,400,{ error:"Select a valid model" });
       if(models.some(model=>model.source==="manual")) return sendJson(res,400,{ error:"Manual models can't be auto-run. Use Document result instead." });
-      if(models.some(model=>model.source!=="lm-studio")&&!OPENROUTER_KEY) return sendJson(res,503,{ error:"OpenRouter key is not configured" });
+      const missingProviders=[...new Set(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&!prov.key).map(prov=>prov.label))];
+      if(missingProviders.length) return sendJson(res,503,{ error:`${missingProviders.join(", ")} key is not configured` });
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : TESTS.map(test=>test.id);
       const tests=requested.map(id=>TEST_BY_ID[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
@@ -1637,12 +1896,24 @@ const server=http.createServer(async(req,res)=>{
   });
 });
 
+server.on("error", (err)=>{
+  if(err && err.code==="EADDRINUSE"){
+    console.error(`\n  Port ${PORT} is already in use.`);
+    console.error(`  Open the existing studio at http://localhost:${PORT}`);
+    console.error("  Or stop the other process, or set PG_PORT to a free port.\n");
+    process.exit(1);
+  }
+  console.error("\n  Failed to start the benchmark server:", err);
+  process.exit(1);
+});
+
 server.listen(PORT,"127.0.0.1",()=>{
   const address=server.address();
   const actualPort=typeof address==="object" ? address.port : PORT;
   console.log("\n  STONE LABS PROVING GROUND");
   console.log(`  Open:       http://localhost:${actualPort}`);
   console.log(`  Results DB: ${DB_PATH}`);
+  console.log(`  DB lock:    ${DB_LOCK_PATH}`);
   console.log(`  OpenRouter: ${OPENROUTER_KEY ? "ready" : "key missing"}`);
   console.log(`  LM Studio:  ${LM_STUDIO_API}`);
   console.log("  (close this window to stop the server)\n");
@@ -1654,6 +1925,8 @@ server.listen(PORT,"127.0.0.1",()=>{
 function shutdown(){
   if(shuttingDown)return;
   shuttingDown=true;
+  try{ clearInterval(lockHeartbeatTimer); }catch{}
+  try{ clearInterval(checkpointTimer); }catch{}
   abortAllJobResources();
   for(const child of activeOpenScadChildren)terminateProcessTree(child);
   try{
@@ -1663,8 +1936,16 @@ function shutdown(){
     db.prepare("UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE status IN ('running','cancelling')").run();
     db.exec("COMMIT");
   }catch{try{db.exec("ROLLBACK");}catch{}}
-  server.close(()=>setTimeout(()=>{try{db.close();}catch{}process.exit(0);},250));
-  setTimeout(()=>process.exit(0),2500).unref();
+  // Fold WAL into results.db before Syncthing picks up the change, then drop the lock.
+  checkpointDb("TRUNCATE");
+  const finish=()=>{
+    try{ db.close(); }catch{}
+    releaseDbLock();
+    process.exit(0);
+  };
+  server.close(()=>setTimeout(finish,250));
+  setTimeout(finish,2500).unref();
 }
 process.on("SIGINT",shutdown);
 process.on("SIGTERM",shutdown);
+process.on("exit",()=>{ try{ releaseDbLock(); }catch{} });
