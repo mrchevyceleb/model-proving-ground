@@ -231,10 +231,13 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .compare-empty{padding:70px 30px;border:1px dashed var(--line-bright);border-radius:22px;text-align:center;color:var(--muted)}
 .compare-empty .big{font:900 60px var(--mono);color:var(--acid)}
 .compare-empty h3{color:var(--ink);font-size:21px;margin:12px 0 7px}
-.compare-models{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.compare-models{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
 .compare-chip{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:11px}
 .compare-chip i{width:8px;height:8px;border-radius:50%;background:var(--chip-color)}
 .compare-chip button{border:0;background:transparent;color:var(--muted);cursor:pointer;padding:0}
+.compare-chip button:hover{color:var(--bad)}
+.compare-clear{border:1px solid var(--line);background:transparent;border-radius:999px;padding:8px 12px;color:var(--muted);cursor:pointer;font:10px var(--mono);text-transform:uppercase;letter-spacing:.6px;transition:.14s ease}
+.compare-clear:hover{border-color:var(--bad);color:var(--bad);background:rgba(255,108,108,.08)}
 .compare-overview{display:grid;grid-template-columns:minmax(290px,.78fr) minmax(0,1.4fr);gap:14px;margin-bottom:14px}
 .radar-card{padding:17px;min-height:360px}
 .radar-card h3,.matrix-card h3,.compare-output-head h3{font-size:13px;margin:0}
@@ -444,7 +447,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
       </div>
     </div>
     <div class="model-list" id="modelList"></div>
-    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking OpenRouter</span></div><div class="sidebar-tip">Drag models to reorder. Mark two or more for a direct comparison.</div></div>
+    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking OpenRouter</span></div><div class="sidebar-tip">Drag models to reorder. Mark two or more for a direct comparison. Clear all from the Compare tab.</div></div>
   </aside>
   <main class="main">
     <header class="topbar">
@@ -937,6 +940,14 @@ function toggleCompare(id){
   if(state.compareIds.length>4){state.compareIds.shift();toast("Comparison is limited to four models")}
   localStorage.setItem("pg_compare",JSON.stringify(state.compareIds));render();
 }
+function clearCompare(){
+  if(!state.compareIds.length)return;
+  state.compareIds=[];
+  localStorage.removeItem("pg_compare");
+  const cv=$("compareView");if(cv) delete cv.dataset.fp;
+  render();
+  toast("Comparison cleared");
+}
 async function reorderModels(sourceId,targetId){
   if(sourceId===targetId)return;
   const ordered=[...state.models],from=ordered.findIndex(model=>Number(model.id)===sourceId),to=ordered.findIndex(model=>Number(model.id)===targetId);
@@ -1101,12 +1112,21 @@ function renderCompare(){
     return;
   }
   root.dataset.fp=compareFp;
-  if(models.length<2){delete root.dataset.fp;root.innerHTML=`<div class="compare-header"><div><span class="eyebrow">Output laboratory</span><h2>Compare models directly</h2></div><p>Mark models in the left roster. Every score and generated artifact lines up test by test.</p></div><div class="compare-empty"><div class="big">2+</div><h3>Choose at least two specimens</h3><p>Use the small + on model cards in the roster to build a comparison set.</p></div>`;return}
+  if(models.length<2){
+    delete root.dataset.fp;
+    const stuck=state.compareIds.map(modelById).filter(Boolean);
+    const stuckRow=stuck.length?`<div class="compare-models">${stuck.map(model=>`<div class="compare-chip" style="--chip-color:${escapeHtml(model.color)}"><i></i>${escapeHtml(model.display_name)}<button data-remove-compare="${model.id}" aria-label="Remove ${escapeHtml(model.display_name)}">×</button></div>`).join("")}<button type="button" class="compare-clear" data-clear-compare>Clear all</button></div>`:"";
+    root.innerHTML=`<div class="compare-header"><div><span class="eyebrow">Output laboratory</span><h2>Compare models directly</h2></div><p>Mark models in the left roster. Every score and generated artifact lines up test by test.</p></div>${stuckRow}<div class="compare-empty"><div class="big">2+</div><h3>Choose at least two specimens</h3><p>Use the small + on model cards in the roster to build a comparison set.${stuck.length?` Or clear the ${stuck.length} stuck selection${stuck.length===1?"":"s"}.`:""}</p></div>`;
+    root.querySelectorAll("[data-remove-compare]").forEach(button=>button.addEventListener("click",()=>toggleCompare(Number(button.dataset.removeCompare))));
+    root.querySelector("[data-clear-compare]")?.addEventListener("click",clearCompare);
+    return;
+  }
   root.innerHTML=`<div class="compare-header"><div><span class="eyebrow">Output laboratory · ${models.length} specimens</span><h2>Same prompt. Different minds.</h2></div><p>Scores tell you where a model landed. The artifact wall shows exactly how it got there. Thinking effort is labeled on every specimen.</p></div>
-    <div class="compare-models">${models.map(model=>`<div class="compare-chip" style="--chip-color:${escapeHtml(model.color)}"><i></i>${escapeHtml(model.display_name)}${thinkingBadge(modelReasoningLevel(model),{compact:true})}<button data-remove-compare="${model.id}" aria-label="Remove ${escapeHtml(model.display_name)}">×</button></div>`).join("")}</div>
+    <div class="compare-models">${models.map(model=>`<div class="compare-chip" style="--chip-color:${escapeHtml(model.color)}"><i></i>${escapeHtml(model.display_name)}${thinkingBadge(modelReasoningLevel(model),{compact:true})}<button data-remove-compare="${model.id}" aria-label="Remove ${escapeHtml(model.display_name)}">×</button></div>`).join("")}<button type="button" class="compare-clear" data-clear-compare title="Clear the whole comparison set">Clear all</button></div>
     <div class="compare-overview"><article class="surface radar-card"><h3>Capability shape</h3><div class="radar-wrap">${renderRadar(models)}</div></article><article class="surface matrix-card"><h3>Score matrix</h3>${renderScoreMatrix(models)}</article></div>
     <article class="surface compare-output"><div class="compare-output-head"><h3>Artifact wall</h3><select class="select-control" id="compareTestSelect">${state.config.tests.map(test=>`<option value="${test.id}" ${test.id===state.compareTestId?"selected":""}>${String(test.order).padStart(2,"0")} · ${escapeHtml(test.name)}</option>`).join("")}</select></div><div class="output-columns" id="outputColumns" style="--compare-count:${models.length}"></div></article>`;
   root.querySelectorAll("[data-remove-compare]").forEach(button=>button.addEventListener("click",()=>toggleCompare(Number(button.dataset.removeCompare))));
+  root.querySelector("[data-clear-compare]")?.addEventListener("click",clearCompare);
   $("compareTestSelect").addEventListener("change",event=>{
     state.compareTestId=event.target.value;
     // Keep shell fingerprint in sync so the next poll does not full-rebuild.
