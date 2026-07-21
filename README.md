@@ -21,23 +21,22 @@ Requirements:
 - Optional: LM Studio with its local server enabled. The default endpoint is `http://127.0.0.1:1234/v1`. Set `PG_LM_STUDIO_URL` to override it.
 - A tool-calling model for the two agent-tier tests
 
-### Shared results (Syncthing)
+### Shared results (Supabase sync)
 
-By default the studio stores results in:
+The studio keeps results in the repo-local `results.db` and mirrors them to Supabase (personal `MCP-Servers` project, `mpg_rows` / `mpg_lock` tables):
 
-```text
-C:\GLOBAL-AGENT-CONFIGS\model-proving-ground\results.db
-```
+- **Boot:** acquires a remote single-writer lock, then merges the canonical remote rows into the local DB.
+- **Live:** pushes local state every ~20s (`PG_SYNC_PUSH_MS`) and heartbeats the lock.
+- **Shutdown:** final push, lock release.
+- **Two machines:** only one can hold the lock. A second studio refuses with a clear message; a dead holder's lock goes stale in ~2 min (instant if the holder died on the same machine).
 
-That folder rides on your existing **GLOBAL-AGENT-CONFIGS** Syncthing share, so both machines see the same models, scores, and artifacts. A small `results.db.lock` file makes sure only one machine writes at a time. On shutdown the server checkpoints the SQLite WAL into `results.db` so Syncthing mostly syncs one clean file.
+Config (server-side only, never served to the browser):
 
-Overrides:
+- `PG_SUPABASE_URL` + `PG_SUPABASE_KEY` env vars, or the `PG_SUPABASE_URL` / `PG_SUPABASE_KEY` entries in the gitignored `key.local.js`
+- `PG_SUPABASE_SYNC=0` disables sync entirely
+- `PG_DB_PATH` always isolates a DB and disables sync (tests, side runs)
 
-- `PG_DB_PATH` — use an explicit database file
-- `PG_DB_LOCAL=1` — force the repo-local `results.db` instead of the shared path
-- `PG_SHARED_DB_DIR` — change the shared directory
-
-If startup says the DB is locked, stop the studio on the other machine (`npx --yes kill-port 8777`) or wait ~2 minutes for a stale lock to expire.
+If startup says the DB is locked, stop the studio on the other machine (`npx --yes kill-port 8777`) or wait ~2 minutes for a stale lock.
 
 ## Workflow
 
@@ -116,7 +115,7 @@ Hides editing chrome and expands the active view for clean 16:9 capture during d
 
 ## Storage
 
-Results live in the shared Syncthing DB above (or repo-local `results.db` when `PG_DB_LOCAL=1`). The file is ignored by Git. Each result stores:
+Results live in the local `results.db` (mirrored to Supabase when sync is configured). The file is ignored by Git. Each result stores:
 
 - Exact model and benchmark version
 - Test status and generated output

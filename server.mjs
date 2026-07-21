@@ -12,71 +12,23 @@ import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
 import { gradeRiddle, gradeTwisted, finalizeAutoScore } from "./reasoning-grader.mjs";
 import { getHoldoutPrompt, getReasoningParams, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
+import { initSupabaseSync } from "./supabase-sync.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
 
-// Shared results live under GLOBAL-AGENT-CONFIGS so Syncthing keeps both machines
-// on one DB. Override with PG_DB_PATH, or force the repo-local file with PG_DB_LOCAL=1.
-const SHARED_DB_DIR = process.env.PG_SHARED_DB_DIR
-  || (process.platform === "win32"
-    ? "C:\\GLOBAL-AGENT-CONFIGS\\model-proving-ground"
-    : path.join(os.homedir(), "GLOBAL-AGENT-CONFIGS", "model-proving-ground"));
+// Results live in the repo-local results.db. Supabase (supabase-sync.mjs) is the
+// shared brain across machines: pull on boot, push on an interval and on shutdown,
+// single-writer lock row. PG_DB_PATH isolates a DB (tests, side runs) and disables sync.
 const LOCAL_DB_PATH = path.join(__dirname, "results.db");
 const LOCK_STALE_MS = Math.max(30_000, Number(process.env.PG_DB_LOCK_STALE_MS || 120_000));
 const CHECKPOINT_EVERY_MS = Math.max(15_000, Number(process.env.PG_DB_CHECKPOINT_MS || 60_000));
-// On a second machine's first boot, Syncthing may still be delivering results.db.
-// Wait this long before creating/seeding so we never fork an empty shared DB.
-const SHARED_DB_WAIT_MS = Math.max(0, Number(process.env.PG_DB_WAIT_MS ?? 15_000));
 const INSTANCE_ID = randomUUID();
 const HOST_NAME = os.hostname() || "unknown-host";
 
-function resolveDbPath(){
-  if(process.env.PG_DB_PATH) return path.resolve(process.env.PG_DB_PATH);
-  if(process.env.PG_DB_LOCAL === "1") return LOCAL_DB_PATH;
-  try{
-    fs.mkdirSync(SHARED_DB_DIR, { recursive:true });
-    return path.join(SHARED_DB_DIR, "results.db");
-  }catch{
-    return LOCAL_DB_PATH;
-  }
-}
-
-function waitForSharedDbArrival(dbPath){
-  // Only applies to the default shared resolution; explicit paths are the caller's job.
-  if(process.env.PG_DB_PATH || process.env.PG_DB_LOCAL === "1") return;
-  if(fs.existsSync(dbPath) || !SHARED_DB_WAIT_MS) return;
-  const deadline = Date.now() + SHARED_DB_WAIT_MS;
-  console.log(`  Shared results.db not found. Waiting up to ${Math.round(SHARED_DB_WAIT_MS/1000)}s for Syncthing to deliver it...`);
-  const spin = new Int32Array(new SharedArrayBuffer(4));
-  while(Date.now() < deadline){
-    if(fs.existsSync(dbPath)){ console.log("  Shared results.db arrived."); return; }
-    Atomics.wait(spin, 0, 0, 500);
-  }
-  console.warn("  No shared results.db arrived. Will seed from the repo-local copy if present, else create a fresh DB.");
-  console.warn("  If this is a second machine whose Syncthing has not finished syncing, stop now (Ctrl+C) and retry after sync.");
-}
-
-function seedSharedDbIfNeeded(dbPath){
-  if(dbPath === LOCAL_DB_PATH) return;
-  if(fs.existsSync(dbPath)) return;
-  if(!fs.existsSync(LOCAL_DB_PATH)) return;
-  try{
-    // Collapse any local WAL into the main file before the first shared copy.
-    const seed = new DatabaseSync(LOCAL_DB_PATH);
-    try{ seed.exec("PRAGMA wal_checkpoint(TRUNCATE);"); }catch{}
-    seed.close();
-  }catch{}
-  fs.mkdirSync(path.dirname(dbPath), { recursive:true });
-  fs.copyFileSync(LOCAL_DB_PATH, dbPath);
-  console.log(`  Seeded shared DB from local results.db -> ${dbPath}`);
-}
-
-const DB_PATH = resolveDbPath();
+const DB_PATH = process.env.PG_DB_PATH ? path.resolve(process.env.PG_DB_PATH) : LOCAL_DB_PATH;
 const DB_LOCK_PATH = `${DB_PATH}.lock`;
-waitForSharedDbArrival(DB_PATH);
-seedSharedDbIfNeeded(DB_PATH);
 
 function readDbLock(){
   try{
@@ -436,6 +388,37 @@ function backfillAutoScores(){
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_test ON results(model_id,test_id,created DESC)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_job_items_job_position ON job_items(job_id,position)");
+
+// Supabase shared state: acquire the remote single-writer lock, then merge the
+// canonical remote rows into this local DB before any queue recovery runs.
+// Disabled automatically for explicit PG_DB_PATH runs (tests, side DBs).
+const sync = await initSupabaseSync({
+  db,
+  rootDir: __dirname,
+  instanceId: INSTANCE_ID,
+  host: HOST_NAME,
+  enabled: !process.env.PG_DB_PATH
+});
+if(sync.enabled){
+  try{
+    await sync.acquireLock();
+    const pulled = await sync.pull();
+    const merged = Object.values(pulled).reduce((a,b)=>a+b,0);
+    if(merged) console.log(`  Supabase sync: merged ${merged} shared row(s) into the local DB.`);
+    sync.setOnStolen(()=>{
+      console.error("  Remote DB lock was taken by another machine. Shutting down to protect shared results.");
+      shutdown();
+    });
+    sync.start();
+  }catch(error){
+    if(error?.code === "PG_DB_LOCKED"){
+      console.error(`\n  ${error.message}\n`);
+      process.exit(2);
+    }
+    // Network hiccup at boot: continue local-only rather than blocking the studio.
+    console.warn("  Supabase sync unavailable at boot (continuing local-only):", error.message || error);
+  }
+}
 
 // A crash may leave the currently claimed item marked running. Requeue it so
 // the exact model/test resumes on the next launch instead of disappearing.
@@ -1503,6 +1486,7 @@ async function handleApi(req,res,url){
         holdout: holdoutsActive() ? activeSeasonMeta() : null,
         dbPath:DB_PATH,
         dbShared: path.resolve(DB_PATH) !== path.resolve(LOCAL_DB_PATH),
+        sync: sync.enabled ? sync.status() : { enabled:false },
         dbLock: lock ? {
           host: lock.host,
           pid: lock.pid,
@@ -1936,15 +1920,16 @@ function shutdown(){
     db.prepare("UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE status IN ('running','cancelling')").run();
     db.exec("COMMIT");
   }catch{try{db.exec("ROLLBACK");}catch{}}
-  // Fold WAL into results.db before Syncthing picks up the change, then drop the lock.
+  // Fold WAL into results.db, push the final shared state, and drop both locks.
   checkpointDb("TRUNCATE");
-  const finish=()=>{
+  const finish=async()=>{
+    if(sync.enabled){ try{ await sync.finalize(); }catch{} }
     try{ db.close(); }catch{}
     releaseDbLock();
     process.exit(0);
   };
-  server.close(()=>setTimeout(finish,250));
-  setTimeout(finish,2500).unref();
+  server.close(()=>setTimeout(()=>{ void finish(); },250));
+  setTimeout(()=>{ void finish(); },2500).unref();
 }
 process.on("SIGINT",shutdown);
 process.on("SIGTERM",shutdown);
