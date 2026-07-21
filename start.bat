@@ -11,6 +11,22 @@ set "OPEN_URL=http://localhost:%PORT%"
 rem The server resolves the DB itself (shared Syncthing default, PG_DB_PATH,
 rem PG_SHARED_DB_DIR, or PG_DB_LOCAL=1 for repo-local). Do not set PG_DB_PATH here.
 
+rem Key ferry: if this machine has no key.local.js (or an old one without the
+rem Supabase sync entries), import the complete one from the synced folder.
+set "SHARED_KEY=C:\GLOBAL-AGENT-CONFIGS\model-proving-ground\key.local.js"
+if exist "%SHARED_KEY%" (
+  if not exist "key.local.js" (
+    copy /y "%SHARED_KEY%" "key.local.js" >nul
+    echo   Imported keys from the shared folder.
+  ) else (
+    findstr /C:"PG_SUPABASE_URL" "key.local.js" >nul 2>&1
+    if errorlevel 1 (
+      copy /y "%SHARED_KEY%" "key.local.js" >nul
+      echo   Updated keys from the shared folder.
+    )
+  )
+)
+
 if not exist ".runs" mkdir ".runs"
 
 echo.

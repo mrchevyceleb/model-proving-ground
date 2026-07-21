@@ -159,6 +159,21 @@ function loadKey(){
     return local.match(/sk-or-[A-Za-z0-9_-]+/)?.[0] || "";
   }catch{ return ""; }
 }
+
+// Key ferry: on a second machine the complete key.local.js arrives via the
+// synced GLOBAL-AGENT-CONFIGS folder. Import it when the repo copy is missing
+// or predates the Supabase sync entries, so start.bat is the only step needed.
+try{
+  const sharedKey = process.platform === "win32"
+    ? "C:\\GLOBAL-AGENT-CONFIGS\\model-proving-ground\\key.local.js"
+    : path.join(os.homedir(), "GLOBAL-AGENT-CONFIGS", "model-proving-ground", "key.local.js");
+  const localKey = path.join(__dirname, "key.local.js");
+  const current = fs.existsSync(localKey) ? fs.readFileSync(localKey, "utf8") : "";
+  if(!current.includes("PG_SUPABASE_URL") && fs.existsSync(sharedKey)){
+    fs.copyFileSync(sharedKey, localKey);
+    console.log("  Imported key.local.js from the synced GLOBAL-AGENT-CONFIGS folder.");
+  }
+}catch{}
 const OPENROUTER_KEY = loadKey();
 
 // Qwen Token Plan (OpenAI-compatible). Used for preview models not yet on OpenRouter

@@ -21,6 +21,16 @@ Requirements:
 - Optional: LM Studio with its local server enabled. The default endpoint is `http://127.0.0.1:1234/v1`. Set `PG_LM_STUDIO_URL` to override it.
 - A tool-calling model for the two agent-tier tests
 
+### Second machine setup
+
+1. `git pull` in the repo folder.
+2. Double-click **`start.bat`**.
+
+That is all. The API keys arrive by themselves: `key.local.js` rides the
+GLOBAL-AGENT-CONFIGS Syncthing share (`model-proving-ground\key.local.js`),
+and both `start.bat` and the server import it automatically when the repo
+copy is missing or outdated. Node 22+ is the only prerequisite.
+
 ### Shared results (Supabase sync)
 
 The studio keeps results in the repo-local `results.db` and mirrors them to Supabase (dedicated proving-ground project `ajtouzgszdhjkppmialm`, `mpg_rows` / `mpg_lock` tables):
