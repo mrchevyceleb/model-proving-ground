@@ -31,6 +31,8 @@ let KEY = process.env.OPENROUTER_API_KEY;
 if(!KEY){
   try{ const m = fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/sk-or-[A-Za-z0-9_-]+/); if(m) KEY = m[0]; }catch(e){}
 }
+// Qwen Token Plan key (sk-sp-...) for preview models not on OpenRouter yet.
+const QWEN_KEY = process.env.QWEN_API_KEY || (()=>{ try{ return fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0]||""; }catch{ return ""; } })();
 
 // The fixed evaluator receives only OS essentials. Copying the trusted driver
 // environment would needlessly expose the OpenRouter key and other credentials.
@@ -46,8 +48,19 @@ const argv = process.argv.slice(2);
 const task = argv[0];
 function flag(name, def){ const i = argv.indexOf("--"+name); return i>=0 ? argv[i+1] : def; }
 const model = flag("model", "z-ai/glm-4.6");
-const API = flag("endpoint", process.env.PG_MODEL_ENDPOINT || OPENROUTER_API);
+const endpointArg = flag("endpoint", null);
+const sourceArg = flag("source", null);
+// Resolve endpoint: explicit --endpoint wins; a qwen source without --endpoint
+// defaults to the Qwen Token Plan base so a bare `--source qwen` direct run never
+// sends the Qwen bearer token to OpenRouter by accident.
+const QWEN_DEFAULT_API = (process.env.QWEN_BASE_URL || "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1").replace(new RegExp("/+$"), "") + "/chat/completions";
+const API = endpointArg || (sourceArg === "qwen" ? QWEN_DEFAULT_API : (process.env.PG_MODEL_ENDPOINT || OPENROUTER_API));
 const localEndpoint = argv.includes("--local") || /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
+const SOURCE = sourceArg || (localEndpoint ? "lm-studio" : "openrouter");
+const isQwenSource = SOURCE === "qwen";
+// Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
+// bearer token, even when reached over a LAN or Docker hostname.
+const isNoAuth = SOURCE === "lm-studio" || localEndpoint;
 const MAX_STEPS = parseInt(flag("max-steps", String(TEST_BY_ID[task]?.maxSteps || 30)));
 const REASONING_LEVEL = flag("reasoning", null);
 
@@ -55,7 +68,11 @@ if(!["tool-loop","fake-bug"].includes(task)){
   console.error("Usage: node agent-runner.mjs <tool-loop|fake-bug> --model <id> [--max-steps N]");
   process.exit(1);
 }
-if(!KEY && !localEndpoint){ console.error("Set OPENROUTER_API_KEY in your environment first."); process.exit(1); }
+const requiredKey = isQwenSource ? QWEN_KEY : KEY;
+if(!isNoAuth && !requiredKey){
+  console.error("Set " + (isQwenSource ? "QWEN_API_KEY" : "OPENROUTER_API_KEY") + " in your environment first.");
+  process.exit(1);
+}
 
 /* ---------------- sandbox setup ---------------- */
 function copyFixture(src, dst){
@@ -212,6 +229,12 @@ function retryAfterMsFromError(error, attempt){
 function isMoonshotEndpoint(){ return /api\.moonshot\.(ai|cn)/i.test(API); }
 function reasoningRequestFields(){
   if(!REASONING_LEVEL) return {};
+  // Qwen Token Plan (DashScope compatible-mode) toggles thinking with a boolean
+  // and streams reasoning under delta.reasoning_content (already captured upstream).
+  if(isQwenSource){
+    if(REASONING_LEVEL==="none") throw new Error("Qwen Token Plan requires thinking enabled; choose minimal or higher");
+    return { enable_thinking:true };
+  }
   // Moonshot direct API uses reasoning_effort (minimal|low|medium|high|max),
   // not OpenRouter's reasoning:{effort} envelope. Map xhigh -> max for max thinking.
   if(isMoonshotEndpoint()){
@@ -224,9 +247,10 @@ async function chatOnce(messages){
   // Kimi K3 on Moonshot direct rejects temperature!=1 ("only 1 is allowed for this model").
   // Keep temperature 0 for every other provider so the battery stays deterministic there.
   const temperature = isMoonshotEndpoint() ? 1 : 0;
+  const activeKey = isQwenSource ? QWEN_KEY : KEY;
   const res = await fetch(API, {
     method:"POST",
-    headers:{ ...(KEY&&!localEndpoint?{"Authorization":"Bearer "+KEY}:{}), "Content-Type":"application/json" },
+    headers:{ ...(activeKey&&!isNoAuth?{"Authorization":"Bearer "+activeKey}:{}), "Content-Type":"application/json" },
     // Per-step LLM call timeout. Frontier models may think for several minutes per tool turn.
     signal: AbortSignal.timeout(Number(process.env.PG_AGENT_STEP_TIMEOUT_MS || 15*60_000)),
     body: JSON.stringify({ model, messages, tools:TOOL_SCHEMA, tool_choice:"auto", temperature, ...reasoningRequestFields() })

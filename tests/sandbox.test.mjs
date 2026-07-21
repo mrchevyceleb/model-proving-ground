@@ -111,6 +111,8 @@ test("the model-facing agent toolset has no arbitrary command executor",()=>{
   assert.match(runner,/AGENT_TOOL_SCHEMA as TOOL_SCHEMA/);
   assert.match(runner,/shell:false/);
   const server=fs.readFileSync(path.join(root,"server.mjs"),"utf8");
-  assert.match(server,/env:agentChildEnv\(\)/);
+  // agentChildEnv is now parameterized by provider source; both forms use the
+  // sanitized helper, never raw process.env (checked on the next line).
+  assert.match(server,/env:agentChildEnv\(/);
   assert.doesNotMatch(server,/env:\s*\{\s*\.\.\.process\.env/);
 });
