@@ -186,10 +186,28 @@ function prettyName(item){
 }
 
 async function ensureRoster(item, reasoning){
-  const displayName = flag("name") || `Pi: ${prettyName(item)} (monitored)`;
   const providerLabel = item.provider === "meta" ? "Muse"
     : item.provider === "openrouter" ? (item.id.split("/")[0] || "OpenRouter")
     : item.provider;
+  const rosterId = flag("roster-id");
+  if(rosterId){
+    // Reuse an existing roster entry instead of creating a duplicate card.
+    // Strict integer parse to prevent silent coercion bugs.
+    const rid = parseInt(String(rosterId), 10);
+    if(!Number.isSafeInteger(rid) || rid <= 0) die(`Invalid --roster-id ${JSON.stringify(rosterId)}. Must be a positive integer.`);
+    const all = await api("/api/models");
+    const existing = (Array.isArray(all) ? all : []).find(m => Number(m.id) === rid);
+    if(!existing) die(`No roster model found for --roster-id ${rid}`);
+    // Validate the roster card matches the requested specimen to prevent
+    // silently submitting results under the wrong model (typo / stale id).
+    const existingProvider = String(existing.provider || "").toLowerCase();
+    if(existingProvider && existingProvider !== providerLabel.toLowerCase()){
+      die(`--roster-id ${rid} is model "${existing.display_name}" (provider=${existing.provider}) but the specimen is ${item.provider}/${item.id} (provider=${providerLabel}). Refusing to reuse a mismatched roster card.`);
+    }
+    log("roster", { id: existing.id, name: existing.display_name, reasoning: existing.reasoning_level, specimen: `${item.provider}/${item.id}`, reused: true });
+    return existing;
+  }
+  const displayName = flag("name") || `Pi: ${prettyName(item)} (monitored)`;
   const model = await api("/api/models", {
     method: "POST",
     body: {
@@ -281,22 +299,143 @@ async function callModel(item, { messages, maxTokens, reasoning }){
     headers["HTTP-Referer"] = "http://localhost:8777";
     headers["X-Title"] = "Stone Labs Proving Ground";
   }
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90 * 60_000)
-  });
-  const text = await res.text();
-  let data; try{ data = JSON.parse(text); }catch{ data = { raw:text }; }
-  if(!res.ok) throw new Error(`${item.provider} chat HTTP ${res.status}: ${text.slice(0,500)}`);
-  const output = String(data.choices?.[0]?.message?.content || "").trim();
-  log("complete", { api:"chat", ms:Date.now()-started, outChars:output.length, finish:data.choices?.[0]?.finish_reason||null, usage:data.usage||null });
-  if(!output) throw new Error("empty chat content");
-  return { output, durationMs: Date.now()-started, usage: data.usage||{} };
+  // Retry transient failures: 429, 5xx, empty content, or finish_reason "error".
+  // Some reasoning models also emit native tool_calls on agentic prompts;
+  // convert those to the text JSON-line protocol the agent loop expects.
+  // Generous budget: Google AI Studio intermittently returns finish_reason "error"
+  // with empty content on multi-turn agentic prompts; more attempts + longer
+  // backoff rides through the transient upstream instability.
+  const MAX_ATTEMPTS = 6;
+  const BACKOFF_BASE = 3000;
+  const PER_ATTEMPT_TIMEOUT = 10 * 60_000;  // 10 min per attempt (was 90 min)
+  const TOTAL_DEADLINE = 15 * 60_000;       // 15 min total across all retries
+  let lastErr = null;
+  let fellBack = false;
+  let retryCount = 0;
+  let accUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+
+  for(let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++){
+    // Circuit breaker: stop retrying if total deadline exceeded
+    if(Date.now() - started > TOTAL_DEADLINE){
+      log("deadline-exceeded", { attempt, elapsedMs: Date.now()-started });
+      break;
+    }
+    let res, text;
+    try{
+      res = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST", headers, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(PER_ATTEMPT_TIMEOUT)
+      });
+      text = await res.text();
+    }catch(netErr){
+      lastErr = new Error(`${item.provider} chat network error: ${netErr.message}`);
+      retryCount++;
+      if(attempt < MAX_ATTEMPTS){
+        log("retry", { attempt, reason: netErr.message });
+        await new Promise(r => setTimeout(r, BACKOFF_BASE * attempt));
+      }
+      continue;
+    }
+    let data; try{ data = JSON.parse(text); }catch{ data = { raw:text }; }
+    if(!res.ok){
+      const transient = res.status === 429 || res.status >= 500;
+      lastErr = new Error(`${item.provider} chat HTTP ${res.status}: ${text.slice(0,500)}`);
+      if(transient && attempt < MAX_ATTEMPTS){
+        retryCount++;
+        log("retry", { attempt, status: res.status });
+        await new Promise(r => setTimeout(r, BACKOFF_BASE * attempt));
+        continue;
+      }
+      throw lastErr;
+    }
+    const choice = data.choices?.[0];
+    const finish = choice?.finish_reason || null;
+    let output = String(choice?.message?.content || "").trim();
+
+    // Accumulate usage across all attempts that return it (P1 #8)
+    if(data.usage){
+      accUsage.prompt_tokens += Number(data.usage.prompt_tokens || 0);
+      accUsage.completion_tokens += Number(data.usage.completion_tokens || 0);
+      accUsage.total_tokens += Number(data.usage.total_tokens || 0);
+    }
+
+    // Native tool_calls: convert to text JSON lines so the text-protocol agent
+    // loop can execute them. Handles both empty-content and combined-content
+    // responses (P1 #5: append calls when text is also present).
+    if(Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length){
+      const calls = [];
+      let malformed = false;
+      for(const tc of choice.message.tool_calls){
+        const fn = tc.function?.name || "";
+        // P1 #6: validate tool call has a non-empty function name and parseable args
+        if(!fn){ malformed = true; break; }
+        let args = {};
+        try{ args = JSON.parse(tc.function?.arguments || "{}"); }catch{ malformed = true; break; }
+        calls.push(JSON.stringify({ tool: fn, args }));
+      }
+      if(!malformed){
+        const callText = calls.join("\n");
+
+        output = output ? output + "\n" + callText : callText;
+
+        log("tool_calls->text", { attempt, count: choice.message.tool_calls.length, appended: !!String(choice?.message?.content||"").trim() });
+      }else{
+        log("malformed-tool-calls", { attempt, finish });
+        // Treat malformed tool calls as a retryable failure
+        output = "";
+      }
+    }
+
+    log("complete", { api:"chat", attempt, ms:Date.now()-started, outChars:output.length, finish, usage:data.usage||null });
+
+    // Accept any non-empty output. Some providers (e.g. Google AI Studio via
+    // OpenRouter) return finish_reason "error" with zeroed usage but valid
+    // content on agentic prompts; the content is usable.
+    if(output){
+      // Primary metrics from the successful attempt (what produced the output).
+      // spent_* keeps total spend across retries for cost accounting only.
+      const last = data.usage || {};
+      const rt = Number(last.completion_tokens_details?.reasoning_tokens || last.reasoning_tokens || 0) || 0;
+      const usageOut = {
+        prompt_tokens: Number(last.prompt_tokens || 0) || 0,
+        completion_tokens: Number(last.completion_tokens || 0) || 0,
+        total_tokens: Number(last.total_tokens || 0) || 0,
+        cost: last.cost ?? null,
+        retries: retryCount,
+        fellBack,
+        spent_prompt_tokens: accUsage.prompt_tokens,
+        spent_completion_tokens: accUsage.completion_tokens,
+        spent_total_tokens: accUsage.total_tokens
+      };
+      if(rt > 0){
+        usageOut.reasoning_tokens = rt;
+        usageOut.completion_tokens_details = { reasoning_tokens: rt };
+      }
+      return { output, durationMs: Date.now()-started, usage: usageOut, fellBack, retryCount, finishReason: finish };
+    }
+    lastErr = new Error("empty chat content");
+    // Fast fallback: if reasoning is enabled and we got empty content, strip
+    // reasoning for the next attempt. Some providers (e.g. Gemini 3.5 Flash-Lite
+    // via Google AI Studio) error on multi-turn + reasoning. (P1 #9: check
+    // either reasoning field, not just body.reasoning truthiness)
+    if(body.reasoning || body.reasoning_effort){
+      delete body.reasoning;
+      delete body.reasoning_effort;
+      fellBack = true;
+      log("reasoning-fallback", { attempt, finish });
+      continue;
+    }
+    if(attempt < MAX_ATTEMPTS){
+      retryCount++;
+      log("retry", { attempt, reason: lastErr.message, finish });
+      await new Promise(r => setTimeout(r, BACKOFF_BASE * attempt));
+      continue;
+    }
+  }
+  throw lastErr || new Error("empty chat content");
 }
 
-async function submit(modelId, testId, output, { durationMs=0, notes="", correctness=undefined, agentMeta=undefined } = {}){
+async function submit(modelId, testId, output, { durationMs=0, notes="", correctness=undefined, agentMeta=undefined, usage=undefined } = {}){
   const body = {
     modelId, testId, output, durationMs,
     notes: notes || "mpg-drive monitored · no-subagents",
@@ -304,6 +443,7 @@ async function submit(modelId, testId, output, { durationMs=0, notes="", correct
   };
   if(correctness != null) body.correctness = correctness;
   if(agentMeta && typeof agentMeta==="object") body.agentMeta = agentMeta;
+  if(usage && typeof usage==="object") body.usage = usage;
   const result = await api("/api/results", { method:"POST", body });
   log("submitted", { testId, resultId:result.id, score:result.score, scored:result.scored, outChars:String(output||"").length });
   return result;
@@ -345,14 +485,14 @@ function runSandboxEval(mode, sourcePath){
 
 async function runSimple(item, roster, testId, blueprint, reasoning){
   log("START simple", testId);
-  const { output, durationMs, usage } = await callModel(item, {
+  const { output, durationMs, usage, fellBack, retryCount } = await callModel(item, {
     messages: blueprint.messages.map(m => ({ role:m.role, content:m.content })),
     maxTokens: blueprint.params?.max_tokens || item.maxTokens || 65536,
     reasoning
   });
   return submit(roster.id, testId, cleanArtifact(output, testId), {
-    durationMs,
-    notes: `mpg-drive · ${item.provider}/${item.id} · reasoning=${reasoning||"none"} · no-subagents · tokens=${usage?.total_tokens ?? usage?.output_tokens ?? "?"}`
+    durationMs, usage,
+    notes: `mpg-drive · ${item.provider}/${item.id} · reasoning=${reasoning||"none"}${fellBack?" [fell-back to no-reasoning]":""} · retries=${retryCount||0} · no-subagents · tokens=${usage?.total_tokens ?? usage?.output_tokens ?? "?"}`
   });
 }
 
@@ -396,9 +536,19 @@ No subagents. No other models.`
 
   const started = Date.now();
   let finished = false, steps = 0;
+  let agentFellBack = false, agentRetries = 0;
+  let agentUsage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, reasoning_tokens:0 };
   while(steps < maxSteps && !finished){
     steps++;
-    const { output } = await callModel(item, { messages, maxTokens: 8192, reasoning });
+    const { output, fellBack, retryCount, usage } = await callModel(item, { messages, maxTokens: 8192, reasoning });
+    if(fellBack) agentFellBack = true;
+    agentRetries += retryCount || 0;
+    if(usage){
+      agentUsage.prompt_tokens += Number(usage.prompt_tokens||0);
+      agentUsage.completion_tokens += Number(usage.completion_tokens||0);
+      agentUsage.total_tokens += Number(usage.total_tokens||0);
+      agentUsage.reasoning_tokens += Number(usage.reasoning_tokens || usage.completion_tokens_details?.reasoning_tokens || 0);
+    }
     messages.push({ role:"assistant", content: output });
     const calls = [];
     for(const line of output.split(/\r?\n/).map(l=>l.trim()).filter(Boolean)){
@@ -463,11 +613,15 @@ No subagents. No other models.`
     }
     agentMeta = { ...agentMeta, correctness, correct, tp, tn, fp, fn, checks, triage, artifact: fs.existsSync(lib)?fs.readFileSync(lib,"utf8"):"" };
   }
+  // Normalize agent usage so UI can read reasoning via nested or flat key.
+  if(agentUsage.reasoning_tokens > 0){
+    agentUsage.completion_tokens_details = { reasoning_tokens: agentUsage.reasoning_tokens };
+  }
   return submit(roster.id, testId, artifact || `(empty ${testId})`, {
     durationMs: Date.now()-started,
     correctness,
-    agentMeta,
-    notes: `mpg-drive agent · ${item.provider}/${item.id} · steps=${steps} finished=${finished?1:0} · no-subagents`
+    agentMeta, usage: agentUsage,
+    notes: `mpg-drive agent · ${item.provider}/${item.id} · steps=${steps} finished=${finished?1:0}${agentFellBack?" [fell-back to no-reasoning]":""} · retries=${agentRetries} · no-subagents`
   });
 }
 

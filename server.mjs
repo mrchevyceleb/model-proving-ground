@@ -1719,7 +1719,29 @@ async function handleApi(req,res,url){
       const durationMs=clampInt(body.durationMs,0,Number.MAX_SAFE_INTEGER);
       let correctness=clampInt(body.correctness,0,70);
       let quality=clampInt(body.quality,0,30);
-      const usage={cost:Number.isFinite(cost)&&cost>0?cost:null};
+      // Accept full usage from mpg-drive (token counts for efficiency metrics).
+      // Whitelist known fields only — never spread untrusted body.usage.
+      // Fall back to cost-only for older clients.
+      const usage = (()=>{
+        const baseCost = Number.isFinite(cost)&&cost>0 ? cost : null;
+        if(!body.usage || typeof body.usage!=="object" || Array.isArray(body.usage)) return { cost: baseCost };
+        const u = body.usage;
+        const num = (v) => { const n=Number(v); return Number.isFinite(n)&&n>=0 ? n : 0; };
+        const out = {
+          prompt_tokens: num(u.prompt_tokens),
+          completion_tokens: num(u.completion_tokens),
+          total_tokens: num(u.total_tokens),
+          cost: baseCost != null ? baseCost : (Number.isFinite(Number(u.cost))&&Number(u.cost)>0 ? Number(u.cost) : null)
+        };
+        const rt = num(u.reasoning_tokens ?? u.completion_tokens_details?.reasoning_tokens);
+        if(rt > 0){
+          out.reasoning_tokens = rt;
+          out.completion_tokens_details = { reasoning_tokens: rt };
+        }
+        if(u.retries != null && Number.isFinite(Number(u.retries))) out.retries = Number(u.retries);
+        if(u.fellBack === true) out.fellBack = true;
+        return out;
+      })();
       const notes=String(body.notes||"").slice(0,4000);
       const rubric={};
       if(body.agentMeta && typeof body.agentMeta==="object") rubric.agent=body.agentMeta;
