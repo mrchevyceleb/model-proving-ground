@@ -226,6 +226,7 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     push,
     start,
     finalize,
+    releaseLock,
     setOnStolen(fn){ onStolen = fn; },
     status(){ return { ...state, pushEveryMs: PUSH_EVERY_MS }; }
   };

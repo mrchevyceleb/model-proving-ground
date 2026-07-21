@@ -1918,14 +1918,39 @@ const server=http.createServer(async(req,res)=>{
 });
 
 server.on("error", (err)=>{
+  // The Supabase single-writer lock is acquired during boot, before this
+  // listen attempt. If we exit here without releasing it, we leak a stale
+  // remote lock that blocks the next launch (on any machine) for ~120s.
+  // Release the lock directly (a single DELETE), not via finalize() — finalize
+  // runs a full push first, which can exceed its 8s budget and skip the release,
+  // leaking the lock. On a failed boot we just pulled, so there is nothing worth
+  // pushing anyway. Bound the remote release so a stalled Supabase request can
+  // never hang the failed boot: local cleanup and exit run regardless (finally).
+  let bailing=false;
+  const bail=async(code)=>{
+    if(bailing) return;
+    bailing=true;
+    try{
+      if(sync.enabled){
+        const release=Promise.resolve().then(()=>sync.releaseLock());
+        const timeout=new Promise((_,reject)=>setTimeout(()=>reject(new Error("timeout")),5000).unref?.());
+        try{ await Promise.race([release,timeout]); }
+        catch(e){ console.warn("  Could not release the remote lock on exit (will go stale in ~120s):", e?.message||e); }
+      }
+    }finally{
+      try{ releaseDbLock(); }catch{}
+      process.exit(code);
+    }
+  };
   if(err && err.code==="EADDRINUSE"){
     console.error(`\n  Port ${PORT} is already in use.`);
     console.error(`  Open the existing studio at http://localhost:${PORT}`);
     console.error("  Or stop the other process, or set PG_PORT to a free port.\n");
-    process.exit(1);
+    void bail(1);
+    return;
   }
   console.error("\n  Failed to start the benchmark server:", err);
-  process.exit(1);
+  void bail(1);
 });
 
 server.listen(PORT,"127.0.0.1",()=>{
