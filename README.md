@@ -23,7 +23,7 @@ Requirements:
 
 ### Shared results (Supabase sync)
 
-The studio keeps results in the repo-local `results.db` and mirrors them to Supabase (personal `MCP-Servers` project, `mpg_rows` / `mpg_lock` tables):
+The studio keeps results in the repo-local `results.db` and mirrors them to Supabase (dedicated proving-ground project `ajtouzgszdhjkppmialm`, `mpg_rows` / `mpg_lock` tables):
 
 - **Boot:** acquires a remote single-writer lock, then merges the canonical remote rows into the local DB.
 - **Live:** pushes local state every ~20s (`PG_SYNC_PUSH_MS`) and heartbeats the lock.

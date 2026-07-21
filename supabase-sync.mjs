@@ -1,7 +1,8 @@
 // Supabase-backed shared state for the proving ground studio.
 // Local SQLite stays the fast working store; Supabase Postgres (mpg_rows /
-// mpg_lock on the MCP-Servers project) is the canonical shared state so the
-// same models/scores/artifacts follow Matt across machines. No file sync.
+// mpg_lock on Matt's dedicated proving-ground project) is the canonical
+// shared state so the same models/scores/artifacts follow him across
+// machines. No file sync.
 //
 // Design:
 // - Boot: acquire a remote single-writer lock, then PULL (merge remote rows
@@ -11,6 +12,11 @@
 // - Shutdown: final push, release the lock.
 // - Theft: if the heartbeat finds another instance holding the lock, the
 //   server shuts down instead of risking a two-writer divergence.
+// Tables (create once per project):
+//   create table public.mpg_rows (store text not null, id text not null, data jsonb not null, updated_at timestamptz not null default now(), primary key (store, id));
+//   create table public.mpg_lock (id int primary key default 1 check (id = 1), instance_id text, host text, pid int, heartbeat_at timestamptz);
+//   alter table public.mpg_rows enable row level security;
+//   alter table public.mpg_lock enable row level security;
 //
 // Safety: pull is merge-only (never deletes local rows). Push replaces remote
 // state, but only the lock holder can push, so there is exactly one writer.
