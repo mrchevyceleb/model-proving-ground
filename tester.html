@@ -49,6 +49,17 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .add-btn{width:31px;height:31px;font-size:20px;line-height:1}
 .add-btn:hover,.icon-btn:hover{background:var(--acid);border-color:var(--acid);color:#111018;transform:rotate(3deg) scale(1.06)}
 .model-list{padding:0 10px 14px;overflow:auto;flex:1}
+.roster-controls{padding:0 16px 8px;display:flex;flex-direction:column;gap:7px}
+.roster-search{position:relative}
+.roster-search input{width:100%;box-sizing:border-box;background:var(--panel-2);border:1px solid var(--line);border-radius:9px;padding:7px 10px 7px 28px;color:var(--ink);font:11px var(--mono);outline:none;transition:.16s ease}
+.roster-search input:focus{border-color:var(--line-bright);background:#111018}
+.roster-search input::placeholder{color:var(--dim)}
+.roster-search::before{content:"⌕";position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--dim);font-size:13px;pointer-events:none}
+.roster-sort{display:flex;gap:4px}
+.roster-sort button{flex:1;border:1px solid var(--line);background:transparent;border-radius:8px;padding:5px 4px;color:var(--dim);cursor:pointer;font:8.5px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.5px;transition:.14s ease}
+.roster-sort button:hover{background:var(--panel-2);color:var(--ink)}
+.roster-sort button.active{background:var(--ink);color:#111018;border-color:var(--ink);font-weight:700}
+.roster-group-label{font:700 9px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--dim);padding:10px 3px 4px;border-top:1px solid var(--line);margin-top:8px}.roster-group-label:first-child{border-top:0;margin-top:0;padding-top:4px}
 .model-card{position:relative;margin:5px 0;border:1px solid transparent;border-radius:14px;padding:11px 10px 10px 13px;cursor:pointer;transition:.18s ease;background:transparent;display:grid;grid-template-columns:9px minmax(0,1fr) auto;gap:10px;align-items:center}
 .model-card:hover{background:var(--panel-2);transform:translateX(3px)}
 .model-card.active{background:var(--panel-2);border-color:var(--line-bright);box-shadow:inset 3px 0 var(--model-color)}
@@ -424,6 +435,14 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
       <button class="nav-btn" data-view="leaderboard"><span>↗</span>Ranks</button>
     </nav>
     <div class="roster-head"><span class="eyebrow">Model roster</span><button class="add-btn" id="addModelBtn" aria-label="Add model">+</button></div>
+    <div class="roster-controls">
+      <div class="roster-search"><input type="text" id="rosterSearch" placeholder="Search models..." aria-label="Search models"></div>
+      <div class="roster-sort">
+        <button data-sort="default" class="active" title="Roster order (drag to reorder)">Roster</button>
+        <button data-sort="alpha" title="Alphabetical by name">A-Z</button>
+        <button data-sort="company" title="Grouped by provider">Company</button>
+      </div>
+    </div>
     <div class="model-list" id="modelList"></div>
     <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking OpenRouter</span></div><div class="sidebar-tip">Drag models to reorder. Mark two or more for a direct comparison.</div></div>
   </aside>
@@ -511,7 +530,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 const $=id=>document.getElementById(id);
 const state={
   config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
-  inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",
+  inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
   promptBlueprints:{},buildRuns:Number(localStorage.getItem("pg_build_runs"))||1,queueOpen:false
 };
 // Expose state on window for local debugging and Playwright checks.
@@ -551,13 +570,15 @@ function usageBreakdown(resultOrResults){
     prompt+=Number(u.prompt_tokens||0)||0;
     completion+=Number(u.completion_tokens||0)||0;
     total+=Number(u.total_tokens||0)||0;
-    const r=Number(u.completion_tokens_details?.reasoning_tokens||0)||0;
+    const r=Number(u.completion_tokens_details?.reasoning_tokens||u.reasoning_tokens||0)||0;
     if(r>0){reasoning+=r;hasReasoning=true}
     if(u.cost!=null&&Number.isFinite(Number(u.cost))){cost+=Number(u.cost);hasCost=true}
   }
   if(!total)total=prompt+completion;
   const answer=hasReasoning?Math.max(0,completion-reasoning):completion;
-  return{prompt,completion,total,reasoning,answer,hasReasoning,cost:hasCost?cost:null,runs:list.length};
+  const duration=list.reduce((s,r)=>s+Number(r.duration_ms||0),0);
+  const tokPerSec=duration>0?answer/(duration/1000):0;
+  return{prompt,completion,total,reasoning,answer,hasReasoning,cost:hasCost?cost:null,runs:list.length,durationMs:duration,tokPerSec};
 }
 function usageChip(resultOrResults,{compact=true}={}){
   const u=usageBreakdown(resultOrResults);
@@ -566,11 +587,15 @@ function usageChip(resultOrResults,{compact=true}={}){
   const costPart=u.cost==null?"":` · <span class="cost">${formatMoney(u.cost)}</span>`;
   if(u.hasReasoning){
     const title=`Thinking tokens are billed as output. Answer tokens are the non-thinking remainder of completion.${multi?` Summed across ${u.runs} runs.`:""}`;
-    if(compact)return`<span class="usage-chip" title="${escapeHtml(title)}"><b class="think">${formatTok(u.reasoning)}</b> think · <b class="answer">${formatTok(u.answer)}</b> out${costPart}${multi?` · ${u.runs}×`:""}</span>`;
+    if(compact){
+      const tps=u.tokPerSec>0?` · <b style="color:var(--cyan)">${u.tokPerSec.toFixed(0)}</b> tok/s`:"";
+      return`<span class="usage-chip" title="${escapeHtml(title)}"><b class="think">${formatTok(u.reasoning)}</b> think · <b class="answer">${formatTok(u.answer)}</b> out${tps}${costPart}${multi?` · ${u.runs}×`:""}</span>`;
+    }
     return`<span class="usage-chip" title="${escapeHtml(title)}"><b class="think">${formatTok(u.reasoning)}</b> think · <b class="answer">${formatTok(u.answer)}</b> answer · <b>${formatTok(u.prompt)}</b> in${costPart}${multi?` · ${u.runs} runs`:""}</span>`;
   }
   const title=`Prompt / completion tokens.${multi?` Summed across ${u.runs} runs.`:""} Reasoning split not reported by provider.`;
-  return`<span class="usage-chip" title="${escapeHtml(title)}"><b>${formatTok(u.prompt)}</b> in · <b>${formatTok(u.completion)}</b> out${costPart}${multi?` · ${u.runs}×`:""}</span>`;
+  const tps=u.tokPerSec>0?` · <b style="color:var(--cyan)">${u.tokPerSec.toFixed(0)}</b> tok/s`:"";
+  return`<span class="usage-chip" title="${escapeHtml(title)}"><b>${formatTok(u.prompt)}</b> in · <b>${formatTok(u.completion)}</b> out${tps}${costPart}${multi?` · ${u.runs}×`:""}</span>`;
 }
 const api=async(path,options={})=>{const response=await fetch(path,{headers:{"Content-Type":"application/json",...(options.headers||{})},...options});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);return data};
 function toast(message){const element=$("toast");element.textContent=message;element.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>element.classList.remove("show"),2200)}
@@ -810,10 +835,45 @@ function toggleQueueDrawer(force){
   renderGlobalStatus();
   if(state.queueOpen) schedulePoll();
 }
+function rosterModels(){
+  let models=[...state.models];
+  const q=(state.rosterSearch||"").trim().toLowerCase();
+  if(q){
+    models=models.filter(m=>{
+      const blob=(m.display_name+" "+(m.openrouter_id||"")+" "+(m.provider||"")).toLowerCase();
+      return blob.includes(q);
+    });
+  }
+  if(state.rosterSort==="alpha"){
+    models.sort((a,b)=>(a.display_name||"").localeCompare(b.display_name||""));
+  }else if(state.rosterSort==="company"){
+    const companyOf=m=>{
+      const idOrg=(m.openrouter_id||"").split("/")[0]||"";
+      // Prefer the org prefix from the model id (google/..., anthropic/...) over
+      // generic source labels like "openrouter" or "manual".
+      if(idOrg && !/^(openrouter|manual|lm-studio|local)$/i.test(idOrg)) return idOrg.toLowerCase();
+      const p=(m.provider||"").toLowerCase();
+      if(p && !/^(openrouter|manual|lm studio|lm-studio|local)$/i.test(p)) return p;
+      return idOrg.toLowerCase() || p || "other";
+    };
+    models.sort((a,b)=>{
+      const pa=companyOf(a), pb=companyOf(b);
+      if(pa!==pb) return pa.localeCompare(pb);
+      return (a.display_name||"").localeCompare(b.display_name||"");
+    });
+  }
+  return models;
+}
 function renderRoster(){
+  // Sync sort button active state + search value after poll re-renders
+  document.querySelectorAll(".roster-sort button").forEach(b=>b.classList.toggle("active",b.dataset.sort===state.rosterSort));
+  const searchInput=$("rosterSearch");if(searchInput&&document.activeElement!==searchInput)searchInput.value=state.rosterSearch;
   const list=$("modelList");
   if(!state.models.length){list.innerHTML=`<div class="empty-roster"><b>No specimens yet.</b><br>Use the + button to add an OpenRouter or LM Studio model.</div>`;return}
-  list.innerHTML=state.models.map(model=>{
+  const models=rosterModels();
+  if(!models.length){list.innerHTML=`<div class="empty-roster"><b>No matches.</b><br>Try a different search term.</div>`;return}
+  let lastGroup="";
+  list.innerHTML=models.map(model=>{
     const stats=modelStats(model.id),active=Number(model.id)===Number(state.activeModelId),compared=state.compareIds.includes(Number(model.id));
     const think=modelReasoningLevel(model);
     const totalTests=(state.config?.tests||[]).length;
@@ -826,7 +886,10 @@ function renderRoster(){
       :stats.scored.length
         ?`Partial ${coverageLabel} scored · finish the battery to unlock the roster score`
         :"No scored tests yet";
-    return `<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="true" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, ${showScore?`score ${avgLabel}`:`coverage ${coverageLabel}`}, thinking ${reasoningShort(think)}">
+    const groupLabel=state.rosterSort==="company"?(()=>{const idOrg=(model.openrouter_id||"").split("/")[0]||"";if(idOrg&&!/^(openrouter|manual|lm-studio|local)$/i.test(idOrg))return idOrg;const p=model.provider||"";if(p&&!/^(openrouter|manual|lm studio|lm-studio|local)$/i.test(p))return p;return idOrg||p||"Other";})():"";
+    const groupHeader=groupLabel&&groupLabel!==lastGroup?`<div class="roster-group-label">${escapeHtml(groupLabel)}</div>`:"";
+    lastGroup=groupLabel;
+    return `${groupHeader}<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="${state.rosterSort==="default"}" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, ${showScore?`score ${avgLabel}`:`coverage ${coverageLabel}`}, thinking ${reasoningShort(think)}">
       <i class="model-swatch"></i>
       <div class="model-main"><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div><div>${thinkingBadge(think,{compact:true})} ${pricingRef(model,{compact:true})}</div></div>
       <div class="model-side">
@@ -1027,13 +1090,29 @@ function schedulePoll(){
 }
 function renderCompare(){
   const root=$("compareView"),models=state.compareIds.map(modelById).filter(Boolean);
-  if(models.length<2){root.innerHTML=`<div class="compare-header"><div><span class="eyebrow">Output laboratory</span><h2>Compare models directly</h2></div><p>Mark models in the left roster. Every score and generated artifact lines up test by test.</p></div><div class="compare-empty"><div class="big">2+</div><h3>Choose at least two specimens</h3><p>Use the small + on model cards in the roster to build a comparison set.</p></div>`;return}
+  // Guard: if the compare set hasn't changed, skip the full DOM rebuild that
+  // destroys artifact iframes and causes flicker. Just refresh the radar +
+  // score matrix in place, then let renderCompareOutputs guard itself.
+  const compareFp=state.compareIds.join(",")+":"+state.compareTestId;
+  if(root.dataset.fp===compareFp&&models.length>=2){
+    const radar=$("compareView")?.querySelector(".radar-wrap");if(radar)radar.innerHTML=renderRadar(models);
+    const matrix=$("compareView")?.querySelector(".matrix-card tbody");if(matrix)matrix.parentElement.outerHTML=renderScoreMatrix(models);
+    renderCompareOutputs(models);
+    return;
+  }
+  root.dataset.fp=compareFp;
+  if(models.length<2){delete root.dataset.fp;root.innerHTML=`<div class="compare-header"><div><span class="eyebrow">Output laboratory</span><h2>Compare models directly</h2></div><p>Mark models in the left roster. Every score and generated artifact lines up test by test.</p></div><div class="compare-empty"><div class="big">2+</div><h3>Choose at least two specimens</h3><p>Use the small + on model cards in the roster to build a comparison set.</p></div>`;return}
   root.innerHTML=`<div class="compare-header"><div><span class="eyebrow">Output laboratory · ${models.length} specimens</span><h2>Same prompt. Different minds.</h2></div><p>Scores tell you where a model landed. The artifact wall shows exactly how it got there. Thinking effort is labeled on every specimen.</p></div>
     <div class="compare-models">${models.map(model=>`<div class="compare-chip" style="--chip-color:${escapeHtml(model.color)}"><i></i>${escapeHtml(model.display_name)}${thinkingBadge(modelReasoningLevel(model),{compact:true})}<button data-remove-compare="${model.id}" aria-label="Remove ${escapeHtml(model.display_name)}">×</button></div>`).join("")}</div>
     <div class="compare-overview"><article class="surface radar-card"><h3>Capability shape</h3><div class="radar-wrap">${renderRadar(models)}</div></article><article class="surface matrix-card"><h3>Score matrix</h3>${renderScoreMatrix(models)}</article></div>
     <article class="surface compare-output"><div class="compare-output-head"><h3>Artifact wall</h3><select class="select-control" id="compareTestSelect">${state.config.tests.map(test=>`<option value="${test.id}" ${test.id===state.compareTestId?"selected":""}>${String(test.order).padStart(2,"0")} · ${escapeHtml(test.name)}</option>`).join("")}</select></div><div class="output-columns" id="outputColumns" style="--compare-count:${models.length}"></div></article>`;
   root.querySelectorAll("[data-remove-compare]").forEach(button=>button.addEventListener("click",()=>toggleCompare(Number(button.dataset.removeCompare))));
-  $("compareTestSelect").addEventListener("change",event=>{state.compareTestId=event.target.value;renderCompareOutputs(models)});
+  $("compareTestSelect").addEventListener("change",event=>{
+    state.compareTestId=event.target.value;
+    // Keep shell fingerprint in sync so the next poll does not full-rebuild.
+    if(root) root.dataset.fp=state.compareIds.join(",")+":"+state.compareTestId;
+    renderCompareOutputs(models);
+  });
   renderCompareOutputs(models);
 }
 function renderRadar(models){
@@ -1041,7 +1120,7 @@ function renderRadar(models){
   const point=(index,value=1)=>{const angle=-Math.PI/2+index*(Math.PI*2/count);return[cx+Math.cos(angle)*radius*value,cy+Math.sin(angle)*radius*value]};
   const rings=[.25,.5,.75,1].map(level=>`<polygon points="${state.config.tests.map((_,index)=>point(index,level).join(",")).join(" ")}" fill="none" stroke="#34313f" stroke-width="1"/>`).join("");
   const axes=state.config.tests.map((test,index)=>{const[a,b]=point(index),[lx,ly]=point(index,1.19);return`<line x1="${cx}" y1="${cy}" x2="${a}" y2="${b}" stroke="#2b2834"/><text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="middle" fill="#9896a7" font-size="9" font-family="monospace">${escapeHtml(test.shortName)}</text>`}).join("");
-  const shapes=models.map(model=>{const points=state.config.tests.map((test,index)=>{const result=latestResult(model.id,test.id),value=isScoredResult(result)?Number(result.score)/100:0;return point(index,value).join(",")}).join(" ");return`<polygon points="${points}" fill="${model.color}1f" stroke="${model.color}" stroke-width="2"><animate attributeName="opacity" from="0" to="1" dur=".5s" fill="freeze"/></polygon>`}).join("");
+  const shapes=models.map(model=>{const points=state.config.tests.map((test,index)=>{const result=latestResult(model.id,test.id),value=isScoredResult(result)?Number(result.score)/100:0;return point(index,value).join(",")}).join(" ");return`<polygon points="${points}" fill="${model.color}1f" stroke="${model.color}" stroke-width="2"></polygon>`}).join("");
   return`<svg viewBox="0 0 ${size} ${size}" role="img" aria-label="Radar chart comparing model benchmark scores">${rings}${axes}${shapes}<circle cx="${cx}" cy="${cy}" r="3" fill="#f5f4ec"/></svg>`;
 }
 function renderScoreMatrix(models){
@@ -1049,10 +1128,20 @@ function renderScoreMatrix(models){
 }
 async function renderCompareOutputs(models){
   const columns=$("outputColumns");if(!columns)return;
-  columns.innerHTML=models.map(model=>{const result=latestResult(model.id,state.compareTestId);const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
+  // Guard: skip the full rebuild (which destroys + recreates iframes, causing
+  // flicker) when the same models + test + result fingerprints are already
+  // rendered. Just refresh the header scores in place.
+  const fp=models.map(m=>{const r=latestResult(m.id,state.compareTestId);return m.id+":"+(r?(r.scored?1:0)+":"+r.score:"none")}).join("|")+"@"+state.compareTestId;
+  if(columns.dataset.fp===fp){
+    // Only update score badges without touching iframes
+    models.forEach(model=>{const col=columns.querySelector(`article.output-column[data-mid="${model.id}"]`);if(!col)return;const span=col.querySelector(".output-column-head span");const result=latestResult(model.id,state.compareTestId);if(span)span.textContent=isScoredResult(result)?result.score:"··"});
+    return;
+  }
+  columns.dataset.fp=fp;
+  columns.innerHTML=models.map(model=>{const result=latestResult(model.id,state.compareTestId);const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
   const details=await Promise.all(models.map(async model=>{const result=latestResult(model.id,state.compareTestId);if(!result||!result.has_output)return{model,result,detail:null};try{return{model,result,detail:await getResultDetail(result.id)}}catch{return{model,result,detail:null}}}));
-  if(!$("outputColumns"))return;
-  columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
+  if(!$("outputColumns")||columns.dataset.fp!==fp)return;
+  columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
 }
 function compareArtifact(detail,test){
   if(!detail?.output)return`<div class="no-output">No completed output for this test.</div>`;
@@ -1386,7 +1475,7 @@ function renderScorePanel(result,test){
     <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
     <textarea class="notes-input" id="scoreNotes" placeholder="${fullyAuto?"Optional notes. Score is already final.":"What worked, what failed, and why this score?"}">${escapeHtml(result.notes||"")}</textarea>
     <div class="score-actions">${(()=>{const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">${fullyAuto?"Override score":"Save score"}</button></div>
-    <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b id="qualityMetaValue">${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
+    <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b id="qualityMetaValue">${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
   const recalc=()=>{
     const correctness=manualScore
       ?Math.max(0,Math.min(70,Number($("correctnessRange")?.value??baseCorrectness)))
@@ -1597,7 +1686,16 @@ async function init(){
 }
 document.querySelectorAll(".nav-btn").forEach(button=>button.addEventListener("click",()=>setView(button.dataset.view)));
 $("addModelBtn").addEventListener("click",openCatalog);$("refreshBtn").addEventListener("click",refreshAll);$("exportBtn").addEventListener("click",()=>toggleExportMenu());$("exportCsv").addEventListener("click",()=>{closeExportMenu();exportCsv();});$("exportJson").addEventListener("click",()=>{closeExportMenu();exportJson();});$("importBtn").addEventListener("click",()=>$("importFile").click());$("importFile").addEventListener("change",event=>{const file=event.target.files[0];if(file)importBackup(file);event.target.value="";});$("presentBtn").addEventListener("click",()=>document.body.classList.add("presenting"));$("presentExit").addEventListener("click",()=>document.body.classList.remove("presenting"));
-$("mobileMenu").addEventListener("click",()=>document.body.classList.add("sidebar-open"));$("sidebarScrim").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
+$("mobileMenu").addEventListener("click",()=>document.body.classList.add("sidebar-open"));
+// Roster search + sort controls
+$("rosterSearch")?.addEventListener("input",event=>{state.rosterSearch=event.target.value;renderRoster()});
+document.querySelectorAll(".roster-sort button").forEach(btn=>{
+  btn.addEventListener("click",()=>{
+    state.rosterSort=btn.dataset.sort;
+    document.querySelectorAll(".roster-sort button").forEach(b=>b.classList.toggle("active",b===btn));
+    renderRoster();
+  });
+});$("sidebarScrim").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
 $("globalStatus").addEventListener("click",event=>{event.stopPropagation();toggleQueueDrawer()});
 document.addEventListener("click",event=>{if(!state.queueOpen)return;if(event.target.closest(".queue-wrap"))return;toggleQueueDrawer(false)});
 document.addEventListener("click",event=>{if(!event.target.closest(".export-wrap"))closeExportMenu();});
