@@ -84,7 +84,7 @@ function parseTwistedAnswer(text){
 
   const classicContext=/classic|memorized|well-?known|without (the )?decay|shortcut|dramatically different|unlike/i;
   const setupContext=/apart|between|same track|initial separation/i;
-  const altContext=/if you count|alternative|instead|other (?:model|reading)|suppose we|different interpretation|ceases flying|caught by/i;
+  const altContext=/if you count|alternative|other (?:model|reading)|suppose we|different interpretation|ceases flying|caught by/i;
   const speedContext=/\bmph\b|\bhours?\b|closing speed|relative speed|\btimes\b/i;
   const legContext=/\b(?:d|D)_?\d\b|leg\s*\d|airborne distance would be|partial|d_4|\\approx0\./i;
 
@@ -96,7 +96,7 @@ function parseTwistedAnswer(text){
     const before=t.slice(start,index);
     let score=index/Math.max(1,t.length) + extra;
     if(/final(?:\s+answer)?|boxed|exact(?:ly)?/i.test(before)) score+=180;
-    else if(/total(?:\s+distance)?|answer|result|about|approx/i.test(before)) score+=120;
+    else if(/total(?:\s+distance)?|answer|result|about/i.test(before)) score+=120;
     else if(/bird (?:travels?|flies)|distance the bird/i.test(before)) score+=55;
     if(n===80&&classicContext.test(ctx)) score-=1000;
     if(n===100) score-=(setupContext.test(ctx)||speedContext.test(ctx)||/100\s*times/i.test(ctx))?1000:200;
@@ -107,7 +107,7 @@ function parseTwistedAnswer(text){
     if(legContext.test(ctx) && n<40) score-=120;
     if(speedContext.test(ctx) && n>=90 && n<=140) score-=80;
     // Small leg fragments like 400/7=57.14 often sit near "total" equations; demote mid-band legs.
-    if(n>=50 && n<70 && /\/(?:7|49)\b/.test(ctx)) score-=80;
+    if(n>=50 && n<70 && /\/\s*(?:7|49)\b/.test(ctx)) score-=80;
     if(n>=70 && n<=82) score+=50; // decayed-total band
     candidates.push({n,score,ctx});
   };
