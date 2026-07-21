@@ -308,8 +308,14 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .inspector{width:min(1440px,97vw);height:min(850px,94vh)}
 .inspector-head{padding:14px 18px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
 .inspector-badge{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:color-mix(in srgb,var(--inspect-color),transparent 86%);color:var(--inspect-color);font:800 19px var(--mono)}
-.inspector-title{min-width:0}.inspector-title h2{font-size:16px;margin:0}.inspector-title div{font:9px var(--mono);color:var(--muted);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inspector-title{min-width:0;flex:1}.inspector-title h2{font-size:16px;margin:0}.inspector-title div{font:9px var(--mono);color:var(--muted);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .inspector-score{margin-left:auto;text-align:right}.inspector-score b{display:block;font:900 24px var(--mono)}.inspector-score span{font:9px var(--mono);color:var(--muted)}
+.inspector-runs{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.inspector-runs-label{font:800 9px var(--mono);color:var(--muted);letter-spacing:.05em}
+.inspector-runs select{font:800 11px var(--mono);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:5px 8px;cursor:pointer;max-width:300px}
+.inspector-runs select:hover{border-color:var(--acid)}
+.prior-runs{font:800 10px var(--mono);color:var(--muted);background:color-mix(in srgb,var(--test-color,var(--acid)) 9%,transparent);border:1px solid color-mix(in srgb,var(--test-color,var(--acid)) 28%,transparent);padding:2px 7px;border-radius:8px;cursor:pointer;white-space:nowrap;margin-left:8px}
+.prior-runs:hover{color:var(--ink);border-color:var(--test-color,var(--acid))}
 .inspector-tabs{display:flex;gap:4px;padding:9px 14px;border-bottom:1px solid var(--line);background:#121118}
 .tab-btn{border:0;background:transparent;color:var(--muted);padding:8px 12px;border-radius:8px;cursor:pointer;font-size:10px}.tab-btn.active{background:var(--panel-3);color:var(--ink)}
 .inspector-body{display:grid;grid-template-columns:minmax(0,1.55fr) 390px;min-height:0;flex:1}
@@ -931,6 +937,7 @@ function renderWorkbench(){
   root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run")&&!event.target.closest(".test-prompt"))openLatestResult(model.id,card.dataset.testId)}));
   root.querySelectorAll(".test-run").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();if(model.source==="manual")openDocumentResult(button.dataset.runTest);else runBenchmarks([model.id],[button.dataset.runTest])}));
   root.querySelectorAll(".test-prompt").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();openPrompt(button.dataset.promptTest)}));
+  root.querySelectorAll(".prior-runs").forEach(b=>b.addEventListener("click",event=>{event.stopPropagation();openLatestResult(model.id,b.dataset.priorTest)}));
 }
 function renderTestCard(model,test){
   const result=latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
@@ -938,6 +945,8 @@ function renderTestCard(model,test){
   const score=meanScore!=null?String(meanScore):(isScoredResult(result)?result.score:"··");
   const weight=testWeight(test);
   const runBadge=group.length>1?`<span class="run-badge" title="${group.length} attempts · official score is the mean">×${group.length}</span>`:"";
+  const priorCount=Math.max(0,resultsFor(model.id,test.id).length-group.length);
+  const priorBadge=priorCount>0?`<span class="prior-runs" data-prior-test="${test.id}" title="${priorCount} prior run${priorCount===1?"":"s"} · open to browse all runs">↻ ${priorCount}</span>`:"";
   // Prefer the snapshotted run effort; fall back to the model setting for unrun cards.
   const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);
   // Token split across the official run group (sums multi-attempt build runs).
@@ -946,7 +955,7 @@ function renderTestCard(model,test){
     <div class="test-top"><span class="test-number">TEST ${String(test.order).padStart(2,"0")} · ${escapeHtml(test.category)} · ×${weight}</span><span class="test-icon">${escapeHtml(test.icon)}</span></div>
     <h4>${escapeHtml(test.name)}</h4><p>${escapeHtml(test.description)}</p>
     ${usageHtml?`<div class="test-usage">${usageHtml}</div>`:""}
-    <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span>${thinkingBadge(think,{compact:true})}<span class="test-score">${score}<small>/100</small></span>${runBadge}</div>
+    <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span>${thinkingBadge(think,{compact:true})}<span class="test-score">${score}<small>/100</small></span>${runBadge}${priorBadge}</div>
     <button class="test-prompt" data-prompt-test="${test.id}" title="See the exact prompt this model gets">▤ prompt</button>
     <button class="test-run" data-run-test="${test.id}" title="Run only ${escapeHtml(test.name)}" ${result?.status==="running"||result?.status==="queued"?"disabled":""}>▶</button>
   </article>`;
@@ -1171,6 +1180,22 @@ function openArtifactInBrowser(resultId){
   if(!win){toast("Popup blocked. Allow popups for this site, then try again.");return}
   toast("Opened playable artifact in a new tab");
 }
+function buildInspectorRunSelector(runs,currentId){
+  const ordered=[...runs].sort((a,b)=>{
+    const rank=resultRank(b)-resultRank(a);
+    if(rank)return rank;
+    return (Number(b.created||0)-Number(a.created||0))||(Number(b.id||0)-Number(a.id||0));
+  });
+  const options=ordered.map(r=>{
+    const d=new Date(Number(r.created||0));
+    const stamp=`${d.toLocaleDateString(undefined,{month:"short",day:"numeric"})} ${d.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"})}`;
+    const status=r.status==="complete"?"complete":r.status==="error"||r.status==="interrupted"?"failed":r.status==="cancelled"?"cancelled":r.status==="running"||r.status==="queued"?"running":String(r.status||"");
+    const score=isScoredResult(r)?`${r.score}/100`:"unscored";
+    const flag=Number(r.id)===Number(currentId)?" · viewing":"";
+    return `<option value="${r.id}" ${Number(r.id)===Number(currentId)?"selected":""}>#${r.id} · ${stamp} · ${status} · ${score}${flag}</option>`;
+  }).join("");
+  return `<div class="inspector-runs"><span class="inspector-runs-label">RUN HISTORY</span><select data-run-switch title="Switch to a different run of this test">${options}</select></div>`;
+}
 function renderInspector(){
   const result=state.inspectorResult,test=testById(result.test_id),model=modelById(result.model_id),shell=$("inspectorShell");
   shell.style.setProperty("--inspect-color",test.accent);
@@ -1187,8 +1212,19 @@ function renderInspector(){
   const headTok=headUsage.hasReasoning
     ?`${formatTok(headUsage.reasoning)} think / ${formatTok(headUsage.answer)} out`
     :(headUsage.completion||headUsage.prompt)?`${formatTok(headUsage.prompt)} in / ${formatTok(headUsage.completion)} out`:"";
-  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)}${headTok?` · ${escapeHtml(headTok)}`:""} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div><div class="inspector-score"><b>${isScoredResult(result)?result.score:"··"}</b><span>${isScoredResult(result)?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
+  const allRuns=resultsFor(result.model_id,result.test_id);
+  const runsHtml=allRuns.length>1?buildInspectorRunSelector(allRuns,result.id):"";
+  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)}${headTok?` · ${escapeHtml(headTok)}`:""} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div>${runsHtml}<div class="inspector-score"><b>${isScoredResult(result)?result.score:"··"}</b><span>${isScoredResult(result)?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
   $("inspectorHead").querySelector("[data-close]").addEventListener("click",()=>closeModal("inspectorModal"));
+  $("inspectorHead").querySelector("[data-run-switch]")?.addEventListener("change",async e=>{
+    const id=Number(e.target.value);
+    const target=resultsFor(result.model_id,result.test_id).find(r=>Number(r.id)===id);
+    if(!target)return;
+    if(target.status==="queued"||target.status==="running"){toast("That run is still in progress");e.target.value=String(result.id);return}
+    state.inspectorId=id;
+    state.inspectorResult=await getResultDetail(id);
+    renderInspector();
+  });
   document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.classList.toggle("active",button.dataset.inspectorTab===state.inspectorTab));
   renderArtifactPanel(result,test);renderScorePanel(result,test);
 }
