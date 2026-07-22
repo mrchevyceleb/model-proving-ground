@@ -19,123 +19,17 @@ const PORT = Number(process.env.PG_PORT || 8777);
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
 
 // Results live in the repo-local results.db. Supabase (supabase-sync.mjs) is the
-// shared brain across machines: pull on boot, push on an interval and on shutdown,
-// single-writer lock row. PG_DB_PATH isolates a DB (tests, side runs) and disables sync.
+// shared brain across machines: multi-writer per-row last-write-wins sync. Pull on
+// boot + interval, push changed rows + tombstones. PG_DB_PATH isolates a DB and
+// disables sync (override with PG_SYNC_FORCE=1 for multi-instance tests).
 const LOCAL_DB_PATH = path.join(__dirname, "results.db");
-const LOCK_STALE_MS = Math.max(30_000, Number(process.env.PG_DB_LOCK_STALE_MS || 120_000));
 const CHECKPOINT_EVERY_MS = Math.max(15_000, Number(process.env.PG_DB_CHECKPOINT_MS || 60_000));
 const INSTANCE_ID = randomUUID();
 const HOST_NAME = os.hostname() || "unknown-host";
 
 const DB_PATH = process.env.PG_DB_PATH ? path.resolve(process.env.PG_DB_PATH) : LOCAL_DB_PATH;
-const DB_LOCK_PATH = `${DB_PATH}.lock`;
-
-function readDbLock(){
-  try{
-    return JSON.parse(fs.readFileSync(DB_LOCK_PATH, "utf8"));
-  }catch{
-    return null;
-  }
-}
-
-function dbLockPayload(existing=null){
-  return {
-    instanceId: INSTANCE_ID,
-    pid: process.pid,
-    host: HOST_NAME,
-    port: PORT,
-    dbPath: DB_PATH,
-    acquiredAt: existing?.instanceId === INSTANCE_ID && existing?.acquiredAt ? existing.acquiredAt : Date.now(),
-    heartbeatAt: Date.now()
-  };
-}
-
-function lockAgeMs(lock){
-  const ts = Number(lock?.heartbeatAt || lock?.acquiredAt || 0);
-  return ts ? Date.now() - ts : Number.POSITIVE_INFINITY;
-}
-
-function formatLockHolder(lock){
-  if(!lock) return "unknown";
-  const host = lock.host || "unknown-host";
-  const pid = lock.pid != null ? `pid ${lock.pid}` : "pid ?";
-  const ageSec = Math.max(0, Math.round(lockAgeMs(lock) / 1000));
-  return `${host} (${pid}, heartbeat ${ageSec}s ago)`;
-}
-
-function acquireDbLock(){
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive:true });
-  for(let attempt=0; attempt<4; attempt++){
-    const existing = readDbLock();
-    if(existing && existing.instanceId !== INSTANCE_ID){
-      const age = lockAgeMs(existing);
-      // Same machine + dead PID: safe to steal immediately.
-      let sameHostDead = false;
-      if(existing.host === HOST_NAME && Number.isFinite(Number(existing.pid))){
-        try{ process.kill(Number(existing.pid), 0); }
-        catch{ sameHostDead = true; }
-      }
-      if(!sameHostDead && age < LOCK_STALE_MS){
-        const err = new Error(`Results DB is locked by ${formatLockHolder(existing)}. Stop the studio on that machine, or wait for the lock to go stale (~${Math.ceil(LOCK_STALE_MS/1000)}s).`);
-        err.code = "PG_DB_LOCKED";
-        err.lock = existing;
-        throw err;
-      }
-      if(!sameHostDead){
-        console.warn(`  Stale DB lock from ${formatLockHolder(existing)} — taking over.`);
-      }
-      try{ fs.unlinkSync(DB_LOCK_PATH); }catch{}
-    }
-    try{
-      // Atomic exclusive create: if two processes race, exactly one wins and the
-      // loser re-evaluates instead of overwriting the winner's lock.
-      fs.writeFileSync(DB_LOCK_PATH, JSON.stringify(dbLockPayload(), null, 2), { flag:"wx" });
-      return readDbLock();
-    }catch(error){
-      if(error?.code === "EEXIST") continue;
-      throw error;
-    }
-  }
-  const err = new Error("Could not acquire the results DB lock after repeated races.");
-  err.code = "PG_DB_LOCKED";
-  throw err;
-}
-
-function touchDbLock(){
-  const existing = readDbLock();
-  if(existing && existing.instanceId !== INSTANCE_ID) return false;
-  if(!existing){
-    // Lock vanished (stolen + released, or synced away). Re-acquire atomically;
-    // EEXIST means another machine grabbed it first.
-    try{
-      fs.writeFileSync(DB_LOCK_PATH, JSON.stringify(dbLockPayload(), null, 2), { flag:"wx" });
-      return true;
-    }catch(error){
-      if(error?.code === "EEXIST") return false;
-      throw error;
-    }
-  }
-  const tmp = `${DB_LOCK_PATH}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(dbLockPayload(existing), null, 2));
-  fs.renameSync(tmp, DB_LOCK_PATH);
-  return true;
-}
-
-function releaseDbLock(){
-  const existing = readDbLock();
-  if(existing && existing.instanceId && existing.instanceId !== INSTANCE_ID) return;
-  try{ fs.unlinkSync(DB_LOCK_PATH); }catch{}
-}
-
-try{
-  acquireDbLock();
-}catch(error){
-  if(error?.code === "PG_DB_LOCKED"){
-    console.error(`\n  ${error.message}\n`);
-    process.exit(2);
-  }
-  throw error;
-}
+// Cross-machine single-writer coordination is handled by the Supabase lock
+// There is no local file lock and no global writer lock; Supabase coordinates peers.
 // How many independent jobs may run at once. Items inside one job still run sequentially.
 // Override with PG_JOB_CONCURRENCY. Floor 1, cap 6 so we do not melt OpenRouter quotas.
 const JOB_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.PG_JOB_CONCURRENCY || 3)));
@@ -206,8 +100,7 @@ db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
 
 function checkpointDb(mode="PASSIVE"){
   try{
-    // Keep the main results.db file complete so Syncthing mostly ships one file.
-    // TRUNCATE on shutdown; PASSIVE/FULL while live.
+    // Fold the WAL back into results.db. TRUNCATE on shutdown; PASSIVE/FULL while live.
     db.exec(`PRAGMA wal_checkpoint(${mode});`);
     return true;
   }catch(error){
@@ -216,23 +109,11 @@ function checkpointDb(mode="PASSIVE"){
   }
 }
 
-const lockHeartbeatTimer = setInterval(()=>{
-  try{
-    if(!touchDbLock()){
-      console.error("  DB lock was stolen by another machine. Shutting down to protect results.db.");
-      shutdown();
-    }
-  }catch(error){
-    console.warn("  DB lock heartbeat failed:", error.message || error);
-  }
-}, Math.min(30_000, Math.floor(LOCK_STALE_MS / 3)));
-lockHeartbeatTimer.unref?.();
-
 const checkpointTimer = setInterval(()=>{
   checkpointDb("PASSIVE");
 }, CHECKPOINT_EVERY_MS);
 checkpointTimer.unref?.();
-// Initial collapse so a previous crash's WAL is folded before Syncthing scans.
+// Initial collapse so a previous crash's WAL is folded before the DB is used.
 checkpointDb("TRUNCATE");
 db.exec(`CREATE TABLE IF NOT EXISTS results(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -412,24 +293,15 @@ const sync = await initSupabaseSync({
   rootDir: __dirname,
   instanceId: INSTANCE_ID,
   host: HOST_NAME,
-  enabled: !process.env.PG_DB_PATH
+  enabled: process.env.PG_SYNC_FORCE === "1" || !process.env.PG_DB_PATH
 });
 if(sync.enabled){
   try{
-    await sync.acquireLock();
     const pulled = await sync.pull();
     const merged = Object.values(pulled).reduce((a,b)=>a+b,0);
     if(merged) console.log(`  Supabase sync: merged ${merged} shared row(s) into the local DB.`);
-    sync.setOnStolen(()=>{
-      console.error("  Remote DB lock was taken by another machine. Shutting down to protect shared results.");
-      shutdown();
-    });
     sync.start();
   }catch(error){
-    if(error?.code === "PG_DB_LOCKED"){
-      console.error(`\n  ${error.message}\n`);
-      process.exit(2);
-    }
     // Network hiccup at boot: continue local-only rather than blocking the studio.
     console.warn("  Supabase sync unavailable at boot (continuing local-only):", error.message || error);
   }
@@ -1489,7 +1361,6 @@ async function handleApi(req,res,url){
   const pathname=url.pathname;
   try{
     if(req.method==="GET" && pathname==="/api/health"){
-      const lock = readDbLock();
       return sendJson(res,200,{
         ok:true,
         keyConfigured:Boolean(OPENROUTER_KEY),
@@ -1501,14 +1372,7 @@ async function handleApi(req,res,url){
         holdout: holdoutsActive() ? activeSeasonMeta() : null,
         dbPath:DB_PATH,
         dbShared: path.resolve(DB_PATH) !== path.resolve(LOCAL_DB_PATH),
-        sync: sync.enabled ? sync.status() : { enabled:false },
-        dbLock: lock ? {
-          host: lock.host,
-          pid: lock.pid,
-          heartbeatAt: lock.heartbeatAt,
-          ageMs: lockAgeMs(lock),
-          mine: lock.instanceId === INSTANCE_ID
-        } : null
+        sync: sync.enabled ? sync.status() : { enabled:false }
       });
     }
     if(req.method==="GET" && pathname==="/api/config"){
@@ -1932,13 +1796,12 @@ server.on("error", (err)=>{
     bailing=true;
     try{
       if(sync.enabled){
-        const release=Promise.resolve().then(()=>sync.releaseLock());
+        const flush=Promise.resolve().then(()=>sync.finalize());
         const timeout=new Promise((_,reject)=>setTimeout(()=>reject(new Error("timeout")),5000).unref?.());
-        try{ await Promise.race([release,timeout]); }
-        catch(e){ console.warn("  Could not release the remote lock on exit (will go stale in ~120s):", e?.message||e); }
+        try{ await Promise.race([flush,timeout]); }
+        catch(e){ console.warn("  Supabase sync finalize on exit failed:", e?.message||e); }
       }
     }finally{
-      try{ releaseDbLock(); }catch{}
       process.exit(code);
     }
   };
@@ -1959,7 +1822,6 @@ server.listen(PORT,"127.0.0.1",()=>{
   console.log("\n  STONE LABS PROVING GROUND");
   console.log(`  Open:       http://localhost:${actualPort}`);
   console.log(`  Results DB: ${DB_PATH}`);
-  console.log(`  DB lock:    ${DB_LOCK_PATH}`);
   console.log(`  OpenRouter: ${OPENROUTER_KEY ? "ready" : "key missing"}`);
   console.log(`  LM Studio:  ${LM_STUDIO_API}`);
   console.log("  (close this window to stop the server)\n");
@@ -1971,7 +1833,6 @@ server.listen(PORT,"127.0.0.1",()=>{
 function shutdown(){
   if(shuttingDown)return;
   shuttingDown=true;
-  try{ clearInterval(lockHeartbeatTimer); }catch{}
   try{ clearInterval(checkpointTimer); }catch{}
   abortAllJobResources();
   for(const child of activeOpenScadChildren)terminateProcessTree(child);
@@ -1982,12 +1843,11 @@ function shutdown(){
     db.prepare("UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE status IN ('running','cancelling')").run();
     db.exec("COMMIT");
   }catch{try{db.exec("ROLLBACK");}catch{}}
-  // Fold WAL into results.db, push the final shared state, and drop both locks.
+  // Fold WAL into results.db and push the final shared state to Supabase.
   checkpointDb("TRUNCATE");
   const finish=async()=>{
     if(sync.enabled){ try{ await sync.finalize(); }catch{} }
     try{ db.close(); }catch{}
-    releaseDbLock();
     process.exit(0);
   };
   server.close(()=>setTimeout(()=>{ void finish(); },250));
@@ -1995,4 +1855,3 @@ function shutdown(){
 }
 process.on("SIGINT",shutdown);
 process.on("SIGTERM",shutdown);
-process.on("exit",()=>{ try{ releaseDbLock(); }catch{} });
