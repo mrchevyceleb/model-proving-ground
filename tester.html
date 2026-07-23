@@ -59,6 +59,37 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .roster-sort button{flex:1;border:1px solid var(--line);background:transparent;border-radius:8px;padding:5px 4px;color:var(--dim);cursor:pointer;font:8.5px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.5px;transition:.14s ease}
 .roster-sort button:hover{background:var(--panel-2);color:var(--ink)}
 .roster-sort button.active{background:var(--ink);color:#111018;border-color:var(--ink);font-weight:700}
+.roster-tags{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.roster-tag-chip{border:1px solid var(--line);background:transparent;border-radius:999px;padding:3px 8px;color:var(--dim);cursor:pointer;font:8px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.4px;transition:.14s ease}
+.roster-tag-chip:hover{background:var(--panel-2);color:var(--ink)}
+.roster-tag-chip.active{background:color-mix(in srgb,var(--acid),transparent 82%);border-color:color-mix(in srgb,var(--acid),transparent 40%);color:var(--acid);font-weight:700}
+.roster-tag-chip.manage{padding:3px 7px;min-width:22px}
+.roster-tag-manage{display:none;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:10px;background:rgba(17,16,24,.92)}
+.roster-tag-manage.open{display:flex}
+.roster-tag-manage-list{display:flex;flex-wrap:wrap;gap:4px}
+.roster-tag-manage-item{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:999px;padding:2px 4px 2px 8px;background:var(--panel-2);color:var(--muted);font:8px var(--mono);text-transform:uppercase;letter-spacing:.4px}
+.roster-tag-manage-item button{border:0;background:transparent;color:var(--dim);cursor:pointer;font-size:10px;line-height:1;padding:0 2px}
+.roster-tag-manage-item button:hover{color:var(--bad)}
+.roster-tag-add{display:flex;gap:4px}
+.roster-tag-add input{flex:1;min-width:0;box-sizing:border-box;background:#111018;border:1px solid var(--line);padding:6px 8px;border-radius:8px;color:var(--ink);font:10px var(--mono);outline:none}
+.roster-tag-add input:focus{border-color:var(--line-bright)}
+.roster-tag-add button{border:1px solid var(--line);background:var(--panel-2);border-radius:8px;padding:5px 8px;color:var(--ink);cursor:pointer;font:9px var(--mono);text-transform:uppercase;letter-spacing:.4px}
+.roster-tag-add button:hover{border-color:var(--line-bright)}
+.model-tags{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
+.model-tag{display:inline-flex;align-items:center;border:1px solid color-mix(in srgb,var(--line-bright),transparent 20%);border-radius:999px;padding:1px 6px;font:7.5px var(--mono);letter-spacing:.35px;text-transform:uppercase;color:var(--muted);background:rgba(255,255,255,.03)}
+.model-tag[data-tag="open"]{color:var(--good);border-color:rgba(107,220,139,.28);background:rgba(107,220,139,.08)}
+.model-tag[data-tag="closed"]{color:var(--bad);border-color:rgba(255,108,108,.28);background:rgba(255,108,108,.08)}
+.model-tag[data-tag="frontier"]{color:var(--violet);border-color:rgba(139,124,255,.28);background:rgba(139,124,255,.1)}
+.model-tag[data-tag="local"]{color:var(--cyan);border-color:rgba(66,215,200,.28);background:rgba(66,215,200,.1)}
+.model-tag-btn{width:20px;height:20px;border:0;border-radius:7px;background:#292633;color:var(--muted);cursor:pointer;line-height:1;font-size:10px}
+.model-tag-btn:hover,.model-tag-btn.open{color:var(--acid);background:rgba(232,255,101,.1)}
+.model-tag-editor{position:absolute;right:8px;top:calc(100% - 4px);z-index:30;width:min(220px,calc(100% - 16px));display:none;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line-bright);border-radius:12px;background:rgba(16,15,22,.98);box-shadow:0 14px 34px rgba(0,0,0,.45)}
+.model-tag-editor.open{display:flex}
+.model-tag-editor-title{font:700 8px var(--mono);letter-spacing:.7px;text-transform:uppercase;color:var(--dim)}
+.model-tag-editor-list{display:flex;flex-wrap:wrap;gap:4px}
+.model-tag-toggle{border:1px solid var(--line);background:transparent;border-radius:999px;padding:3px 7px;color:var(--dim);cursor:pointer;font:8px var(--mono);text-transform:uppercase;letter-spacing:.35px}
+.model-tag-toggle:hover{color:var(--ink);background:var(--panel-2)}
+.model-tag-toggle.on{color:#101014;background:var(--acid);border-color:var(--acid);font-weight:700}
 .roster-group-label{font:700 9px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--dim);padding:10px 3px 4px;border-top:1px solid var(--line);margin-top:8px}.roster-group-label:first-child{border-top:0;margin-top:0;padding-top:4px}
 .model-card{position:relative;margin:5px 0;border:1px solid transparent;border-radius:14px;padding:11px 10px 10px 13px;cursor:pointer;transition:.18s ease;background:transparent;display:grid;grid-template-columns:9px minmax(0,1fr) auto;gap:10px;align-items:center}
 .model-card:hover{background:var(--panel-2);transform:translateX(3px)}
@@ -73,8 +104,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .model-score.pending{color:var(--dim)}
 .model-score small{display:block;color:var(--dim);font-size:8px;font-weight:500;margin-top:3px}
 .model-actions{display:flex;gap:4px;opacity:0;pointer-events:none;transition:.14s ease}
-.model-card:hover .model-actions,.model-card:focus-within .model-actions,.model-actions:has(.compare-toggle.on){opacity:1;pointer-events:auto}
-.compare-toggle,.model-delete{width:20px;height:20px;border:0;border-radius:7px;background:#292633;color:var(--muted);cursor:pointer;line-height:1}
+.model-card:hover .model-actions,.model-card:focus-within .model-actions,.model-actions:has(.compare-toggle.on),.model-actions:has(.model-tag-btn.open){opacity:1;pointer-events:auto}
+.compare-toggle,.model-delete,.model-tag-btn{width:20px;height:20px;border:0;border-radius:7px;background:#292633;color:var(--muted);cursor:pointer;line-height:1}
 .compare-toggle.on{color:#101014;background:var(--acid)}
 .model-delete:hover{color:var(--bad)!important;background:rgba(255,108,108,.12)!important}
 .empty-roster{margin:8px 6px;padding:18px 14px;border:1px dashed var(--line-bright);border-radius:15px;color:var(--muted);font-size:12px;line-height:1.55;text-align:center}
@@ -445,9 +476,17 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
         <button data-sort="alpha" title="Alphabetical by name">A-Z</button>
         <button data-sort="company" title="Grouped by provider">Company</button>
       </div>
+      <div class="roster-tags" id="rosterTagFilters" aria-label="Filter models by tag"></div>
+      <div class="roster-tag-manage" id="rosterTagManage">
+        <div class="roster-tag-manage-list" id="rosterTagManageList"></div>
+        <form class="roster-tag-add" id="rosterTagAddForm">
+          <input id="rosterTagAddInput" type="text" maxlength="24" placeholder="new tag" aria-label="Add roster tag" autocomplete="off">
+          <button type="submit">Add</button>
+        </form>
+      </div>
     </div>
     <div class="model-list" id="modelList"></div>
-    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking OpenRouter</span></div><div class="sidebar-tip">Drag models to reorder. Mark two or more for a direct comparison. Clear all from the Compare tab.</div></div>
+    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking OpenRouter</span></div><div class="sidebar-tip">Drag models to reorder. Tag specimens with open/closed/frontier/local (or your own tags) and filter the roster. Mark two or more for a direct comparison.</div></div>
   </aside>
   <main class="main">
     <header class="topbar">
@@ -534,6 +573,7 @@ const $=id=>document.getElementById(id);
 const state={
   config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
+  tagVocabulary:["open","closed","frontier","local"],rosterTagFilter:localStorage.getItem("pg_roster_tag")||"all",tagManageOpen:false,tagEditorModelId:null,
   promptBlueprints:{},buildRuns:Number(localStorage.getItem("pg_build_runs"))||1,queueOpen:false
 };
 // Expose state on window for local debugging and Playwright checks.
@@ -838,12 +878,109 @@ function toggleQueueDrawer(force){
   renderGlobalStatus();
   if(state.queueOpen) schedulePoll();
 }
+function modelTags(model){
+  if(Array.isArray(model?.tags)) return model.tags.filter(Boolean);
+  return [];
+}
+function normalizeClientTag(value){
+  return String(value||"").trim().toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,24);
+}
+function tagLabel(tag){
+  return String(tag||"").replace(/-/g," ");
+}
+function setRosterTagFilter(tag){
+  state.rosterTagFilter=tag||"all";
+  if(state.rosterTagFilter==="all") localStorage.removeItem("pg_roster_tag");
+  else localStorage.setItem("pg_roster_tag",state.rosterTagFilter);
+  state.tagEditorModelId=null;
+  renderRoster();
+}
+function renderRosterTagControls(){
+  const filters=$("rosterTagFilters");
+  const manage=$("rosterTagManage");
+  const manageList=$("rosterTagManageList");
+  if(!filters||!manage||!manageList) return;
+  const tags=state.tagVocabulary||[];
+  const active=state.rosterTagFilter||"all";
+  filters.innerHTML=[
+    `<button type="button" class="roster-tag-chip ${active==="all"?"active":""}" data-roster-tag="all">All</button>`,
+    ...tags.map(tag=>`<button type="button" class="roster-tag-chip ${active===tag?"active":""}" data-roster-tag="${escapeHtml(tag)}">${escapeHtml(tagLabel(tag))}</button>`),
+    `<button type="button" class="roster-tag-chip manage ${state.tagManageOpen?"active":""}" data-tag-manage title="Add or delete tags">✎</button>`
+  ].join("");
+  manage.classList.toggle("open",Boolean(state.tagManageOpen));
+  manageList.innerHTML=tags.length
+    ? tags.map(tag=>`<span class="roster-tag-manage-item">${escapeHtml(tagLabel(tag))}<button type="button" data-delete-tag="${escapeHtml(tag)}" title="Delete ${escapeHtml(tag)} tag" aria-label="Delete ${escapeHtml(tag)} tag">×</button></span>`).join("")
+    : `<span class="roster-tag-manage-item">no tags yet</span>`;
+  filters.querySelectorAll("[data-roster-tag]").forEach(button=>button.addEventListener("click",()=>setRosterTagFilter(button.dataset.rosterTag)));
+  filters.querySelector("[data-tag-manage]")?.addEventListener("click",()=>{state.tagManageOpen=!state.tagManageOpen;renderRosterTagControls()});
+  manageList.querySelectorAll("[data-delete-tag]").forEach(button=>button.addEventListener("click",async()=>{
+    const tag=button.dataset.deleteTag;
+    if(!tag) return;
+    if(!confirm(`Delete the "${tag}" tag from the vocabulary and every model?`)) return;
+    try{
+      const payload=await api("/api/model-tags",{method:"DELETE",body:JSON.stringify({tag})});
+      state.tagVocabulary=payload.tags||[];
+      if(state.rosterTagFilter===tag) setRosterTagFilter("all");
+      await refreshModels();
+      render();
+      toast(`Deleted tag ${tag}`);
+    }catch(error){toast(error.message)}
+  }));
+}
+async function addRosterTag(raw){
+  const tag=normalizeClientTag(raw);
+  if(!tag){toast("Enter a tag name");return}
+  try{
+    const payload=await api("/api/model-tags",{method:"POST",body:JSON.stringify({tag})});
+    state.tagVocabulary=payload.tags||[];
+    state.tagManageOpen=true;
+    renderRoster();
+    toast(`Tag ${tag} ready`);
+  }catch(error){toast(error.message)}
+}
+async function toggleModelTag(modelId,tag){
+  const model=modelById(modelId);
+  if(!model) return;
+  const current=new Set(modelTags(model));
+  if(current.has(tag)) current.delete(tag); else current.add(tag);
+  const tags=[...current];
+  try{
+    const updated=await api(`/api/models/${modelId}`,{method:"PATCH",body:JSON.stringify({tags})});
+    const idx=state.models.findIndex(item=>Number(item.id)===Number(modelId));
+    if(idx>=0) state.models[idx]={...state.models[idx],...updated,tags:updated.tags||tags};
+    if(Array.isArray(updated.tags)){
+      // Keep local vocabulary in sync if the server auto-added a tag.
+      for(const item of updated.tags){
+        if(!state.tagVocabulary.includes(item)) state.tagVocabulary=[...state.tagVocabulary,item];
+      }
+    }
+    renderRoster();
+  }catch(error){toast(error.message)}
+}
+function modelTagMarkup(model){
+  const tags=modelTags(model);
+  if(!tags.length) return "";
+  return `<div class="model-tags">${tags.map(tag=>`<span class="model-tag" data-tag="${escapeHtml(tag)}">${escapeHtml(tagLabel(tag))}</span>`).join("")}</div>`;
+}
+function modelTagEditorMarkup(model){
+  const open=Number(state.tagEditorModelId)===Number(model.id);
+  const current=new Set(modelTags(model));
+  const tags=state.tagVocabulary||[];
+  return `<div class="model-tag-editor ${open?"open":""}" data-tag-editor="${model.id}">
+    <div class="model-tag-editor-title">Tags</div>
+    <div class="model-tag-editor-list">${tags.length?tags.map(tag=>`<button type="button" class="model-tag-toggle ${current.has(tag)?"on":""}" data-toggle-tag="${escapeHtml(tag)}" data-model-id="${model.id}">${escapeHtml(tagLabel(tag))}</button>`).join(""):`<span class="model-tag">no tags</span>`}</div>
+  </div>`;
+}
 function rosterModels(){
   let models=[...state.models];
+  const tagFilter=state.rosterTagFilter||"all";
+  if(tagFilter && tagFilter!=="all"){
+    models=models.filter(m=>modelTags(m).includes(tagFilter));
+  }
   const q=(state.rosterSearch||"").trim().toLowerCase();
   if(q){
     models=models.filter(m=>{
-      const blob=(m.display_name+" "+(m.openrouter_id||"")+" "+(m.provider||"")).toLowerCase();
+      const blob=(m.display_name+" "+(m.openrouter_id||"")+" "+(m.provider||"")+" "+modelTags(m).join(" ")).toLowerCase();
       return blob.includes(q);
     });
   }
@@ -871,10 +1008,11 @@ function renderRoster(){
   // Sync sort button active state + search value after poll re-renders
   document.querySelectorAll(".roster-sort button").forEach(b=>b.classList.toggle("active",b.dataset.sort===state.rosterSort));
   const searchInput=$("rosterSearch");if(searchInput&&document.activeElement!==searchInput)searchInput.value=state.rosterSearch;
+  renderRosterTagControls();
   const list=$("modelList");
   if(!state.models.length){list.innerHTML=`<div class="empty-roster"><b>No specimens yet.</b><br>Use the + button to add an OpenRouter or LM Studio model.</div>`;return}
   const models=rosterModels();
-  if(!models.length){list.innerHTML=`<div class="empty-roster"><b>No matches.</b><br>Try a different search term.</div>`;return}
+  if(!models.length){list.innerHTML=`<div class="empty-roster"><b>No matches.</b><br>Try a different search or tag filter.</div>`;return}
   let lastGroup="";
   list.innerHTML=models.map(model=>{
     const stats=modelStats(model.id),active=Number(model.id)===Number(state.activeModelId),compared=state.compareIds.includes(Number(model.id));
@@ -892,26 +1030,39 @@ function renderRoster(){
     const groupLabel=state.rosterSort==="company"?(()=>{const idOrg=(model.openrouter_id||"").split("/")[0]||"";if(idOrg&&!/^(openrouter|manual|lm-studio|local)$/i.test(idOrg))return idOrg;const p=model.provider||"";if(p&&!/^(openrouter|manual|lm studio|lm-studio|local)$/i.test(p))return p;return idOrg||p||"Other";})():"";
     const groupHeader=groupLabel&&groupLabel!==lastGroup?`<div class="roster-group-label">${escapeHtml(groupLabel)}</div>`:"";
     lastGroup=groupLabel;
+    const openEditor=Number(state.tagEditorModelId)===Number(model.id);
     return `${groupHeader}<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="${state.rosterSort==="default"}" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, ${showScore?`score ${avgLabel}`:`coverage ${coverageLabel}`}, thinking ${reasoningShort(think)}">
       <i class="model-swatch"></i>
-      <div class="model-main"><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div><div>${thinkingBadge(think,{compact:true})} ${pricingRef(model,{compact:true})}</div></div>
+      <div class="model-main"><div class="model-name">${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}</div><div class="model-id">${escapeHtml(model.openrouter_id)}</div>${modelTagMarkup(model)}<div>${thinkingBadge(think,{compact:true})} ${pricingRef(model,{compact:true})}</div></div>
       <div class="model-side">
         <div class="model-score ${showScore?"":"pending"}" title="${escapeHtml(scoreTitle)}">${avgLabel}<small>${coverageLabel}</small></div>
         <div class="model-actions">
+          <button class="model-tag-btn ${openEditor?"open":""}" data-tag-edit="${model.id}" title="Edit tags" aria-label="Edit tags for ${escapeHtml(model.display_name)}">#</button>
           <button class="compare-toggle ${compared?"on":""}" data-compare-id="${model.id}" title="${compared?"Remove from":"Add to"} comparison" aria-label="${compared?"Remove from":"Add to"} comparison">${compared?"✓":"+"}</button>
           <button class="model-delete" data-delete-model="${model.id}" title="Remove ${escapeHtml(model.display_name)} from roster" aria-label="Remove ${escapeHtml(model.display_name)}">✕</button>
         </div>
       </div>
+      ${modelTagEditorMarkup(model)}
     </div>`}).join("");
   list.querySelectorAll(".model-card").forEach(card=>{
-    const select=()=>{state.activeModelId=Number(card.dataset.modelId);localStorage.setItem("pg_active_model",state.activeModelId);render()};
-    card.addEventListener("click",event=>{if(!event.target.closest(".compare-toggle")&&!event.target.closest(".model-delete"))select()});
-    card.addEventListener("keydown",event=>{if((event.key==="Enter"||event.key===" ")&&!event.target.closest(".compare-toggle")){event.preventDefault();select()}});
+    const select=()=>{state.activeModelId=Number(card.dataset.modelId);localStorage.setItem("pg_active_model",state.activeModelId);state.tagEditorModelId=null;render()};
+    card.addEventListener("click",event=>{if(!event.target.closest(".compare-toggle")&&!event.target.closest(".model-delete")&&!event.target.closest(".model-tag-btn")&&!event.target.closest(".model-tag-editor"))select()});
+    card.addEventListener("keydown",event=>{if((event.key==="Enter"||event.key===" ")&&!event.target.closest(".compare-toggle")&&!event.target.closest(".model-tag-editor")){event.preventDefault();select()}});
     card.addEventListener("dragstart",event=>{card.classList.add("dragging");event.dataTransfer.setData("text/plain",card.dataset.modelId)});
     card.addEventListener("dragend",()=>card.classList.remove("dragging"));
     card.addEventListener("dragover",event=>event.preventDefault());
     card.addEventListener("drop",async event=>{event.preventDefault();const source=Number(event.dataTransfer.getData("text/plain")),target=Number(card.dataset.modelId);await reorderModels(source,target)});
   });
+  list.querySelectorAll(".model-tag-btn").forEach(button=>button.addEventListener("click",event=>{
+    event.stopPropagation();
+    const id=Number(button.dataset.tagEdit);
+    state.tagEditorModelId=Number(state.tagEditorModelId)===id?null:id;
+    renderRoster();
+  }));
+  list.querySelectorAll("[data-toggle-tag]").forEach(button=>button.addEventListener("click",event=>{
+    event.stopPropagation();
+    toggleModelTag(Number(button.dataset.modelId), button.dataset.toggleTag);
+  }));
   list.querySelectorAll(".compare-toggle").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();toggleCompare(Number(button.dataset.compareId))}));
   list.querySelectorAll(".model-delete").forEach(button=>button.addEventListener("click",async event=>{event.stopPropagation();const id=Number(button.dataset.deleteModel);const model=modelById(id);if(!model)return;const purgeJunk=/smoke\s*probe|test manual|probe/i.test(model.display_name||"")||/^manual\/(pi-smoke|test-manual)/i.test(model.openrouter_id||"");const msg=purgeJunk
     ? `Permanently delete ${model.display_name} and all of its results?`
@@ -1068,7 +1219,7 @@ async function cancelJob(id){
   try{const cancelled=await api(`/api/jobs/${id}/cancel`,{method:"POST",body:"{}"});state.jobs=state.jobs.map(job=>job.id===id?cancelled:job);await refreshResults();render();toast("Benchmark queue cancelled")}
   catch(error){toast(error.message)}
 }
-async function refreshModels(){state.models=await api("/api/models");if(!modelById(state.activeModelId))state.activeModelId=state.models[0]?.id||null;state.compareIds=state.compareIds.filter(id=>modelById(id))}
+async function refreshModels(){state.models=await api("/api/models");if(!modelById(state.activeModelId))state.activeModelId=state.models[0]?.id||null;state.compareIds=state.compareIds.filter(id=>modelById(id));if(state.tagEditorModelId && !modelById(state.tagEditorModelId)) state.tagEditorModelId=null}
 async function refreshResults(){state.results=await api("/api/results?limit=5000")}
 async function refreshJobs(){state.jobs=await api("/api/jobs")}
 let pollTimer=null;
@@ -1692,7 +1843,12 @@ async function init(){
     const savedView=localStorage.getItem("pg_view");if(["workbench","compare","leaderboard"].includes(savedView))state.view=savedView;
     state.activeModelId=Number(localStorage.getItem("pg_active_model"))||null;
     try{state.compareIds=JSON.parse(localStorage.getItem("pg_compare")||"[]").map(Number)}catch{}
-    await Promise.all([refreshModels(),refreshResults(),refreshJobs()]);
+    await Promise.all([
+      refreshModels(),
+      refreshResults(),
+      refreshJobs(),
+      api("/api/model-tags").then(payload=>{state.tagVocabulary=payload.tags||state.tagVocabulary}).catch(()=>{})
+    ]);
     // Preload published OpenRouter pricing so the dashboard can show per-model input/output
     // costs for reference. Non-blocking: a missing key or offline leaves pricing as "unavailable".
     if(state.config?.keyConfigured&&!state.catalogLoaded){
@@ -1715,7 +1871,21 @@ document.querySelectorAll(".roster-sort button").forEach(btn=>{
     document.querySelectorAll(".roster-sort button").forEach(b=>b.classList.toggle("active",b===btn));
     renderRoster();
   });
-});$("sidebarScrim").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
+});
+$("rosterTagAddForm")?.addEventListener("submit",event=>{
+  event.preventDefault();
+  const input=$("rosterTagAddInput");
+  const value=input?.value||"";
+  if(input) input.value="";
+  addRosterTag(value);
+});
+document.addEventListener("click",event=>{
+  if(state.tagEditorModelId==null) return;
+  if(event.target.closest(".model-tag-editor")||event.target.closest(".model-tag-btn")||event.target.closest("#rosterTagManage")) return;
+  state.tagEditorModelId=null;
+  renderRoster();
+});
+$("sidebarScrim").addEventListener("click",()=>document.body.classList.remove("sidebar-open"));
 $("globalStatus").addEventListener("click",event=>{event.stopPropagation();toggleQueueDrawer()});
 document.addEventListener("click",event=>{if(!state.queueOpen)return;if(event.target.closest(".queue-wrap"))return;toggleQueueDrawer(false)});
 document.addEventListener("click",event=>{if(!event.target.closest(".export-wrap"))closeExportMenu();});

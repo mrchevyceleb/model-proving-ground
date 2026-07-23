@@ -133,6 +133,68 @@ db.exec(`CREATE TABLE IF NOT EXISTS models(
 const modelColumns=new Set(db.prepare("PRAGMA table_info(models)").all().map(row=>row.name));
 if(!modelColumns.has("source")) db.exec("ALTER TABLE models ADD COLUMN source TEXT NOT NULL DEFAULT 'openrouter'");
 if(!modelColumns.has("reasoning_level")) db.exec("ALTER TABLE models ADD COLUMN reasoning_level TEXT");
+if(!modelColumns.has("tags_json")) db.exec("ALTER TABLE models ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+
+// Roster tag vocabulary. Built-ins seed once; custom tags can be added/deleted from the UI.
+const DEFAULT_MODEL_TAGS=["open","closed","frontier","local"];
+db.exec(`CREATE TABLE IF NOT EXISTS studio_meta(
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+)`);
+if(!db.prepare("SELECT 1 FROM studio_meta WHERE key='model_tags'").get()){
+  db.prepare("INSERT INTO studio_meta(key,value) VALUES('model_tags',?)").run(JSON.stringify(DEFAULT_MODEL_TAGS));
+}
+function parseTagList(raw){
+  try{
+    const parsed=typeof raw==="string"?JSON.parse(raw||"[]"):raw;
+    if(!Array.isArray(parsed)) return [];
+    return normalizeTags(parsed);
+  }catch{ return []; }
+}
+function normalizeTagName(value){
+  return String(value||"").trim().toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,24);
+}
+function normalizeTags(values){
+  const out=[];
+  const seen=new Set();
+  for(const value of Array.isArray(values)?values:[]){
+    const tag=normalizeTagName(value);
+    if(!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+    if(out.length>=48) break;
+  }
+  return out;
+}
+function getTagVocabulary(){
+  const row=db.prepare("SELECT value FROM studio_meta WHERE key='model_tags'").get();
+  // No row yet -> first boot before seeding. Otherwise honor the stored value,
+  // even if the user intentionally emptied the vocabulary.
+  return row ? parseTagList(row.value) : [...DEFAULT_MODEL_TAGS];
+}
+function setTagVocabulary(tags){
+  const next=normalizeTags(tags);
+  db.prepare("INSERT INTO studio_meta(key,value) VALUES('model_tags',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .run(JSON.stringify(next));
+  return next;
+}
+function ensureTagsInVocabulary(tags){
+  const current=getTagVocabulary();
+  const seen=new Set(current);
+  let changed=false;
+  for(const tag of tags){
+    if(seen.has(tag)) continue;
+    current.push(tag);
+    seen.add(tag);
+    changed=true;
+  }
+  return changed?setTagVocabulary(current):current;
+}
+function serializeModel(row){
+  if(!row) return row;
+  const { tags_json, ...rest } = row;
+  return { ...rest, tags:parseTagList(tags_json) };
+}
 
 const RESULT_COLUMNS = {
   test_id:"TEXT", model_id:"INTEGER", status:"TEXT DEFAULT 'complete'",
@@ -1430,8 +1492,11 @@ async function handleApi(req,res,url){
           if(!openrouterId) continue;
           modelCount++;
           const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=? AND source=?").get(openrouterId,source);
+          const importedTags=normalizeTags(m.tags??parseTagList(m.tags_json));
+          if(importedTags.length) ensureTagsInVocabulary(importedTags);
+          const tagsJson=JSON.stringify(importedTags);
           if(existing){
-            db.prepare("UPDATE models SET display_name=?, provider=?, color=?, sort_order=?, archived=?, reasoning_level=? WHERE id=?")
+            db.prepare("UPDATE models SET display_name=?, provider=?, color=?, sort_order=?, archived=?, reasoning_level=?, tags_json=? WHERE id=?")
               .run(
                 String(m.display_name||existing.display_name).slice(0,100),
                 String(m.provider||existing.provider||"").slice(0,60),
@@ -1439,18 +1504,19 @@ async function handleApi(req,res,url){
                 Number(m.sort_order??existing.sort_order??0),
                 Number(m.archived??existing.archived??0),
                 m.reasoning_level||existing.reasoning_level||null,
+                tagsJson,
                 existing.id
               );
             idMap.set(Number(m.id),existing.id);
           }else{
             const color=String(m.color||COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count%COLORS.length]);
             if(mode==="replace"){
-              db.prepare("INSERT INTO models(id, openrouter_id, display_name, provider, color, created, sort_order, archived, source, reasoning_level) VALUES(?,?,?,?,?,?,?,?,?,?)")
-                .run(Number(m.id)||0, openrouterId, String(m.display_name||"").slice(0,100), String(m.provider||"").slice(0,60), color, Number(m.created||Date.now()), Number(m.sort_order||0), Number(m.archived||0), source, m.reasoning_level||null);
+              db.prepare("INSERT INTO models(id, openrouter_id, display_name, provider, color, created, sort_order, archived, source, reasoning_level, tags_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+                .run(Number(m.id)||0, openrouterId, String(m.display_name||"").slice(0,100), String(m.provider||"").slice(0,60), color, Number(m.created||Date.now()), Number(m.sort_order||0), Number(m.archived||0), source, m.reasoning_level||null, tagsJson);
               idMap.set(Number(m.id), Number(m.id));
             }else{
-              const info=db.prepare("INSERT INTO models(openrouter_id, display_name, provider, color, created, sort_order, archived, source, reasoning_level) VALUES(?,?,?,?,?,?,?,?,?)")
-                .run(openrouterId, String(m.display_name||"").slice(0,100), String(m.provider||"").slice(0,60), color, Number(m.created||Date.now()), Number(m.sort_order||0), Number(m.archived||0), source, m.reasoning_level||null);
+              const info=db.prepare("INSERT INTO models(openrouter_id, display_name, provider, color, created, sort_order, archived, source, reasoning_level, tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+                .run(openrouterId, String(m.display_name||"").slice(0,100), String(m.provider||"").slice(0,60), color, Number(m.created||Date.now()), Number(m.sort_order||0), Number(m.archived||0), source, m.reasoning_level||null, tagsJson);
               idMap.set(Number(m.id), Number(info.lastInsertRowid));
             }
           }
@@ -1486,18 +1552,50 @@ async function handleApi(req,res,url){
         return sendJson(res,200,{ ok:true, mode, importedModels:modelCount, importedResults:imported, skippedResults:skipped });
       }catch(error){ db.exec("ROLLBACK"); throw error; }
     }
+    if(req.method==="GET" && pathname==="/api/model-tags"){
+      return sendJson(res,200,{ tags:getTagVocabulary() });
+    }
+    if(req.method==="POST" && pathname==="/api/model-tags"){
+      const body=await readBody(req);
+      const tag=normalizeTagName(body.tag ?? body.name);
+      if(!tag) return sendJson(res,400,{ error:"Enter a tag name" });
+      const tags=ensureTagsInVocabulary([tag]);
+      return sendJson(res,200,{ tags, tag });
+    }
+    if(req.method==="DELETE" && pathname==="/api/model-tags"){
+      const body=await readBody(req);
+      const tag=normalizeTagName(body.tag ?? body.name);
+      if(!tag) return sendJson(res,400,{ error:"Enter a tag name" });
+      const next=getTagVocabulary().filter(item=>item!==tag);
+      // Strip the deleted tag from every model so filters stay honest, atomically.
+      db.exec("BEGIN IMMEDIATE");
+      try{
+        setTagVocabulary(next);
+        const rows=db.prepare("SELECT id, tags_json FROM models").all();
+        for(const row of rows){
+          const tagsList=parseTagList(row.tags_json).filter(item=>item!==tag);
+          db.prepare("UPDATE models SET tags_json=? WHERE id=?").run(JSON.stringify(tagsList), row.id);
+        }
+        db.exec("COMMIT");
+      }catch(error){ db.exec("ROLLBACK"); throw error; }
+      return sendJson(res,200,{ tags:getTagVocabulary(), removed:tag });
+    }
     if(req.method==="GET" && pathname==="/api/models"){
       const rows=db.prepare(`SELECT m.*,
         (SELECT COUNT(*) FROM results r WHERE r.model_id=m.id) AS run_count,
         (SELECT COUNT(*) FROM results r WHERE r.model_id=m.id AND r.status='complete') AS complete_count
         FROM models m WHERE m.archived=0 ORDER BY m.sort_order,m.created,m.id`).all();
-      return sendJson(res,200,rows);
+      return sendJson(res,200,rows.map(serializeModel));
     }
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
       const source=["lm-studio","manual","qwen"].includes(body.source)?body.source:"openrouter";
       const VALID_REASONING=["none","minimal","low","medium","high","xhigh"];
       const reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
+      const hasTags=body.tags!==undefined;
+      const tags=hasTags?normalizeTags(body.tags):[];
+      if(tags.length) ensureTagsInVocabulary(tags);
+      const tagsJson=JSON.stringify(tags);
       if(source==="manual"){
         const displayName=String(body.displayName||"").trim();
         if(!displayName || displayName.length>100 || /[ -]/.test(displayName)) return sendJson(res,400,{ error:"Enter a model name" });
@@ -1507,13 +1605,14 @@ async function handleApi(req,res,url){
         const provider=String(body.provider||existing?.provider||"Manual").trim().slice(0,60)||"Manual";
         const color=String(body.color||existing?.color||COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count%COLORS.length]);
         if(existing){
-          db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
-          return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(existing.id));
+          if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
+          else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
+          return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
         }
         const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-        const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level) VALUES(?,?,?,?,?,?,?,?)")
-          .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel);
-        return sendJson(res,201,db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid)));
+        const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?)")
+          .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
+        return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
       }
       const modelId=String(body.modelId ?? body.openrouterId ?? "").trim();
       if(!modelId || modelId.length>200 || /[\u0000-\u001f\u007f]/.test(modelId)) return sendJson(res,400,{ error:source==="lm-studio"?"Enter a valid LM Studio model id":"Enter a valid OpenRouter model id" });
@@ -1524,13 +1623,14 @@ async function handleApi(req,res,url){
       const provider=String(body.provider || (source==="lm-studio"?"LM Studio":modelId.split("/")[0])).trim().slice(0,60);
       const color=String(body.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
       if(existing){
-        db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
-        return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(existing.id));
+        if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
+        else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
+        return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
       }
       const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-      const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level) VALUES(?,?,?,?,?,?,?,?)")
-        .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel);
-      return sendJson(res,201,db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid)));
+      const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?)")
+        .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
+      return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
     }
     let match=routeMatch(pathname,/^\/api\/models\/(\d+)$/);
     if(match && req.method==="PATCH"){
@@ -1547,8 +1647,13 @@ async function handleApi(req,res,url){
         const level=VALID.includes(body.reasoningLevel)?body.reasoningLevel:null;
         updates.push("reasoning_level=?"); values.push(level);
       }
+      if(body.tags!==undefined){
+        const tags=normalizeTags(body.tags);
+        if(tags.length) ensureTagsInVocabulary(tags);
+        updates.push("tags_json=?"); values.push(JSON.stringify(tags));
+      }
       if(updates.length) db.prepare(`UPDATE models SET ${updates.join(",")} WHERE id=?`).run(...values,model.id);
-      return sendJson(res,200,db.prepare("SELECT * FROM models WHERE id=?").get(model.id));
+      return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(model.id)));
     }
     if(match && req.method==="DELETE"){
       // Include already-archived rows so delete is idempotent (stale UI / double-click).

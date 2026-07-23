@@ -639,6 +639,40 @@ test("queued and manual results snapshot the model reasoning effort",async()=>{
   assert.equal(manual.body.reasoning_level,"low");
 });
 
+test("model tags can be assigned, filtered through vocabulary, and deleted",async()=>{
+  const tags=await request("/api/model-tags");
+  assert.equal(tags.response.status,200);
+  assert.ok(tags.body.tags.includes("open"));
+  assert.ok(tags.body.tags.includes("closed"));
+  assert.ok(tags.body.tags.includes("frontier"));
+  assert.ok(tags.body.tags.includes("local"));
+
+  const created=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Tagged Specimen",provider:"Test",tags:["Open","frontier"]})});
+  assert.ok([200,201].includes(created.response.status));
+  assert.deepEqual(created.body.tags,["open","frontier"]);
+
+  const patched=await request(`/api/models/${created.body.id}`,{method:"PATCH",body:JSON.stringify({tags:["closed","local","custom-lab"]})});
+  assert.equal(patched.response.status,200);
+  assert.deepEqual(patched.body.tags,["closed","local","custom-lab"]);
+
+  const vocab=await request("/api/model-tags");
+  assert.ok(vocab.body.tags.includes("custom-lab"));
+
+  const listed=await request("/api/models");
+  const row=listed.body.find(item=>Number(item.id)===Number(created.body.id));
+  assert.ok(row);
+  assert.deepEqual(row.tags,["closed","local","custom-lab"]);
+
+  const deleted=await request("/api/model-tags",{method:"DELETE",body:JSON.stringify({tag:"custom-lab"})});
+  assert.equal(deleted.response.status,200);
+  assert.equal(deleted.body.removed,"custom-lab");
+  assert.ok(!deleted.body.tags.includes("custom-lab"));
+
+  const afterDelete=await request(`/api/models`);
+  const cleaned=afterDelete.body.find(item=>Number(item.id)===Number(created.body.id));
+  assert.deepEqual(cleaned.tags,["closed","local"]);
+});
+
 test("export and import endpoints move data between databases",async()=>{
   let importServer=null;
   let importDbPath;
