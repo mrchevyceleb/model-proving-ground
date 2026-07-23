@@ -18,3 +18,6 @@ _server.mjs
 .playwright-mcp/
 node_modules/
 test-results/
+
+# Local Supabase CLI scratch (project link state, not migrations/functions)
+supabase/
