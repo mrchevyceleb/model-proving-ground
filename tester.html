@@ -296,7 +296,18 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .leader-table-card{padding:7px 17px 14px;overflow:auto}
 .leader-table{width:100%;border-collapse:collapse}
 .leader-table th{font:9px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted);text-align:left;padding:13px 10px;border-bottom:1px solid var(--line)}
+.leader-table th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
+.leader-table th.sortable:hover{color:var(--ink)}
+.leader-table th.active-sort{color:var(--acid)}
 .leader-table td{padding:15px 10px;border-bottom:1px solid var(--line);font-size:12px}
+.leader-econ{display:flex;flex-direction:column;gap:3px;font:10px/1.25 var(--mono);color:var(--muted);white-space:nowrap}
+.leader-econ b{color:var(--ink);font-weight:800}
+.leader-econ .sub{font-size:9px;color:var(--dim)}
+.leader-sort-bar{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:0 0 12px}
+.leader-sort-bar span{font:8.5px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+.leader-sort-btn{border:1px solid var(--line);background:transparent;border-radius:999px;padding:6px 10px;color:var(--muted);cursor:pointer;font:9px var(--mono);text-transform:uppercase;letter-spacing:.5px}
+.leader-sort-btn:hover{border-color:var(--line-bright);color:var(--ink)}
+.leader-sort-btn.active{border-color:var(--acid);color:var(--acid);background:rgba(214,255,92,.08)}
 .leader-rank{font:850 18px var(--mono);color:var(--dim)}
 .leader-model{display:flex;align-items:center;gap:10px;min-width:210px}.leader-model i{width:10px;height:34px;border-radius:99px;background:var(--leader-color)}
 .leader-model b{display:block}.leader-model span{display:block;font:9px var(--mono);color:var(--muted);margin-top:3px}
@@ -573,6 +584,7 @@ const $=id=>document.getElementById(id);
 const state={
   config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
+  leaderSort:localStorage.getItem("pg_leader_sort")||"rank",
   tagVocabulary:["open","closed","frontier","local"],rosterTagFilter:localStorage.getItem("pg_roster_tag")||"all",tagManageOpen:false,tagEditorModelId:null,
   promptBlueprints:{},buildRuns:Number(localStorage.getItem("pg_build_runs"))||1,queueOpen:false
 };
@@ -581,17 +593,81 @@ const state={
 if(typeof window!=="undefined") window.state=state;
 const detailCache=new Map();
 const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
-const formatMoney=value=>Number(value||0)<.0001?"<$0.0001":"$"+Number(value||0).toFixed(4);
-// Resolve published OpenRouter input/output pricing (per 1M tokens) for a roster model
-// from the live catalog. Local (LM Studio) and manual specimens have no usage cost.
+const formatMoney=value=>{
+  if(value==null||!Number.isFinite(Number(value)))return"-";
+  const n=Number(value);
+  if(n<=0)return"-";
+  if(n<.0001)return"<$0.0001";
+  return"$"+n.toFixed(4);
+};
+const formatTokPerSec=value=>{
+  const n=Number(value||0);
+  if(!Number.isFinite(n)||n<=0)return"-";
+  if(n>=100)return Math.round(n)+" t/s";
+  if(n>=10)return n.toFixed(1)+" t/s";
+  return n.toFixed(2)+" t/s";
+};
+// Vendor list prices in $/1M tokens for roster specimens that OpenRouter omits
+// (manual entries, Qwen Token Plan) or undercuts with promos. Keep in sync with
+// LIST_PRICE_PER_M in server.mjs.
+const LIST_PRICE_PER_M={
+  "openai/gpt-5.6-luna":{prompt:0.20,completion:1.20},
+  "openai/gpt-5.6-luna-pro":{prompt:0.20,completion:1.20},
+  "openai/gpt-5.6-terra":{prompt:2.00,completion:12.00},
+  "openai/gpt-5.6-terra-pro":{prompt:2.00,completion:12.00},
+  "openai/gpt-5.6-sol":{prompt:5.00,completion:30.00},
+  "openai/gpt-5.6-sol-pro":{prompt:5.00,completion:30.00},
+  "anthropic/claude-fable-5":{prompt:10.00,completion:50.00},
+  "anthropic/claude-opus-5":{prompt:5.00,completion:25.00},
+  "anthropic/claude-opus-4.8":{prompt:5.00,completion:25.00},
+  "anthropic/claude-sonnet-5":{prompt:2.00,completion:10.00},
+  "google/gemini-3.6-flash":{prompt:1.50,completion:7.50},
+  "google/gemini-3.5-flash":{prompt:1.50,completion:9.00},
+  "google/gemini-3.5-flash-lite":{prompt:0.30,completion:2.50},
+  "google/gemini-3.1-pro-preview":{prompt:2.00,completion:12.00},
+  "google/gemini-3-flash-preview":{prompt:0.50,completion:3.00},
+  "x-ai/grok-4.5":{prompt:2.00,completion:6.00},
+  "moonshotai/kimi-k3":{prompt:3.00,completion:15.00},
+  "moonshotai/kimi-k2.7-code":{prompt:0.95,completion:4.00},
+  "z-ai/glm-5.2":{prompt:1.40,completion:4.40},
+  "qwen/qwen3.7-max":{prompt:2.50,completion:7.50},
+  "qwen/qwen3.7-plus":{prompt:0.40,completion:1.20},
+  "qwen3.8-max-preview":{prompt:2.50,completion:7.50},
+  "minimax/minimax-m3":{prompt:0.30,completion:1.20}
+};
+function listPriceKeyFor(id){
+  const raw=String(id||"").trim();
+  if(!raw)return null;
+  if(LIST_PRICE_PER_M[raw])return raw;
+  if(raw.startsWith("manual/gemini-3.6-flash"))return"google/gemini-3.6-flash";
+  if(raw.startsWith("manual/gemini-3.5-flash-lite"))return"google/gemini-3.5-flash-lite";
+  if(raw.startsWith("manual/gemini-3.5-flash"))return"google/gemini-3.5-flash";
+  if(raw.startsWith("manual/gemini-3.1-pro"))return"google/gemini-3.1-pro-preview";
+  if(raw==="qwen3.8-max-preview"||raw.startsWith("qwen/qwen3.8-max"))return"qwen3.8-max-preview";
+  return null;
+}
+// Resolve published input/output pricing (per 1M tokens) for a roster model.
+// Prefer vendor list when we have it; otherwise use OpenRouter catalog rates.
+// Local LM Studio specimens have no usage cost. Manual specimens still show
+// vendor list when we know the model card price.
 function pricingFor(model){
-  if(model.source==="lm-studio"||model.source==="manual")return null;
+  if(model.source==="lm-studio")return null;
+  const listKey=listPriceKeyFor(model.openrouter_id);
+  if(listKey){
+    const list=LIST_PRICE_PER_M[listKey];
+    return{in:list.prompt,out:list.completion,source:"list"};
+  }
+  if(model.source==="manual")return null;
   const cat=state.catalog.find(entry=>entry.id===model.openrouter_id);
   if(!cat||cat.promptPrice==null||cat.completionPrice==null)return null;
-  return{in:cat.promptPrice*1e6,out:cat.completionPrice*1e6};
+  return{in:cat.promptPrice*1e6,out:cat.completionPrice*1e6,source:cat.priceSource||"openrouter"};
 }
 function pricingRef(model,{compact=false}={}){
-  const p=pricingFor(model),title="OpenRouter published pricing · per 1M tokens · input / output";
+  const p=pricingFor(model);
+  const list=p?.source==="list";
+  const title=list
+    ?"Vendor list price · per 1M tokens · input / output (OpenRouter may bill a promo rate)"
+    :"OpenRouter published pricing · per 1M tokens · input / output";
   if(!p){
     if(model.source==="lm-studio")return compact?"":`<span class="price-chip local" title="LM Studio runs locally · no per-token usage cost">local · no usage cost</span>`;
     if(model.source==="manual")return compact?"":`<span class="price-chip local" title="Manually documented specimen · no published per-token cost">manual · no cost</span>`;
@@ -717,26 +793,60 @@ function modelStats(modelId){
   const flat=scoredValues.length?scoredValues.reduce((a,b)=>a+b,0)/scoredValues.length:null;
   const average=weighted==null?null:Math.round(weighted);
   const flatAverage=flat==null?null:Math.round(flat);
-  const allModel=state.results.filter(result=>Number(result.model_id)===Number(modelId));
-  const cost=allModel.reduce((sum,result)=>sum+Number(result.usage?.cost||0),0);
-  const duration=allModel.reduce((sum,result)=>sum+Number(result.duration_ms||0),0);
+  // Suite economics use the current latest row per test only. Summing every historical
+  // retry inflated Fable/GLM/etc. far above the actual battery spend.
+  const suiteRows=tests.map(test=>latest.get(test.id)).filter(result=>result&&(result.status==="complete"||result.status==="running"));
+  let cost=0,hasCost=false,duration=0,outTokens=0;
+  for(const result of suiteRows){
+    const u=result.usage||{};
+    if(u.cost!=null&&Number.isFinite(Number(u.cost))){cost+=Number(u.cost);hasCost=true}
+    duration+=Number(result.duration_ms||0)||0;
+    outTokens+=Number(u.completion_tokens||0)||0;
+  }
+  const tasks=suiteRows.length;
+  const costPerTask=hasCost&&tasks?cost/tasks:null;
+  const tokPerSec=duration>0?outTokens/(duration/1000):0;
   return{
     latest,complete,scored:scoredValues,average,flatAverage,weightSum,
-    cost,duration,coverage:complete.length,official:scoredValues.length===tests.length,
+    cost:hasCost?cost:null,costPerTask,duration,tokPerSec,tasks,
+    coverage:complete.length,official:scoredValues.length===tests.length,
     scoreMode:state.config?.scoreMode||"weighted"
   };
 }
-// Model field ranking: higher weighted avg wins. Exact avg ties break to lower suite cost
-// (cheaper model ranks above), then higher flat avg, then name. Cost is total recorded spend.
+// Default field ranking: higher weighted avg wins. Exact avg ties break to lower suite cost
+// (cheaper model ranks above), then higher flat avg, then name. Cost is the current suite only.
 function compareModelsForRank(a,b){
   const sa=modelStats(a.id),sb=modelStats(b.id);
   const avgA=sa.average??-1,avgB=sb.average??-1;
   if(avgB!==avgA) return avgB-avgA;
-  const costA=Number(sa.cost||0),costB=Number(sb.cost||0);
+  const costA=sa.cost==null?Number.POSITIVE_INFINITY:Number(sa.cost);
+  const costB=sb.cost==null?Number.POSITIVE_INFINITY:Number(sb.cost);
   if(costA!==costB) return costA-costB;
   const flatA=sa.flatAverage??-1,flatB=sb.flatAverage??-1;
   if(flatB!==flatA) return flatB-flatA;
   return String(a.display_name||"").localeCompare(String(b.display_name||""));
+}
+function compareModelsByLeaderSort(a,b,mode=state.leaderSort){
+  if(mode==="rank"||!mode) return compareModelsForRank(a,b);
+  const sa=modelStats(a.id),sb=modelStats(b.id);
+  const miss=Number.POSITIVE_INFINITY;
+  if(mode==="cost"){
+    const ca=sa.cost==null?miss:Number(sa.cost),cb=sb.cost==null?miss:Number(sb.cost);
+    if(ca!==cb) return ca-cb;
+  }else if(mode==="cost-task"){
+    const ca=sa.costPerTask==null?miss:Number(sa.costPerTask),cb=sb.costPerTask==null?miss:Number(sb.costPerTask);
+    if(ca!==cb) return ca-cb;
+  }else if(mode==="toks"){
+    const ta=Number(sa.tokPerSec||0),tb=Number(sb.tokPerSec||0);
+    if(tb!==ta) return tb-ta;
+  }else if(mode==="time"){
+    const ta=Number(sa.duration||0)||miss,tb=Number(sb.duration||0)||miss;
+    if(ta!==tb) return ta-tb;
+  }else if(mode==="avg"){
+    const aa=sa.average??-1,ab=sb.average??-1;
+    if(ab!==aa) return ab-aa;
+  }
+  return compareModelsForRank(a,b);
 }
 // A result covers a test when work is live or a complete artifact/score exists.
 // Empty complete rows and terminal failures do not count as reusable history.
@@ -1141,7 +1251,7 @@ function renderWorkbench(){
       <div class="metric-stack">
         <article class="metric-card" title="${stats.flatAverage!=null&&stats.flatAverage!==stats.average?`Flat mean ${stats.flatAverage}/100 · weights favor Print/games over code-only`:`Difficulty-weighted mean of scored tests`}"><div class="metric-label">Weighted score</div><div class="metric-value">${stats.average??"··"}<small> / 100</small></div></article>
         <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / ${state.config.tests.length}</small></div></article>
-        <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span>${formatMoney(stats.cost)} spent</span><span>${formatTime(stats.duration)} runtime</span></div></article>
+        <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span title="Current suite spend from latest result per test">${stats.cost==null?"no spend data":formatMoney(stats.cost)+" spent"}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}</span><span title="Completion tokens / suite runtime">${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}</span></div></article>
       </div>
     </div>
     <div class="suite-bar"><div><span class="eyebrow">Fixed battery · 70 correctness + 30 quality</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
@@ -1320,12 +1430,28 @@ function compareArtifact(detail,test){
   return`<pre class="output-pre">${escapeHtml(cleanOutput(detail.output,test.outputType))}</pre>`;
 }
 function renderLeaderboard(){
-  const root=$("leaderboardView"),ranked=[...state.models].sort(compareModelsForRank);
+  const root=$("leaderboardView");
+  const ranked=[...state.models].sort((a,b)=>compareModelsByLeaderSort(a,b,state.leaderSort));
+  // Rank numbers always follow official score order so cost-sort does not renumber the field.
+  const officialOrder=[...state.models].sort(compareModelsForRank);
+  const officialRank=new Map(officialOrder.map((model,index)=>[Number(model.id),index+1]));
   const holdout=state.config?.holdout;
   const gridCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&needsGridForge(model.id));
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1. Exact average ties break to the cheaper suite (lower recorded spend ranks above). Existing scores recompute live. Full coverage still needs all ${state.config.tests.length} tests scored.</p></div>
-    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th><th>Avg</th><th>Cost</th><th>Time</th></tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
-    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty. Tied averages: cheaper run wins the rank.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Tiebreak</span><b>lower cost</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
+  const sortMode=state.leaderSort||"rank";
+  const sortButtons=[
+    ["rank","Score"],["cost","Cost"],["cost-task","$/task"],["toks","Tok/s"],["time","Time"],["avg","Avg"]
+  ].map(([value,label])=>`<button type="button" class="leader-sort-btn ${sortMode===value?"active":""}" data-leader-sort="${value}">${label}</button>`).join("");
+  const th=(key,label,title)=>`<th class="sortable ${sortMode===key?"active-sort":""}" data-leader-sort="${key}" title="${escapeHtml(title)}">${label}${sortMode===key?" ▾":""}</th>`;
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1. Exact average ties break to the cheaper suite (current suite spend only). Cost, $/task, and tok/s are from the latest result per test, not historical retries.</p></div>
+    <div class="leader-sort-bar"><span>Order</span>${sortButtons}</div>
+    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th>${th("avg","Avg","Sort by weighted average")}${th("cost","Cost","Sort by current suite spend")}${th("cost-task","$/task","Sort by average cost per completed test")}${th("toks","Tok/s","Sort by completion tokens per second")}${th("time","Time","Sort by suite runtime")}</tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked,officialRank)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
+    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty. Tied averages: cheaper current suite ranks above.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Cost scope</span><b>latest suite</b></li><li><span>Tiebreak</span><b>lower cost</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
+  root.querySelectorAll("[data-leader-sort]").forEach(btn=>btn.addEventListener("click",()=>{
+    const next=btn.getAttribute("data-leader-sort")||"rank";
+    state.leaderSort=next;
+    localStorage.setItem("pg_leader_sort",next);
+    renderLeaderboard();
+  }));
   root.querySelector("[data-run-missing-gridforge]")?.addEventListener("click",()=>{
     const ids=gridCatchups.map(model=>Number(model.id));
     if(!ids.length){toast("Every eligible model already has GridForge");return}
@@ -1333,17 +1459,26 @@ function renderLeaderboard(){
     runBenchmarks(ids,["gridforge"]);
   });
 }
-function renderLeaderRow(model,index,ranked=[]){
+function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
   const stats=modelStats(model.id);
   const think=modelReasoningLevel(model);
   // Flag rows that share a weighted avg with a neighbor so the cost tiebreak is visible.
   const prev=ranked[index-1],next=ranked[index+1];
   const tiedWithPrev=prev&&(modelStats(prev.id).average??null)!=null&&(modelStats(prev.id).average===stats.average);
   const tiedWithNext=next&&(modelStats(next.id).average??null)!=null&&(modelStats(next.id).average===stats.average);
+  const rankNum=officialRank.get(Number(model.id))||(index+1);
   const tieNote=(tiedWithPrev||tiedWithNext)&&stats.average!=null
-    ?` title="Tied at ${stats.average}. Cheaper suite ranks above (cost ${formatMoney(stats.cost)})."`
+    ?` title="Tied at ${stats.average}. Cheaper current suite ranks above (cost ${formatMoney(stats.cost)})."`
     :` title="Difficulty-weighted average"`;
-  return`<tr${tiedWithPrev||tiedWithNext?` class="leader-tied"`:""}><td class="leader-rank">${String(index+1).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same weighted avg as neighbor · lower cost ranks above">TIE·COST</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)} ×${testWeight(test)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.average==null?"pending":""}"${tieNote}>${stats.average??"··"}</td><td>${formatMoney(stats.cost)}</td><td>${formatTime(stats.duration)}</td></tr>`;
+  const costCell=stats.cost==null
+    ?`<div class="leader-econ" title="No provider-reported suite cost for the current latest results"><b>-</b><span class="sub">no spend data</span></div>`
+    :`<div class="leader-econ" title="Current suite spend from latest result per test"><b>${formatMoney(stats.cost)}</b><span class="sub">suite</span></div>`;
+  const taskCell=stats.costPerTask==null
+    ?`<div class="leader-econ"><b>-</b><span class="sub">/task</span></div>`
+    :`<div class="leader-econ" title="Average cost across ${stats.tasks} latest completed/running tests"><b>${formatMoney(stats.costPerTask)}</b><span class="sub">/task · ${stats.tasks}</span></div>`;
+  const tpsCell=`<div class="leader-econ" title="Completion tokens / suite runtime (latest results only)"><b>${formatTokPerSec(stats.tokPerSec)}</b><span class="sub">out tok</span></div>`;
+  const timeCell=`<div class="leader-econ" title="Sum of latest per-test runtimes"><b>${formatTime(stats.duration)}</b><span class="sub">suite</span></div>`;
+  return`<tr${tiedWithPrev||tiedWithNext?` class="leader-tied"`:""}><td class="leader-rank">${String(rankNum).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same weighted avg as neighbor · lower cost ranks above">TIE·COST</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)} ×${testWeight(test)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.average==null?"pending":""}"${tieNote}>${stats.average??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
 }
 async function openLatestResult(modelId,testId){
   const result=latestResult(modelId,testId);

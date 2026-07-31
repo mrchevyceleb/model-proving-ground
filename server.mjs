@@ -605,6 +605,60 @@ function getModel(id){ return db.prepare("SELECT * FROM models WHERE id=? AND ar
 
 let catalogCache = { at:0, models:[] };
 let localCatalogCache = { at:0, models:[] };
+// Official vendor list prices in $/1M tokens (input/output). OpenRouter often
+// publishes exclusive promos or multi-provider undercuts (e.g. GPT-5.6 Luna/Terra
+// at 50% off, Kimi K2.7 Code under Moonshot list, GLM-5.2 under Z.ai list). The
+// studio shows vendor list so specimen value comparisons match the model cards.
+// Keys are OpenRouter ids where possible; aliases cover manual/qwen specimens.
+const LIST_PRICE_PER_M = Object.freeze({
+  // OpenAI GPT-5.6 (post July 30 2026 list)
+  "openai/gpt-5.6-luna": { prompt:0.20, completion:1.20 },
+  "openai/gpt-5.6-luna-pro": { prompt:0.20, completion:1.20 },
+  "openai/gpt-5.6-terra": { prompt:2.00, completion:12.00 },
+  "openai/gpt-5.6-terra-pro": { prompt:2.00, completion:12.00 },
+  "openai/gpt-5.6-sol": { prompt:5.00, completion:30.00 },
+  "openai/gpt-5.6-sol-pro": { prompt:5.00, completion:30.00 },
+  // Anthropic (current list / Sonnet 5 intro through Aug 31 2026)
+  "anthropic/claude-fable-5": { prompt:10.00, completion:50.00 },
+  "anthropic/claude-opus-5": { prompt:5.00, completion:25.00 },
+  "anthropic/claude-opus-4.8": { prompt:5.00, completion:25.00 },
+  "anthropic/claude-sonnet-5": { prompt:2.00, completion:10.00 },
+  // Google Gemini
+  "google/gemini-3.6-flash": { prompt:1.50, completion:7.50 },
+  "google/gemini-3.5-flash": { prompt:1.50, completion:9.00 },
+  "google/gemini-3.5-flash-lite": { prompt:0.30, completion:2.50 },
+  "google/gemini-3.1-pro-preview": { prompt:2.00, completion:12.00 },
+  "google/gemini-3-flash-preview": { prompt:0.50, completion:3.00 },
+  // xAI
+  "x-ai/grok-4.5": { prompt:2.00, completion:6.00 },
+  // Moonshot Kimi (platform.kimi.ai list)
+  "moonshotai/kimi-k3": { prompt:3.00, completion:15.00 },
+  "moonshotai/kimi-k2.7-code": { prompt:0.95, completion:4.00 },
+  // Z.ai / Zhipu first-party list
+  "z-ai/glm-5.2": { prompt:1.40, completion:4.40 },
+  // Alibaba Qwen Model Studio list (Max list; Plus standard)
+  "qwen/qwen3.7-max": { prompt:2.50, completion:7.50 },
+  "qwen/qwen3.7-plus": { prompt:0.40, completion:1.20 },
+  "qwen3.8-max-preview": { prompt:2.50, completion:7.50 },
+  // MiniMax published rate (matches current OpenRouter)
+  "minimax/minimax-m3": { prompt:0.30, completion:1.20 }
+});
+// Map manual/qwen specimen openrouter_ids onto a list-price key.
+function listPriceKeyFor(id){
+  const raw=String(id||"").trim();
+  if(!raw) return null;
+  if(LIST_PRICE_PER_M[raw]) return raw;
+  if(raw.startsWith("manual/gemini-3.6-flash")) return "google/gemini-3.6-flash";
+  if(raw.startsWith("manual/gemini-3.5-flash-lite")) return "google/gemini-3.5-flash-lite";
+  if(raw.startsWith("manual/gemini-3.5-flash")) return "google/gemini-3.5-flash";
+  if(raw.startsWith("manual/gemini-3.1-pro")) return "google/gemini-3.1-pro-preview";
+  if(raw==="qwen3.8-max-preview" || raw.startsWith("qwen/qwen3.8-max")) return "qwen3.8-max-preview";
+  return null;
+}
+function listPriceFor(id){
+  const key=listPriceKeyFor(id);
+  return key ? LIST_PRICE_PER_M[key] : null;
+}
 async function fetchCatalog(){
   if(Date.now()-catalogCache.at < 5*60_000 && catalogCache.models.length) return catalogCache.models;
   const headers = OPENROUTER_KEY ? { Authorization:`Bearer ${OPENROUTER_KEY}` } : {};
@@ -615,17 +669,23 @@ async function fetchCatalog(){
     const price=Number(value);
     return Number.isFinite(price) && price>=0 ? price : null;
   };
-  const models = (payload.data || []).map(model=>({
-    id:model.id,
-    name:model.name || model.id,
-    provider:model.id?.split("/")[0] || "",
-    contextLength:model.context_length || null,
-    promptPrice:safePrice(model.pricing?.prompt),
-    completionPrice:safePrice(model.pricing?.completion),
-    supportedParameters:model.supported_parameters || [],
-    agentReady:(model.supported_parameters || []).includes("tools"),
-    architecture:model.architecture?.modality || "text->text"
-  })).filter(model=>model.id && model.architecture.endsWith("->text")).sort((a,b)=>a.name.localeCompare(b.name));
+  const models = (payload.data || []).map(model=>{
+    const list=listPriceFor(model.id);
+    const promptPrice=list ? list.prompt/1e6 : safePrice(model.pricing?.prompt);
+    const completionPrice=list ? list.completion/1e6 : safePrice(model.pricing?.completion);
+    return {
+      id:model.id,
+      name:model.name || model.id,
+      provider:model.id?.split("/")[0] || "",
+      contextLength:model.context_length || null,
+      promptPrice,
+      completionPrice,
+      priceSource:list ? "list" : "openrouter",
+      supportedParameters:model.supported_parameters || [],
+      agentReady:(model.supported_parameters || []).includes("tools"),
+      architecture:model.architecture?.modality || "text->text"
+    };
+  }).filter(model=>model.id && model.architecture.endsWith("->text")).sort((a,b)=>a.name.localeCompare(b.name));
   catalogCache = { at:Date.now(), models };
   return models;
 }
