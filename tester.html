@@ -676,6 +676,20 @@ function pricingRef(model,{compact=false}={}){
   if(compact)return`<span class="price-chip" title="${title}">$${p.in.toFixed(2)}<small>/</small>$${p.out.toFixed(2)}</span>`;
   return`<span class="price-chip" title="${title}">$${p.in.toFixed(2)} in<small>·</small>$${p.out.toFixed(2)} out<small>/ 1M tok</small></span>`;
 }
+// Provider-billed cost when present; otherwise estimate from list/catalog rates × tokens.
+// Qwen Token Plan and some manual runs report tokens but no usage.cost (or cost:0).
+function resultSpend(result,model){
+  if(!result)return{cost:null,estimated:false};
+  const u=result.usage||{};
+  const billed=u.cost!=null?Number(u.cost):null;
+  if(billed!=null&&Number.isFinite(billed)&&billed>0)return{cost:billed,estimated:false};
+  const prompt=Number(u.prompt_tokens||0)||0;
+  const completion=Number(u.completion_tokens||0)||0;
+  if(prompt<=0&&completion<=0)return{cost:null,estimated:false};
+  const rates=pricingFor(model||modelById(result.model_id));
+  if(!rates||rates.in==null||rates.out==null)return{cost:null,estimated:false};
+  return{cost:(prompt*rates.in+completion*rates.out)/1e6,estimated:true};
+}
 const formatTime=milliseconds=>{if(!milliseconds)return "-";const seconds=Math.round(milliseconds/1000);return seconds<60?seconds+"s":Math.floor(seconds/60)+"m "+(seconds%60)+"s"};
 // Compact token count for test cards and meta (1.2k, 14.8k, 310).
 const formatTok=n=>{const v=Number(n||0);if(!Number.isFinite(v)||v<=0)return"0";if(v>=10000)return(v/1000).toFixed(1).replace(/\.0$/,"")+"k";if(v>=1000)return(v/1000).toFixed(1).replace(/\.0$/,"")+"k";return String(Math.round(v))};
@@ -796,11 +810,13 @@ function modelStats(modelId){
   // Suite economics use the current latest row per test only. Summing every historical
   // retry inflated Fable/GLM/etc. far above the actual battery spend.
   // `latest` is an array from latestResultsFor(), not a Map.
+  const model=modelById(modelId);
   const suiteRows=latest.filter(result=>result&&(result.status==="complete"||result.status==="running"));
-  let cost=0,hasCost=false,duration=0,outTokens=0;
+  let cost=0,hasCost=false,estimated=false,duration=0,outTokens=0;
   for(const result of suiteRows){
+    const spend=resultSpend(result,model);
+    if(spend.cost!=null){cost+=spend.cost;hasCost=true;if(spend.estimated)estimated=true}
     const u=result.usage||{};
-    if(u.cost!=null&&Number.isFinite(Number(u.cost))){cost+=Number(u.cost);hasCost=true}
     duration+=Number(result.duration_ms||0)||0;
     outTokens+=Number(u.completion_tokens||0)||0;
   }
@@ -809,7 +825,7 @@ function modelStats(modelId){
   const tokPerSec=duration>0?outTokens/(duration/1000):0;
   return{
     latest,complete,scored:scoredValues,average,flatAverage,weightSum,
-    cost:hasCost?cost:null,costPerTask,duration,tokPerSec,tasks,
+    cost:hasCost?cost:null,costPerTask,costEstimated:estimated,duration,tokPerSec,tasks,
     coverage:complete.length,official:scoredValues.length===tests.length,
     scoreMode:state.config?.scoreMode||"weighted"
   };
@@ -1252,7 +1268,7 @@ function renderWorkbench(){
       <div class="metric-stack">
         <article class="metric-card" title="${stats.flatAverage!=null&&stats.flatAverage!==stats.average?`Flat mean ${stats.flatAverage}/100 · weights favor Print/games over code-only`:`Difficulty-weighted mean of scored tests`}"><div class="metric-label">Weighted score</div><div class="metric-value">${stats.average??"··"}<small> / 100</small></div></article>
         <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / ${state.config.tests.length}</small></div></article>
-        <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span title="Current suite spend from latest result per test">${stats.cost==null?"no spend data":formatMoney(stats.cost)+" spent"}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}</span><span title="Completion tokens / suite runtime">${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}</span></div></article>
+        <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span title="${stats.costEstimated?"Estimated from vendor list price × tokens (provider did not bill usage.cost)":"Current suite spend from latest result per test"}">${stats.cost==null?"no spend data":formatMoney(stats.cost)+(stats.costEstimated?" est":"")+" spent"}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}</span><span title="Completion tokens / suite runtime">${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}</span></div></article>
       </div>
     </div>
     <div class="suite-bar"><div><span class="eyebrow">Fixed battery · 70 correctness + 30 quality</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
@@ -1472,11 +1488,11 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
     ?` title="Tied at ${stats.average}. Cheaper current suite ranks above (cost ${formatMoney(stats.cost)})."`
     :` title="Difficulty-weighted average"`;
   const costCell=stats.cost==null
-    ?`<div class="leader-econ" title="No provider-reported suite cost for the current latest results"><b>-</b><span class="sub">no spend data</span></div>`
-    :`<div class="leader-econ" title="Current suite spend from latest result per test"><b>${formatMoney(stats.cost)}</b><span class="sub">suite</span></div>`;
+    ?`<div class="leader-econ" title="No provider-reported suite cost and no rate×token estimate available"><b>-</b><span class="sub">no spend data</span></div>`
+    :`<div class="leader-econ" title="${stats.costEstimated?"Estimated from vendor list price × tokens (provider did not bill usage.cost)":"Current suite spend from latest result per test"}"><b>${formatMoney(stats.cost)}</b><span class="sub">${stats.costEstimated?"est suite":"suite"}</span></div>`;
   const taskCell=stats.costPerTask==null
     ?`<div class="leader-econ"><b>-</b><span class="sub">/task</span></div>`
-    :`<div class="leader-econ" title="Average cost across ${stats.tasks} latest completed/running tests"><b>${formatMoney(stats.costPerTask)}</b><span class="sub">/task · ${stats.tasks}</span></div>`;
+    :`<div class="leader-econ" title="Average cost across ${stats.tasks} latest completed/running tests${stats.costEstimated?" (estimated)":""}"><b>${formatMoney(stats.costPerTask)}</b><span class="sub">${stats.costEstimated?"est ":""}/task · ${stats.tasks}</span></div>`;
   const tpsCell=`<div class="leader-econ" title="Completion tokens / suite runtime (latest results only)"><b>${formatTokPerSec(stats.tokPerSec)}</b><span class="sub">out tok</span></div>`;
   const timeCell=`<div class="leader-econ" title="Sum of latest per-test runtimes"><b>${formatTime(stats.duration)}</b><span class="sub">suite</span></div>`;
   return`<tr${tiedWithPrev||tiedWithNext?` class="leader-tied"`:""}><td class="leader-rank">${String(rankNum).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same weighted avg as neighbor · lower cost ranks above">TIE·COST</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)} ×${testWeight(test)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.average==null?"pending":""}"${tieNote}>${stats.average??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
