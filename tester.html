@@ -55,8 +55,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .roster-search input:focus{border-color:var(--line-bright);background:#111018}
 .roster-search input::placeholder{color:var(--dim)}
 .roster-search::before{content:"⌕";position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--dim);font-size:13px;pointer-events:none}
-.roster-sort{display:flex;gap:4px}
-.roster-sort button{flex:1;border:1px solid var(--line);background:transparent;border-radius:8px;padding:5px 4px;color:var(--dim);cursor:pointer;font:8.5px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.5px;transition:.14s ease}
+.roster-sort{display:flex;flex-wrap:wrap;gap:4px}
+.roster-sort button{flex:1 1 calc(50% - 4px);min-width:0;border:1px solid var(--line);background:transparent;border-radius:8px;padding:5px 4px;color:var(--dim);cursor:pointer;font:8.5px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.5px;transition:.14s ease}
 .roster-sort button:hover{background:var(--panel-2);color:var(--ink)}
 .roster-sort button.active{background:var(--ink);color:#111018;border-color:var(--ink);font-weight:700}
 .roster-tags{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
@@ -486,6 +486,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
         <button data-sort="default" class="active" title="Roster order (drag to reorder)">Roster</button>
         <button data-sort="alpha" title="Alphabetical by name">A-Z</button>
         <button data-sort="company" title="Grouped by provider">Company</button>
+        <button data-sort="out-cost" title="Cheapest published output token price first ($/1M out)">$/out</button>
       </div>
       <div class="roster-tags" id="rosterTagFilters" aria-label="Filter models by tag"></div>
       <div class="roster-tag-manage" id="rosterTagManage">
@@ -1126,6 +1127,17 @@ function rosterModels(){
     models.sort((a,b)=>{
       const pa=companyOf(a), pb=companyOf(b);
       if(pa!==pb) return pa.localeCompare(pb);
+      return (a.display_name||"").localeCompare(b.display_name||"");
+    });
+  }else if(state.rosterSort==="out-cost"){
+    // Published output token price ($/1M). Local/manual/missing rates sink to the bottom.
+    const outRate=m=>{
+      const p=pricingFor(m);
+      return p&&Number.isFinite(Number(p.out))?Number(p.out):Number.POSITIVE_INFINITY;
+    };
+    models.sort((a,b)=>{
+      const oa=outRate(a), ob=outRate(b);
+      if(oa!==ob) return oa-ob;
       return (a.display_name||"").localeCompare(b.display_name||"");
     });
   }
