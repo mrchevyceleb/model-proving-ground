@@ -795,7 +795,8 @@ function modelStats(modelId){
   const flatAverage=flat==null?null:Math.round(flat);
   // Suite economics use the current latest row per test only. Summing every historical
   // retry inflated Fable/GLM/etc. far above the actual battery spend.
-  const suiteRows=tests.map(test=>latest.get(test.id)).filter(result=>result&&(result.status==="complete"||result.status==="running"));
+  // `latest` is an array from latestResultsFor(), not a Map.
+  const suiteRows=latest.filter(result=>result&&(result.status==="complete"||result.status==="running"));
   let cost=0,hasCost=false,duration=0,outTokens=0;
   for(const result of suiteRows){
     const u=result.usage||{};
