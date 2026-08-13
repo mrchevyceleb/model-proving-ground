@@ -283,7 +283,7 @@ migrateLegacyResults();
 // Regrade every completed Reason result with the current deterministic grader so
 // Season 1 carry-forward rows are comparable to new Season 2 runs. Tool-loop rows
 // also regrade when the progress-over-baseline formula version advances.
-const REASON_GRADER_VERSION="season-2-reason-v2";
+const REASON_GRADER_VERSION="season-2-reason-v3";
 const TOOL_LOOP_GRADER_VERSION="tool-loop-baseline-v1";
 function backfillAutoScores(){
   const rows=db.prepare(`SELECT id,test_id,output,correctness,quality,scored,rubric_json,status

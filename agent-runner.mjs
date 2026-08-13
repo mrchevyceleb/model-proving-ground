@@ -315,7 +315,11 @@ async function main(){
   let progressStall = 0;   // consecutive steps with no test climb AFTER first edit
   let wroteOnce = false;   // has the model attempted any write_file yet?
   const PROGRESS_STALL_LIMIT = 8; // thrash after edits with no climb
-  const EXPLORE_ONLY_LIMIT = Math.min(MAX_STEPS, 18); // hard cap if it never writes
+  // Tool Endurance deliberately contains many source modules. A model that reads
+  // them one per turn can legitimately need 20+ reconnaissance steps, so the
+  // configured maxSteps is the fair exploration limit; edited-but-stalled runs
+  // are still stopped early by PROGRESS_STALL_LIMIT.
+  const EXPLORE_ONLY_LIMIT = MAX_STEPS;
 
   while(step < MAX_STEPS && !finished){
     step++;

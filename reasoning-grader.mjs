@@ -94,16 +94,29 @@ function parseTwistedAnswer(text){
     const start=Math.max(0,index-180), end=Math.min(t.length,index+len+80);
     const ctx=t.slice(start,end);
     const before=t.slice(start,index);
+    // Score answer cues only when they are local to this number. Looking through
+    // the entire preceding document made headings such as "Final Leg" promote
+    // an intermediate speed fraction (1458/25 = 58.32) over the actual answer.
+    const cueBefore=before.slice(-220);
     let score=index/Math.max(1,t.length) + extra;
-    if(/final(?:\s+answer)?|boxed|exact(?:ly)?/i.test(before)) score+=180;
-    else if(/total(?:\s+distance)?|answer|result|about/i.test(before)) score+=120;
-    else if(/bird (?:travels?|flies)|distance the bird/i.test(before)) score+=55;
+    if(/\bfinal(?:\s+numeric)?\s+(?:answer|distance|result|total)\b|\bFINAL\s*:|boxed|exact(?:ly)?/i.test(cueBefore)) score+=180;
+    else if(/total(?:\s+distance)?|answer|result|about/i.test(cueBefore)) score+=120;
+    else if(/bird (?:travels?|flies)|distance the bird/i.test(cueBefore)) score+=55;
     if(n===80&&classicContext.test(ctx)) score-=1000;
     if(n===100) score-=(setupContext.test(ctx)||speedContext.test(ctx)||/100\s*times/i.test(ctx))?1000:200;
     if(altContext.test(ctx) || altContext.test(before)) score-=500;
-    // Whole-document alt clause: anything after "if you count..." is usually a counterfactual.
+    // Anything after an alternate-reading clause is usually counterfactual, unless
+    // the write-up subsequently resets to an explicit Final Answer section.
     const altAt = t.search(altContext);
-    if(altAt >= 0 && index > altAt) score-=300;
+    const afterAlt=altAt>=0 && index>altAt ? t.slice(altAt,index) : "";
+    // Only a clearly parenthetical Note followed by a section break may return to
+    // the primary answer. A divider inside a counterfactual section must not make
+    // that section's own "Final Answer" authoritative.
+    const altLead=altAt>=0 ? t.slice(Math.max(0,altAt-60),altAt) : "";
+    const sectionBreak=Math.max(afterAlt.lastIndexOf("\n---\n"),afterAlt.lastIndexOf("\n***\n"));
+    const finalCue=Math.max(afterAlt.toLowerCase().lastIndexOf("final answer"),afterAlt.toLowerCase().lastIndexOf("final numeric answer"));
+    const resetToFinal=/note\s*:/i.test(altLead) && sectionBreak>=0 && finalCue>sectionBreak;
+    if(altAt >= 0 && index > altAt && !resetToFinal) score-=300;
     if(legContext.test(ctx) && n<40) score-=120;
     if(speedContext.test(ctx) && n>=90 && n<=140) score-=80;
     // Small leg fragments like 400/7=57.14 often sit near "total" equations; demote mid-band legs.

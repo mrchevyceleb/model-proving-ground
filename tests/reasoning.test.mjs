@@ -136,6 +136,40 @@ test("twisted: fraction final and ellipsis miles beat intermediate 100 / alt 70.
   const muse = gradeTwisted(museStyle, { reference: ref.total, tolerance: 1.5 });
   assert.equal(muse.checks[1].got, 35, JSON.stringify(muse.checks));
   assert.equal(muse.checks[0].got, 35, JSON.stringify(muse.checks));
+
+  // A counterfactual section's own "Final Answer" label must stay demoted.
+  const counterfactualFinal = gradeTwisted([
+    `Final Answer: ${ref.total.toFixed(3)} miles.`,
+    "Under an alternative interpretation where the initial contact counts as a touch:",
+    "A longer derivation follows with several timing assumptions and recurrence details.",
+    "---",
+    "### Final Answer",
+    "70.2 miles."
+  ].join("\n"), { reference: ref.total, tolerance: 1.5 });
+  assert.equal(counterfactualFinal.checks[1].got, 35, JSON.stringify(counterfactualFinal.checks));
+
+  const finalDistance = gradeTwisted([
+    "With 10% decay, one intermediate estimate is 70.2 miles.",
+    "After completing the recurrence, the final distance traveled by the bird is",
+    `${ref.total.toFixed(3)} miles.`
+  ].join("\n"), { reference: ref.total, tolerance: 1.5 });
+  assert.equal(finalDistance.checks[1].got, 35, JSON.stringify(finalDistance.checks));
+});
+
+test("twisted: Final Leg speed fraction does not outrank the final answer", () => {
+  const ref = twistedReference();
+  const geminiStyle = [
+    "With 10% decay after every turnaround, sum each flight leg.",
+    "#### Leg 3: Final Leg",
+    "Bird speed: 1458/25 = 58.32 mph.",
+    "*(Note: Under an alternative interpretation, flight stops at 77.0997 miles.)*",
+    "---",
+    "### Final Answer",
+    "4933849/63700 miles (approx 77.4545 miles)."
+  ].join("\n");
+  const grade = gradeTwisted(geminiStyle, { reference: ref.total, tolerance: 1.5 });
+  assert.equal(grade.correctness, 70, JSON.stringify(grade.checks));
+  assert.equal(grade.checks[1].got, 35, JSON.stringify(grade.checks));
 });
 
 test("twisted reference is finite, sub-80, and stable across decays", () => {
