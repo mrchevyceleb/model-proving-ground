@@ -473,7 +473,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 <div class="sidebar-scrim" id="sidebarScrim"></div>
 <div class="app-shell">
   <aside class="sidebar" aria-label="Benchmark navigation">
-    <div class="brand"><div class="brand-mark">S</div><div class="brand-copy"><strong>Stone Labs</strong><span>proving ground · s01</span></div></div>
+    <div class="brand"><div class="brand-mark">S</div><div class="brand-copy"><strong>Stone Labs</strong><span>proving ground · s03</span></div></div>
     <nav class="nav" aria-label="Views">
       <button class="nav-btn active" data-view="workbench"><span>▦</span>Workbench</button>
       <button class="nav-btn" data-view="compare"><span>⇆</span>Compare</button>
@@ -772,8 +772,14 @@ function isScoredResult(result){
   return Number.isFinite(Number(result.score))&&String(result.score).trim()!=="";
 }
 function officialTestScore(modelId,testId){
-  const scored=runGroupFor(modelId,testId).filter(isScoredResult);
-  if(!scored.length)return null;
+  // Season-aware: an ineligible group (e.g. a Season 2 row for a non-carried
+  // test) must never feed the official average, radar, or suite scorecard.
+  const test=testById(testId);
+  const anchor=test?eligibleResult(modelId,test):null;
+  if(!anchor)return null;
+  const anchorBatch=anchor.batch_id==null?"":String(anchor.batch_id);
+  const scored=runGroupFor(modelId,testId).filter(result=>isScoredResult(result)&&String(result.batch_id==null?"":result.batch_id)===anchorBatch&&String(result.benchmark_version||"")===String(anchor.benchmark_version||""));
+  if(!scored.length)return isScoredResult(anchor)?Number(anchor.score):null;
   return Math.round(scored.reduce((sum,result)=>sum+Number(result.score||0),0)/scored.length);
 }
 function testWeight(testOrId){
@@ -785,11 +791,11 @@ function testWeight(testOrId){
   const fromConfig=Number(state.config?.weights?.[testOrId]);
   if(Number.isFinite(fromConfig)&&fromConfig>0) return fromConfig;
   // Fallback ladder if an older server has not shipped weights yet.
-  const fallback={print3d:4,halo:3,xcom:3,gridforge:2,salespage:2,"tool-loop":1,"fake-bug":1,hardproblem:1,riddle:1};
+  const fallback={print3d:4,halo:3,xcom:3,diablo:3,"drone-nyc":2,datatool:2,salespage:2,penguinsvg:1,"fake-bug":1};
   const w=Number(fallback[testOrId]);
   return Number.isFinite(w)&&w>0?w:1;
 }
-function latestResultsFor(modelId){return (state.config?.tests||[]).map(test=>latestResult(modelId,test.id)).filter(Boolean)}
+function latestResultsFor(modelId){return (state.config?.tests||[]).map(test=>eligibleResult(modelId,test)).filter(Boolean)}
 function modelStats(modelId){
   const tests=state.config?.tests||[];
   const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete");
@@ -875,14 +881,38 @@ function isCoveredResult(result){
   return Boolean(result.has_output||isScoredResult(result)||Number.isFinite(Number(result.correctness)));
 }
 function hasPriorBatteryResults(modelId){
-  return state.results.some(result=>Number(result.model_id)===Number(modelId)&&result.test_id!=="gridforge"&&isCoveredResult(result));
+  return state.results.some(result=>Number(result.model_id)===Number(modelId)&&isCoveredResult(result));
 }
 function missingTestIds(modelId){
   return state.config.tests.filter(test=>!isCoveredResult(latestResult(modelId,test.id))).map(test=>test.id);
 }
-function needsGridForge(modelId){
-  if(!testById("gridforge")||!hasPriorBatteryResults(modelId))return false;
-  return !isCoveredResult(latestResult(modelId,"gridforge"));
+// Season catch-up: carried tests (halo/xcom/print3d/salespage) reuse any prior
+// covered result; every other test (new tests + the harder 15-report Skepticism
+// Audit) needs a run from the CURRENT season before it counts as covered.
+function isCurrentSeasonResult(result){
+  return Boolean(result)&&String(result.benchmark_version||"")===String(state.config?.version||"");
+}
+// Season-aware eligibility: carried tests count any covered result; every other
+// test only counts a covered result from the CURRENT season. This single rule
+// backs coverage, weighted averages, radar/matrix, official unlock, and catch-up.
+function eligibleResult(modelId,test){
+  // Scan history newest-first for the newest COVERED result satisfying the
+  // season rule, so a failed/cancelled rerun cannot mask a valid prior score.
+  const rows=state.results
+    .filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===test.id)
+    .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0));
+  for(const result of rows){
+    if(!isCoveredResult(result))continue;
+    if(test.carriesForward)return result;
+    if(isCurrentSeasonResult(result))return result;
+  }
+  return null;
+}
+function needsSeasonCatchup(modelId){
+  if(!hasPriorBatteryResults(modelId))return null;
+  return state.config.tests
+    .filter(test=>!eligibleResult(modelId,test))
+    .map(test=>test.id);
 }
 function seasonLabel(){return String(state.config?.version||"season").replace(/^season-/i,"Season ");}
 function activeModel(){return modelById(state.activeModelId)}
@@ -919,7 +949,7 @@ function setView(view){
   state.view=view;localStorage.setItem("pg_view",view);
   document.querySelectorAll(".nav-btn").forEach(button=>button.classList.toggle("active",button.dataset.view===view));
   document.querySelectorAll(".view").forEach(section=>section.classList.toggle("active",section.id===view+"View"));
-  const headings={workbench:["Active specimen","Benchmark Workbench"],compare:["Head to head","Model Comparison"],leaderboard:["Season one","Leaderboard"]};
+  const headings={workbench:["Active specimen","Benchmark Workbench"],compare:["Head to head","Model Comparison"],leaderboard:["Season three","Leaderboard"]};
   $("viewEyebrow").textContent=headings[view][0];$("viewTitle").textContent=headings[view][1];
   render();document.body.classList.remove("sidebar-open");
 }
@@ -1252,16 +1282,15 @@ function renderWorkbench(){
   const stats=modelStats(model.id),activeJob=state.jobs.find(job=>(job.status==="running"||job.status==="queued"||job.status==="cancelling")&&job.items.some(item=>Number(item.modelId)===Number(model.id)&&(item.status==="running"||item.status==="queued")));
   const tests=state.config.tests.filter(test=>state.filter==="all"||test.category.toLowerCase()===state.filter);
   const priorResults=hasPriorBatteryResults(model.id);
-  const missingIds=missingTestIds(model.id);
-  const gridCatchup=missingIds.length===1&&missingIds[0]==="gridforge";
+  const catchupIds=needsSeasonCatchup(model.id);
+  const runIds=(catchupIds&&catchupIds.length&&catchupIds.length<state.config.tests.length)?catchupIds:null;
+  state.pendingRunIds=runIds;
   const primaryLabel=activeJob
     ? "Suite running..."
     : model.source==="manual"
     ? "Document results"
-    : gridCatchup
-    ? `Run GridForge only${state.buildRuns>1?` · ${state.buildRuns}×`:""}`
-    : priorResults&&missingIds.length
-    ? `Run ${missingIds.length} missing test${missingIds.length===1?"":"s"}`
+    : runIds
+    ? `Run ${runIds.length} missing ${seasonLabel()} test${runIds.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}×`:""}`
     : priorResults
     ? `Re-run all ${state.config.tests.length} tests`
     : `Run all ${state.config.tests.length} tests`; 
@@ -1287,8 +1316,8 @@ function renderWorkbench(){
     <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>`;
   bindCommon(root);
   root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{
-    if(model.source==="manual"){openDocumentResult(gridCatchup?"gridforge":undefined);return}
-    if(priorResults&&missingIds.length){runBenchmarks([model.id],missingIds);return}
+    if(model.source==="manual"){openDocumentResult();return}
+    if(runIds){runBenchmarks([model.id],runIds);return}
     if(priorResults&&!confirm(`Re-run all ${state.config.tests.length} tests for ${model.display_name}? Existing completed results will remain in history.`))return;
     runBenchmarks([model.id],state.config.tests.map(test=>test.id));
   });
@@ -1304,7 +1333,7 @@ function renderWorkbench(){
   root.querySelectorAll(".prior-runs").forEach(b=>b.addEventListener("click",event=>{event.stopPropagation();openLatestResult(model.id,b.dataset.priorTest)}));
 }
 function renderTestCard(model,test){
-  const result=latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
+  const result=eligibleResult(model.id,test)||latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
   const group=runGroupFor(model.id,test.id),meanScore=officialTestScore(model.id,test.id);
   const score=meanScore!=null?String(meanScore):(isScoredResult(result)?result.score:"··");
   const weight=testWeight(test);
@@ -1430,11 +1459,11 @@ function renderRadar(models){
   const point=(index,value=1)=>{const angle=-Math.PI/2+index*(Math.PI*2/count);return[cx+Math.cos(angle)*radius*value,cy+Math.sin(angle)*radius*value]};
   const rings=[.25,.5,.75,1].map(level=>`<polygon points="${state.config.tests.map((_,index)=>point(index,level).join(",")).join(" ")}" fill="none" stroke="#34313f" stroke-width="1"/>`).join("");
   const axes=state.config.tests.map((test,index)=>{const[a,b]=point(index),[lx,ly]=point(index,1.19);return`<line x1="${cx}" y1="${cy}" x2="${a}" y2="${b}" stroke="#2b2834"/><text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="middle" fill="#9896a7" font-size="9" font-family="monospace">${escapeHtml(test.shortName)}</text>`}).join("");
-  const shapes=models.map(model=>{const points=state.config.tests.map((test,index)=>{const result=latestResult(model.id,test.id),value=isScoredResult(result)?Number(result.score)/100:0;return point(index,value).join(",")}).join(" ");return`<polygon points="${points}" fill="${model.color}1f" stroke="${model.color}" stroke-width="2"></polygon>`}).join("");
+  const shapes=models.map(model=>{const points=state.config.tests.map((test,index)=>{const result=eligibleResult(model.id,test),value=isScoredResult(result)?Number(result.score)/100:0;return point(index,value).join(",")}).join(" ");return`<polygon points="${points}" fill="${model.color}1f" stroke="${model.color}" stroke-width="2"></polygon>`}).join("");
   return`<svg viewBox="0 0 ${size} ${size}" role="img" aria-label="Radar chart comparing model benchmark scores">${rings}${axes}${shapes}<circle cx="${cx}" cy="${cy}" r="3" fill="#f5f4ec"/></svg>`;
 }
 function renderScoreMatrix(models){
-  return`<table class="score-matrix"><thead><tr><th>Test</th>${models.map(model=>`<th style="color:${escapeHtml(model.color)}">${escapeHtml(model.display_name)}</th>`).join("")}</tr></thead><tbody>${state.config.tests.map(test=>`<tr><td>${escapeHtml(test.shortName)} <span style="color:var(--muted);font:9px var(--mono)">×${testWeight(test)}</span></td>${models.map(model=>{const result=latestResult(model.id,test.id);const scored=isScoredResult(result);return`<td><span class="matrix-score ${scored?"":"pending"}">${scored?result.score:"··"}</span></td>`}).join("")}</tr>`).join("")}<tr><td><b>Weighted</b></td>${models.map(model=>`<td><span class="matrix-score">${modelStats(model.id).average??"··"}</span></td>`).join("")}</tr></tbody></table>`;
+  return`<table class="score-matrix"><thead><tr><th>Test</th>${models.map(model=>`<th style="color:${escapeHtml(model.color)}">${escapeHtml(model.display_name)}</th>`).join("")}</tr></thead><tbody>${state.config.tests.map(test=>`<tr><td>${escapeHtml(test.shortName)} <span style="color:var(--muted);font:9px var(--mono)">×${testWeight(test)}</span></td>${models.map(model=>{const result=eligibleResult(model.id,test);const scored=isScoredResult(result);return`<td><span class="matrix-score ${scored?"":"pending"}">${scored?result.score:"··"}</span></td>`}).join("")}</tr>`).join("")}<tr><td><b>Weighted</b></td>${models.map(model=>`<td><span class="matrix-score">${modelStats(model.id).average??"··"}</span></td>`).join("")}</tr></tbody></table>`;
 }
 async function renderCompareOutputs(models){
   const columns=$("outputColumns");if(!columns)return;
@@ -1465,13 +1494,13 @@ function renderLeaderboard(){
   const officialOrder=[...state.models].sort(compareModelsForRank);
   const officialRank=new Map(officialOrder.map((model,index)=>[Number(model.id),index+1]));
   const holdout=state.config?.holdout;
-  const gridCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&needsGridForge(model.id));
+  const seasonCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&(needsSeasonCatchup(model.id)?.length>0));
   const sortMode=state.leaderSort||"rank";
   const sortButtons=[
     ["rank","Score"],["cost","Cost"],["cost-task","$/task"],["toks","Tok/s"],["time","Time"],["avg","Avg"]
   ].map(([value,label])=>`<button type="button" class="leader-sort-btn ${sortMode===value?"active":""}" data-leader-sort="${value}">${label}</button>`).join("");
   const th=(key,label,title)=>`<th class="sortable ${sortMode===key?"active-sort":""}" data-leader-sort="${key}" title="${escapeHtml(title)}">${label}${sortMode===key?" ▾":""}</th>`;
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${gridCatchups.length?`<button class="secondary-btn" data-run-missing-gridforge title="Queue only GridForge for prior models; preserve every existing result">▦ Run missing GridForge · ${gridCatchups.length} model${gridCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1. Exact average ties break to the cheaper suite (current suite spend only). Cost, $/task, and tok/s are from the latest result per test, not historical retries.</p></div>
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${seasonCatchups.length?`<button class="secondary-btn" data-run-missing-season title="Queue only the tests missing for this season; prior carried results are preserved">⇅ Run missing ${escapeHtml(seasonLabel())} tests · ${seasonCatchups.length} model${seasonCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM/Diablo ×3, Drone/Data/Sales ×2, Penguin/Triage ×1. Exact average ties break to the cheaper suite (current suite spend only). Cost, $/task, and tok/s are from the latest result per test, not historical retries.</p></div>
     <div class="leader-sort-bar"><span>Order</span>${sortButtons}</div>
     <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th>${th("avg","Avg","Sort by weighted average")}${th("cost","Cost","Sort by current suite spend")}${th("cost-task","$/task","Sort by average cost per completed test")}${th("toks","Tok/s","Sort by completion tokens per second")}${th("time","Time","Sort by suite runtime")}</tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked,officialRank)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
     <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty. Tied averages: cheaper current suite ranks above.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Cost scope</span><b>latest suite</b></li><li><span>Tiebreak</span><b>lower cost</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
@@ -1481,11 +1510,14 @@ function renderLeaderboard(){
     localStorage.setItem("pg_leader_sort",next);
     renderLeaderboard();
   }));
-  root.querySelector("[data-run-missing-gridforge]")?.addEventListener("click",()=>{
-    const ids=gridCatchups.map(model=>Number(model.id));
-    if(!ids.length){toast("Every eligible model already has GridForge");return}
-    if(!confirm(`Queue GridForge only for ${ids.length} existing model${ids.length===1?"":"s"}${state.buildRuns>1?` (${state.buildRuns} attempts each)`:""}? Their previous eight test results will be reused.`))return;
-    runBenchmarks(ids,["gridforge"]);
+  root.querySelector("[data-run-missing-season]")?.addEventListener("click",()=>{
+    const eligible=seasonCatchups.map(model=>({model,ids:needsSeasonCatchup(model.id)})).filter(entry=>entry.ids&&entry.ids.length);
+    const ids=eligible.map(entry=>Number(entry.model.id));
+    if(!ids.length){toast("Every eligible model is already caught up");return}
+    const total=eligible.reduce((sum,entry)=>sum+entry.ids.length,0);
+    if(!confirm(`Queue ${total} missing ${seasonLabel()} test run${total===1?"":"s"} across ${ids.length} model${ids.length===1?"":"s"}${state.buildRuns>1?` (${state.buildRuns} attempts per build test)`:""}? Carried test results from prior seasons are reused.`))return;
+    // Queue each model with exactly its own missing tests.
+    for(const entry of eligible){runBenchmarks([Number(entry.model.id)],entry.ids)}
   });
 }
 function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
@@ -1622,6 +1654,12 @@ function buildInspectorRunSelector(runs,currentId){
 }
 function renderInspector(){
   const result=state.inspectorResult,test=testById(result.test_id),model=modelById(result.model_id),shell=$("inspectorShell");
+  if(!test){
+    // Retired test (history from a previous season). Render a safe archival panel instead of crashing.
+    shell.innerHTML=`<div class="inspector-head"><div><span class="eyebrow">Retired test · history</span><h3>${escapeHtml(result.test||result.test_id||"Unknown test")}</h3><p>This test is no longer part of the current battery. The result below is preserved history.</p></div><button class="inspector-close" data-close-inspector>✕</button></div><pre class="output-pre">${escapeHtml(String(result.output||"(no stored output)").slice(0,40000))}</pre>`;
+    shell.querySelector("[data-close-inspector]")?.addEventListener("click",()=>closeModal("inspectorModal"));
+    return;
+  }
   shell.style.setProperty("--inspect-color",test.accent);
   const downloadButton=$("downloadArtifact"),isStl=test.outputType==="openscad";
   downloadButton.textContent=isStl?(state.stlDownloadBusy?"◌ Generating STL…":"↓ Download STL"):"↓ Download";
@@ -1691,42 +1729,6 @@ function humanFailLine(line){
 function parseAgentFailures(output){
   return String(output||"").split(/\r?\n/).map(line=>line.trim()).filter(line=>/^FAIL\b/i.test(line)).map(humanFailLine);
 }
-const TOOL_LOOP_BASELINE_PASS=2;
-function toolLoopCorrectnessFromPass(pass,total=25){
-  const p=Math.max(0,Number(pass)||0),t=Math.max(1,Number(total)||25);
-  const b=Math.min(t-1,TOOL_LOOP_BASELINE_PASS);
-  return Math.max(0,Math.min(70,Math.round(((p-b)/Math.max(1,t-b))*70)));
-}
-function summarizeToolLoopAgent(agent){
-  if(!agent)return null;
-  const pass=Number(agent.pass??0),total=Number(agent.total||25)||25,steps=Number(agent.steps||0),death=agent.deathStep,finished=Boolean(agent.finished);
-  const baseline=TOOL_LOOP_BASELINE_PASS;
-  const climb=Math.max(0,pass-baseline),possible=Math.max(1,total-baseline);
-  const trail=(agent.progress||[]).map(p=>Number(p.pass||0));
-  const first=trail.length?trail[0]:pass,last=trail.length?trail[trail.length-1]:pass;
-  const lastOut=(agent.progress||[]).at(-1)?.output||"";
-  const fails=parseAgentFailures(lastOut);
-  // Infer fixed buckets from progress jumps vs final fails
-  const failNames=fails.map(f=>f.split(":")[0].toLowerCase());
-  const areas=[
-    {label:"Math helpers (add, factorial, prime, fib, gcd)",keys:["add","factorial","isprime","fibonacci","gcd"]},
-    {label:"String helpers (reverse, titleCase, palindrome)",keys:["reversestring","titlecase","ispalindrome"]},
-    {label:"Array helpers (flatten, chunk, fizzbuzz)",keys:["flatten","chunk","fizzbuzz"]},
-    {label:"Roman numerals",keys:["romantoint"]}
-  ].map(area=>{
-    const still=failNames.filter(n=>area.keys.some(k=>n.toLowerCase().includes(k)));
-    return{...area,still};
-  });
-  const story=finished
-    ?`Finished on its own after ${steps} steps with ${pass}/${total} tests green (climb ${climb}/${possible} over the free baseline).`
-    :death
-      ?`Stopped around step ${death} after making no more progress for several steps. Final ${pass}/${total} green (climb ${climb}/${possible}; baseline ${baseline} was already free).`
-      :`Ended after ${steps} steps at ${pass}/${total} tests green (climb ${climb}/${possible}).`;
-  const progressStory=trail.length
-    ?`Progress over time: started at ${first}/${total}, peaked/ended at ${last}/${total}. Trail: ${trail.join(" → ")}.`
-    :`Final grade only: ${pass}/${total}.`;
-  return{pass,total,baseline,climb,possible,steps,death,finished,fails,areas,story,progressStory,gain:Math.max(0,last-first),correctness:toolLoopCorrectnessFromPass(pass,total)};
-}
 function summarizeFakeBugAgent(agent,output){
   // Prefer structured metadata if present; else scrape the grade table from the log.
   const text=String(output||"");
@@ -1741,32 +1743,18 @@ function summarizeFakeBugAgent(agent,output){
 }
 function renderAgentCoach(result,test){
   const agent=result.rubric?.agent||null;
-  if(test.id==="tool-loop"){
-    const s=summarizeToolLoopAgent(agent);
-    if(!s)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness comes from hidden tests green. Quality is auto-derived from pass rate, finish, steps, and stall behavior. Override the slider only if you disagree.</p></div>`;
-    const failList=s.fails.length?`<ul>${s.fails.slice(0,14).map(f=>`<li>${escapeHtml(f)}</li>`).join("")}${s.fails.length>14?`<li>…and ${s.fails.length-14} more</li>`:""}</ul>`:`<p>No remaining FAIL lines. Every hidden test passed.</p>`;
-    const areaBits=s.areas.map(a=>a.still.length
-      ?`<span class="fail-chip">${escapeHtml(a.label)}: ${a.still.length} still broken</span>`
-      :`<span class="pass-chip">${escapeHtml(a.label)}: looking good</span>`).join("");
-    return`<div class="agent-brief">
-      <h4>Plain-English grade (you do not need to read the code)</h4>
-      <div class="agent-stat-row">
-        <div class="agent-stat"><span>Hidden tests green</span><b>${s.pass}/${s.total}</b></div>
-        <div class="agent-stat"><span>Auto correctness</span><b>${s.correctness}/70</b></div>
-        <div class="agent-stat"><span>Steps used</span><b>${s.steps}${s.death?` · died @ ${s.death}`:""}</b></div>
-        <div class="agent-stat"><span>Net climb</span><b>+${s.climb}/${s.possible}</b></div>
-      </div>
-      <p>${escapeHtml(s.story)}</p>
-      <p>${escapeHtml(s.progressStory)}</p>
-      <div><h4>What is still broken</h4>${failList}<div style="margin-top:8px">${areaBits}</div></div>
-      <div class="quality-guide"><b>Auto quality (0-30)</b><p>Derived from climb over the free baseline (${s.baseline} already green), finish, efficiency, and stall-death. Slider is an override, not required.</p></div>
-    </div>`;
-  }
   if(test.id==="fake-bug"){
     const s=summarizeFakeBugAgent(agent,result.output||"");
-    if(!s.rows.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from 10 triage decisions. Quality is auto-derived from true/false positives and negatives. Override only if you disagree.</p></div>`;
+    const total=s.rows.length||Number(agent?.total)||10;
+    if(!s.rows.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ${total} triage decisions. Quality is auto-derived from true/false positives and negatives. Override only if you disagree.</p></div>`;
     const list=s.rows.map(r=>`<li><strong>#${r.report} ${r.kind}</strong> ${r.ok?"✓ correct":"✗ wrong"}: ${escapeHtml(r.desc)}</li>`).join("");
-    return`<div class="agent-brief"><h4>Plain-English triage scorecard · fully auto-scored</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/10 decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards true positives + true negatives; penalizes believing fakes or missing real bugs. Slider is an override.</p></div></div>`;
+    return`<div class="agent-brief"><h4>Plain-English triage scorecard · fully auto-scored</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/${total} decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards true positives + true negatives; penalizes believing fakes or missing real bugs. Slider is an override.</p></div></div>`;
+  }
+  if(test.id==="datatool"){
+    const c=agent?.checks||[];
+    if(!c.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from output.csv: completeness, exact haversine distances, ascending order, and travel modes. Quality is auto-derived from the same buckets. Override only if you disagree.</p></div>`;
+    const list=c.map(bucket=>`<li><strong>${escapeHtml(bucket.label||"check")}</strong> ${Number(bucket.got||0)}/${Number(bucket.points||0)}</li>`).join("");
+    return`<div class="agent-brief"><h4>Plain-English data scorecard · fully auto-scored</h4><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards a complete, verified, policy-correct table; penalizes thrashing. Slider is an override.</p></div></div>`;
   }
   return"";
 }
@@ -1939,7 +1927,7 @@ function openDocumentResult(prefillTestId){
 function updateManualResultHint(){
   const test=testById($("manualResultTest")?.value),hint=$("manualResultHint");
   if(!test||!hint)return;
-  hint.textContent=test.tier==="agent"?"Paste the tool-loop transcript or log. You'll enter the correctness score yourself (no auto-grader runs for manual entries).":"Paste the exact output the model produced for this test (HTML, OpenSCAD, or text). Markdown code fences are stripped automatically.";
+  hint.textContent=test.tier==="agent"?"Paste the agent transcript or log. You'll enter the correctness score yourself (no auto-grader runs for manual entries).":"Paste the exact output the model produced for this test (HTML, OpenSCAD, or text). Markdown code fences are stripped automatically.";
 }
 async function saveManualResult(){
   const model=activeModel();

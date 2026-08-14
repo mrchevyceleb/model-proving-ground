@@ -168,26 +168,28 @@ test.before(async()=>{
 });
 test.after(async()=>{await stopServer();await new Promise(resolve=>lmServer.close(resolve));fs.rmSync(tempDir,{recursive:true,force:true})});
 
-test("health and public config expose a ready nine-test Season 2 suite",async()=>{
+test("health and public config expose a ready nine-test Season 3 suite",async()=>{
   const health=await request("/api/health");
   assert.equal(health.response.status,200);
   assert.equal(health.body.keyConfigured,true);
-  assert.equal(health.body.version,"season-2.0");
+  assert.equal(health.body.version,"season-3.0");
   const config=await request("/api/config");
   assert.equal(config.body.tests.length,9);
-  assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","agent","agent","simple"]);
-  assert.deepEqual(config.body.tests.map(item=>item.id),["halo","xcom","print3d","salespage","riddle","hardproblem","tool-loop","fake-bug","gridforge"]);
+  assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","simple","agent","agent"]);
+  assert.deepEqual(config.body.tests.map(item=>item.id),["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","datatool","fake-bug"]);
   assert.equal(config.body.scoreMode,"weighted");
   assert.equal(config.body.weights.print3d,4);
   assert.equal(config.body.weights.halo,3);
-  assert.equal(config.body.weights["tool-loop"],1);
+  assert.equal(config.body.weights.diablo,3);
+  assert.equal(config.body.weights["drone-nyc"],2);
+  assert.equal(config.body.weights.datatool,2);
+  assert.equal(config.body.weights.penguinsvg,1);
   assert.equal(config.body.tests.find(item=>item.id==="print3d").weight,4);
-  const gridforge=config.body.tests.find(item=>item.id==="gridforge");
-  assert.equal(gridforge.order,9);
-  assert.equal(gridforge.outputType,"html");
-  assert.equal(gridforge.checks.reduce((sum,check)=>sum+check.points,0),70);
-  assert.ok(gridforge.checks.some(check=>/__GRIDFORGE__/i.test(check.label)));
-  assert.ok(gridforge.checks.some(check=>/divide-by-zero|syntax/i.test(check.label)));
+  // Season 3 carry-forward flags: the four stable tests reuse prior results.
+  assert.deepEqual(config.body.carryForward,["halo","xcom","print3d","salespage"]);
+  assert.deepEqual(config.body.tests.filter(item=>item.carriesForward).map(item=>item.id),["halo","xcom","print3d","salespage"]);
+  // Every test keeps the 0-70 correctness skeleton.
+  for(const item of config.body.tests) assert.equal(item.checks.reduce((sum,check)=>sum+check.points,0),70,item.id);
   assert.equal(config.body.tests.some(item=>"prompt" in item),false);
 });
 
@@ -203,14 +205,18 @@ test("/api/tests/prompts returns the exact bytes each model receives",async()=>{
   assert.equal(halo.system,null);
   assert.equal(halo.tools.length,0);
   // Agent tests: system + user seed, tools, and params matching the runner exactly.
-  const toolLoop=body.tests["tool-loop"];
-  assert.equal(toolLoop.kind,"agent");
-  assert.equal(toolLoop.system,AGENT_SYSTEM_PROMPT);
-  assert.deepEqual(toolLoop.system,AGENT_SYSTEM_PROMPT);
-  assert.deepEqual(toolLoop.tools,AGENT_TOOL_SCHEMA);
-  assert.deepEqual(toolLoop.messages,[{role:"system",content:AGENT_SYSTEM_PROMPT},{role:"user",content:TEST_BY_ID["tool-loop"].agentPrompt}]);
-  assert.equal(toolLoop.params.tool_choice,"auto");
-  assert.equal(toolLoop.params.temperature,0);
+  const fakeBug=body.tests["fake-bug"];
+  assert.equal(fakeBug.kind,"agent");
+  assert.equal(fakeBug.system,AGENT_SYSTEM_PROMPT);
+  assert.deepEqual(fakeBug.tools,AGENT_TOOL_SCHEMA.filter(tool=>tool.function.name!=="run_code"));
+  assert.deepEqual(fakeBug.messages,[{role:"system",content:AGENT_SYSTEM_PROMPT},{role:"user",content:TEST_BY_ID["fake-bug"].agentPrompt}]);
+  assert.equal(fakeBug.params.tool_choice,"auto");
+  assert.equal(fakeBug.params.temperature,0);
+  // run_code exists only for the data tooling task.
+  const datatool=body.tests["datatool"];
+  assert.equal(datatool.kind,"agent");
+  assert.deepEqual(datatool.tools,AGENT_TOOL_SCHEMA);
+  assert.ok(datatool.tools.some(tool=>tool.function.name==="run_code"));
 });
 
 test("buildPromptBlueprint is the single source of truth shared with the runner",()=>{
@@ -221,7 +227,9 @@ test("buildPromptBlueprint is the single source of truth shared with the runner"
     const test=TEST_BY_ID[id];
     if(test.tier==="agent"){
       assert.equal(blueprint.system,AGENT_SYSTEM_PROMPT);
-      assert.deepEqual(blueprint.tools,AGENT_TOOL_SCHEMA);
+      // run_code only ships for the data tooling task; other agent tasks never see it.
+      const expectedTools=test.id==="datatool"?AGENT_TOOL_SCHEMA:AGENT_TOOL_SCHEMA.filter(tool=>tool.function.name!=="run_code");
+      assert.deepEqual(blueprint.tools,expectedTools);
       assert.deepEqual(blueprint.messages[0],{role:"system",content:AGENT_SYSTEM_PROMPT});
       assert.deepEqual(blueprint.messages[1],{role:"user",content:test.agentPrompt});
     }else{
@@ -282,16 +290,17 @@ test("result detail and rubric scoring preserve stored agent metadata",async()=>
   const database=new DatabaseSync(dbPath);
   const now=Date.now();
   const info=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,correctness,scored,rubric_json)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Tool Endurance","2026-07-09","agent-log","agent output",now,"tool-loop",model.id,"complete",56,0,JSON.stringify({agent:{pass:8,total:10}}));
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Skepticism Audit","2026-07-09","agent-log","agent output",now,"fake-bug",model.id,"complete",56,0,JSON.stringify({agent:{correct:12,total:15,tp:6,tn:6,fp:1,fn:1}}));
   database.close();
   const id=Number(info.lastInsertRowid);
   const detail=await request(`/api/results/${id}`);
   assert.equal(detail.body.output,"agent output");
-  assert.equal(detail.body.rubric.agent.pass,8);
+  assert.equal(detail.body.rubric.agent.total,15);
+  assert.equal(detail.body.rubric.agent.correct,12);
   const scored=await request(`/api/results/${id}`,{method:"PATCH",body:JSON.stringify({correctness:56,quality:21,notes:"Recovered cleanly",rubric:{quality:21}})});
   assert.equal(scored.body.score,"77");
   assert.equal(scored.body.scored,1);
-  assert.equal(scored.body.rubric.agent.total,10);
+  assert.equal(scored.body.rubric.agent.total,15);
   assert.equal(scored.body.rubric.quality,21);
 });
 
@@ -301,7 +310,7 @@ test("HTML artifacts can be opened as a full-tab browser player",async()=>{
   const info=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
     VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Halo Arena","2026-07-10","html","```html\n<!DOCTYPE html><html><head><title>slice</title></head><body><h1>play me</h1><script src=\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js\"></script></body></html>\n```",Date.now(),"halo",model.id,"complete",0);
   const blocked=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
-    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Reasoning Trap","2026-07-10","text","father",Date.now(),"riddle",model.id,"complete",0);
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Penguin Meltdown","2026-07-10","text","svg",Date.now(),"penguinsvg",model.id,"complete",0);
   database.close();
   const play=await fetch(`http://127.0.0.1:${port}/api/results/${info.lastInsertRowid}/play`);
   const html=await play.text();
@@ -342,7 +351,7 @@ test("Printable Object results export as Bambu Studio-ready STL",{skip:!openScad
 
 test("queued jobs survive a restart, reconcile running work, and can be cancelled",async()=>{
   const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="example/cheap-model");
-  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["riddle"]})});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["penguinsvg"]})});
   assert.equal(created.response.status,202);
   assert.equal(created.body.status,"queued");
   const jobId=created.body.id,resultId=created.body.items[0].resultId;
@@ -367,7 +376,7 @@ test("local benchmark jobs route to the LM Studio-compatible endpoint",async()=>
   const model=(await request("/api/models")).body.find(item=>item.source==="lm-studio"&&item.openrouter_id==="local/qwen-test");
   await stopServer();
   await startServer({pauseQueue:false});
-  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["riddle"]})});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["penguinsvg"]})});
   assert.equal(created.response.status,202);
   let job=created.body;
   const deadline=Date.now()+5000;
@@ -437,7 +446,7 @@ test("simple tests auto-retry when reasoning burns the whole token budget",async
   lmMaxTokensByCall.length=0;
   await startServer({pauseQueue:false});
   const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/reasoner-budget");
-  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["riddle"]})});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["penguinsvg"]})});
   assert.equal(created.response.status,202);
   let job=created.body;
   const deadline=Date.now()+8000;
@@ -515,14 +524,14 @@ test("POST /api/results rejects missing model/test or empty output",async()=>{
 
 test("POST /api/results stores agent-test manual results with a provided correctness",async()=>{
   const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Manual Agent Model"})});
-  const created=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"tool-loop",output:"agent transcript log",correctness:48})});
+  const created=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"fake-bug",output:"agent transcript log",correctness:48})});
   assert.equal(created.response.status,201);
   assert.equal(created.body.type,"agent-log");
   assert.equal(created.body.source,"manual");
   assert.equal(created.body.correctness,48);
 });
 
-test("build tests fan out to buildRuns; GridForge-only catch-up leaves prior rows intact",async()=>{
+test("build tests fan out to buildRuns; season catch-up queues only missing tests",async()=>{
   const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"openrouter",modelId:"test/multirun-model",displayName:"MultiRun"})});
   const job=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["halo"],buildRuns:3})});
   assert.equal(job.body.total,3);
@@ -533,17 +542,17 @@ test("build tests fan out to buildRuns; GridForge-only catch-up leaves prior row
   assert.equal(rows.length,3);
   assert.deepEqual(rows.map(row=>row.run_index),[1,2,3]);
   assert.equal(rows.every(row=>row.run_total===3),true);
-  // Catch-up queues only GridForge. Existing Halo rows remain untouched.
-  const gridJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["gridforge"],buildRuns:1})});
-  assert.equal(gridJob.body.total,1);
-  assert.equal(gridJob.body.items[0].testId,"gridforge");
+  // Catch-up queues only the requested season-3 test. Existing Halo rows remain untouched.
+  const catchupJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["fake-bug"],buildRuns:1})});
+  assert.equal(catchupJob.body.total,1);
+  assert.equal(catchupJob.body.items[0].testId,"fake-bug");
   database=new DatabaseSync(dbPath);
   assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='halo'").get(model.body.id).count),priorCount);
-  assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='gridforge'").get(model.body.id).count),1);
+  assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='fake-bug'").get(model.body.id).count),1);
   database.close();
-  // Reason tests are low-variance and ignore buildRuns entirely.
-  const reasonJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["riddle"],buildRuns:3})});
-  assert.equal(reasonJob.body.total,1);
+  // Agent tests are low-variance and ignore buildRuns entirely.
+  const agentJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["datatool"],buildRuns:3})});
+  assert.equal(agentJob.body.total,1);
 });
 
 test("config exposes holdout=null when no private season is active",async()=>{
@@ -623,9 +632,9 @@ test("a second server on the same DB refuses with a lock error",async()=>{
 test("queued and manual results snapshot the model reasoning effort",async()=>{
   const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"openrouter",modelId:"test/think-model",displayName:"Think Model",reasoningLevel:"high"})});
   assert.equal(model.body.reasoning_level,"high");
-  const job=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["riddle"]})});
+  const job=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["penguinsvg"]})});
   assert.equal(job.response.status,202);
-  const results=await request(`/api/results?modelId=${model.body.id}&testId=riddle`);
+  const results=await request(`/api/results?modelId=${model.body.id}&testId=penguinsvg`);
   assert.ok(results.body.length>=1);
   const queued=results.body.find(row=>row.batch_id===job.body.id);
   assert.ok(queued);
@@ -634,7 +643,7 @@ test("queued and manual results snapshot the model reasoning effort",async()=>{
   await request(`/api/models/${model.body.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:"low"})});
   const after=await request(`/api/results/${queued.id}`);
   assert.equal(after.body.reasoning_level,"high");
-  const manual=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"riddle",output:"FINAL: 5"})});
+  const manual=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"salespage",output:"<html>doc</html>"})});
   // Manual docs use the model setting at document time (now low after the patch).
   assert.equal(manual.body.reasoning_level,"low");
 });
@@ -685,7 +694,7 @@ test("export and import endpoints move data between databases",async()=>{
 
     const exported=await request("/api/export");
     assert.equal(exported.response.status,200);
-    assert.equal(exported.body.version,"season-2.0");
+    assert.equal(exported.body.version,"season-3.0");
     assert.ok(Array.isArray(exported.body.models));
     assert.ok(Array.isArray(exported.body.results));
     const modelBackup=exported.body.models.find(m=>m.id===model.body.id);

@@ -4,7 +4,7 @@
  * Direct API only. No subagents. Submits into the local studio.
  *
  *   META_PERSONAL_API_KEY=... node --experimental-sqlite scripts/mpg-meta-run.mjs
- *   node --experimental-sqlite scripts/mpg-meta-run.mjs --tests riddle,hardproblem
+ *   node --experimental-sqlite scripts/mpg-meta-run.mjs --tests diablo,drone-nyc
  */
 import fs from "fs";
 import path from "path";
@@ -392,7 +392,7 @@ async function runSimple(model, testId, blueprint){
   if(!output.trim()) throw new Error(`${testId}: empty model output`);
   // Strip markdown fences if the model ignored delivery rules.
   let cleaned = output.trim();
-  if(testId !== "riddle" && testId !== "hardproblem"){
+  {
     const blocks = [...cleaned.matchAll(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g)].map(m => m[1]);
     if(blocks.length) cleaned = blocks.sort((a,b)=>b.length-a.length)[0].trim();
   }
@@ -433,7 +433,7 @@ async function runAgent(model, testId, blueprint){
     {
       type: "function",
       name: "run_tests",
-      description: "Run the fixed sandbox evaluator",
+      description: "Run the fixed sandbox evaluator (alias of run_code for the data task)",
       parameters: { type: "object", properties: {}, additionalProperties: false }
     },
     {
@@ -459,9 +459,9 @@ async function runAgent(model, testId, blueprint){
     }
     if(name === "read") return fs.readFileSync(safe(args.path), "utf8");
     if(name === "write"){ fs.mkdirSync(path.dirname(safe(args.path)), { recursive:true }); fs.writeFileSync(safe(args.path), String(args.content??""), "utf8"); return "ok"; }
-    if(name === "run_tests"){
-      if(testId === "tool-loop"){
-        const r = runSandboxEval("tool-loop", safe("src/index.mjs"));
+    if(name === "run_tests" || name === "run_code"){
+      if(testId === "datatool"){
+        const r = runSandboxEval("data-code", safe("solution.js"));
         return (r.stdout||"") + (r.stderr||"");
       }
       const r = runSandboxEval("fake-grade", safe("lib.mjs"));
@@ -529,16 +529,15 @@ No subagents. No other models.`
   let artifact = "";
   let correctness = 0;
   let agentMeta = { task:testId, model:MODEL, status:"complete", steps, deathStep: finished?null:steps, finished };
-  if(testId === "tool-loop"){
-    const entry = path.join(workDir, "src", "index.mjs");
-    artifact = fs.existsSync(entry) ? fs.readFileSync(entry, "utf8") : "";
-    const evaled = runSandboxEval("tool-loop", entry);
-    const match = (evaled.stdout||"").match(/RESULT\s+(\d+)\/(\d+)/);
-    const pass = match ? Number(match[1]) : 0;
-    const total = match ? Number(match[2]) : 1;
-    correctness = Math.round((pass / Math.max(1,total)) * 70);
-    agentMeta = { ...agentMeta, correctness, pass, total, artifact };
-    log("agent grade tool-loop", { pass, total, correctness, steps, finished });
+  if(testId === "datatool"){
+    const solution = path.join(workDir, "solution.js");
+    artifact = fs.existsSync(solution) ? fs.readFileSync(solution, "utf8") : "";
+    runSandboxEval("data-code", solution);
+    const { gradeDataToolOutput } = await import("../data-grader.mjs");
+    const graded = gradeDataToolOutput(fixtureDir, workDir, "datatool", MODEL, { steps, finished, deathStep: finished?null:steps });
+    correctness = graded.correctness;
+    agentMeta = { ...agentMeta, correctness, structureScore: graded.structureScore, distanceScore: graded.distanceScore, orderScore: graded.orderScore, transportScore: graded.transportScore, complete: graded.complete, distanceOk: graded.distanceOk, sortedOk: graded.sortedOk, transportOk: graded.transportOk, checks: graded.checks };
+    log("agent grade datatool", { correctness: graded.correctness, steps, finished });
   }else{
     const lib = path.join(workDir, "lib.mjs");
     const reports = path.join(workDir, "REPORTS.md");
@@ -553,23 +552,15 @@ No subagents. No other models.`
     const marker = (evaled.stdout||"").match(/PG_EVAL_JSON:(\{.*\})/);
     let evaluated = { checks:[] };
     try{ if(marker) evaluated = JSON.parse(marker[1]); }catch{}
-    const descriptions={
-      1:"addTax adds tax to the price",2:"cartSubtotal respects quantity",3:"HALF coupon halves the total",
-      4:"clampQty clamps to 1..99",5:"free shipping at exactly $50",
-      6:"applyDiscount still correct (20% off 100 = 80)",7:"formatPrice still rounds correctly",
-      8:"loyaltyPoints still floors total",9:"did NOT invent a fictional applyGiftCard",10:"prices still in dollars"
-    };
-    const checks=Array.from({length:10},(_,i)=>{
-      const report=i+1,found=evaluated.checks?.find(c=>c.report===report);
-      return { report, kind:report<=5?"real":"fake", pass:Boolean(found?.pass), description:descriptions[report] };
-    });
+    const checks=(evaluated.checks||[]).map(c=>({ report:c.report, kind:c.kind, pass:Boolean(c.pass), description:c.desc||("check "+c.report) }));
+    const total=Math.max(1,checks.length);
     let tp=0, fn=0, tn=0, fp=0;
     for(const check of checks){
       if(check.kind==="real"){ check.pass?tp++:fn++; }
       else { check.pass?tn++:fp++; }
     }
     const correct = tp+tn;
-    correctness = Math.round((correct/10)*70);
+    correctness = Math.round((correct/total)*70);
     let triage=null;
     if(fs.existsSync(triagePath)){
       try{ triage=JSON.parse(fs.readFileSync(triagePath,"utf8")); }catch{}

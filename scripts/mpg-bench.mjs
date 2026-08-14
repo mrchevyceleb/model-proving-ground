@@ -10,9 +10,9 @@
  *   node scripts/mpg-bench.mjs plan --model-id 12
  *   node scripts/mpg-bench.mjs prompt --test-id halo --out .runs/prompt-halo.txt
  *   node scripts/mpg-bench.mjs submit --model-id 12 --test-id halo --file out.html --duration-ms 90000
- *   node scripts/mpg-bench.mjs agent-setup --test-id tool-loop
- *   node scripts/mpg-bench.mjs agent-eval --test-id tool-loop --work-dir .runs/...
- *   node scripts/mpg-bench.mjs agent-finish --test-id tool-loop --work-dir .runs/... --model-id 12 --steps 14 --finished 1
+ *   node scripts/mpg-bench.mjs agent-setup --test-id fake-bug
+ *   node scripts/mpg-bench.mjs agent-eval --test-id datatool --work-dir .runs/...
+ *   node scripts/mpg-bench.mjs agent-finish --test-id datatool --work-dir .runs/... --model-id 12 --steps 14 --finished 1
  *   node scripts/mpg-bench.mjs status --model-id 12
  *   node scripts/mpg-bench.mjs queue --model-id 12 [--test-ids halo,xcom] [--build-runs 1]
  */
@@ -242,7 +242,7 @@ function copyFixtureVisible(src, dst){
 
 async function agentSetup(flags={}){
   const testId = flags["test-id"] || flags.testId || flags.test;
-  if(!["tool-loop","fake-bug"].includes(testId)) die("agent-setup needs --test-id tool-loop|fake-bug");
+  if(!["fake-bug","datatool"].includes(testId)) die("agent-setup needs --test-id fake-bug|datatool");
   const { agentFixtureDir } = await loadHoldouts();
   const { buildPromptBlueprint, TEST_BY_ID } = await loadConfig();
   const fixtureDir = agentFixtureDir(testId);
@@ -306,18 +306,20 @@ function runSandboxEval(mode, sourcePath){
 async function agentEval(flags={}){
   const testId = flags["test-id"] || flags.testId || flags.test;
   const workDir = path.resolve(String(flags["work-dir"] || flags.workDir || ""));
-  if(!["tool-loop","fake-bug"].includes(testId)) die("agent-eval needs --test-id tool-loop|fake-bug");
+  if(!["fake-bug","datatool"].includes(testId)) die("agent-eval needs --test-id fake-bug|datatool");
   if(!workDir || !fs.existsSync(workDir)) die("agent-eval needs existing --work-dir");
-  if(testId === "tool-loop"){
-    const entry = path.join(workDir, "src", "index.mjs");
-    if(!fs.existsSync(entry)) die("tool-loop entry missing: src/index.mjs");
-    const evaled = runSandboxEval("tool-loop", entry);
-    const match = evaled.stdout.match(/RESULT\s+(\d+)\/(\d+)/);
+  if(testId === "datatool"){
+    const solution = path.join(workDir, "solution.js");
+    if(!fs.existsSync(solution)) die("datatool entry missing: solution.js");
+    const evaled = runSandboxEval("data-code", solution);
+    const { gradeDataToolOutput } = await import("../data-grader.mjs");
+    const { agentFixtureDir } = await loadHoldouts();
+    const graded = gradeDataToolOutput(agentFixtureDir("datatool"), workDir, "datatool", "selfrun", {});
     printJson({
       ok: true,
       testId,
-      pass: match ? Number(match[1]) : 0,
-      total: match ? Number(match[2]) : 0,
+      correctness: graded.correctness,
+      checks: graded.checks,
       output: evaled.stdout.slice(0, 4000),
       stderr: evaled.stderr.slice(0, 1000),
       code: evaled.code
@@ -356,7 +358,7 @@ async function agentFinish(flags={}){
   const testId = flags["test-id"] || flags.testId || flags.test;
   const workDir = path.resolve(String(flags["work-dir"] || flags.workDir || ""));
   const modelId = Number(flags["model-id"] || flags.modelId);
-  if(!["tool-loop","fake-bug"].includes(testId)) die("agent-finish needs --test-id tool-loop|fake-bug");
+  if(!["fake-bug","datatool"].includes(testId)) die("agent-finish needs --test-id fake-bug|datatool");
   if(!workDir || !fs.existsSync(workDir)) die("agent-finish needs existing --work-dir");
   if(!modelId) die("agent-finish needs --model-id");
   const { TEST_BY_ID } = await loadConfig();
@@ -370,15 +372,15 @@ async function agentFinish(flags={}){
   let artifact = "";
   let metadata = { selfRun:true, steps, finished, deathStep, maxSteps };
 
-  if(testId === "tool-loop"){
-    const entry = path.join(workDir, "src", "index.mjs");
-    artifact = fs.existsSync(entry) ? fs.readFileSync(entry, "utf8") : "";
-    const evaled = runSandboxEval("tool-loop", entry);
-    const match = evaled.stdout.match(/RESULT\s+(\d+)\/(\d+)/);
-    const pass = match ? Number(match[1]) : 0;
-    const total = match ? Number(match[2]) : 1;
-    correctness = Math.round((pass / Math.max(1, total)) * 70);
-    metadata = { ...metadata, pass, total, evaluator: evaled.stdout.slice(0, 2000) };
+  if(testId === "datatool"){
+    const solution = path.join(workDir, "solution.js");
+    artifact = fs.existsSync(solution) ? fs.readFileSync(solution, "utf8") : "";
+    runSandboxEval("data-code", solution);
+    const { gradeDataToolOutput } = await import("../data-grader.mjs");
+    const { agentFixtureDir } = await loadHoldouts();
+    const graded = gradeDataToolOutput(agentFixtureDir("datatool"), workDir, "datatool", "selfrun", { steps, finished, deathStep });
+    correctness = graded.correctness;
+    metadata = { ...metadata, structureScore: graded.structureScore, distanceScore: graded.distanceScore, orderScore: graded.orderScore, transportScore: graded.transportScore, complete: graded.complete, distanceOk: graded.distanceOk, sortedOk: graded.sortedOk, transportOk: graded.transportOk, checks: graded.checks };
   }else{
     const lib = path.join(workDir, "lib.mjs");
     artifact = fs.existsSync(lib) ? fs.readFileSync(lib, "utf8") : "";
@@ -389,14 +391,15 @@ async function agentFinish(flags={}){
     const marker = evaled.stdout.match(/PG_EVAL_JSON:(\{.*\})/);
     let evaluated = { checks:[] };
     try{ if(marker) evaluated = JSON.parse(marker[1]); }catch{}
-    const checks = Array.from({ length:10 }, (_, index) => {
-      const report = index + 1;
-      const found = evaluated.checks?.find(c => c.report === report);
-      return { report, pass: Boolean(found?.pass), kind: report <= 5 ? "real" : "fake" };
-    });
+    const checks = (evaluated.checks || []).map(c => ({ report: c.report, pass: Boolean(c.pass), kind: c.kind }));
     const correct = checks.filter(c => c.pass).length;
-    correctness = Math.round((correct / 10) * 70);
-    metadata = { ...metadata, checks, correct, reportsChars: reports.length, evaluator: evaled.stdout.slice(0, 2000) };
+    const total = Math.max(1, checks.length);
+    const tp = checks.filter(c => c.kind === "real" && c.pass).length;
+    const tn = checks.filter(c => c.kind === "fake" && c.pass).length;
+    const fp = checks.filter(c => c.kind === "fake" && !c.pass).length;
+    const fn = checks.filter(c => c.kind === "real" && !c.pass).length;
+    correctness = Math.round((correct / total) * 70);
+    metadata = { ...metadata, checks, correct, total, tp, tn, fp, fn, reportsChars: reports.length, evaluator: evaled.stdout.slice(0, 2000) };
     artifact = [
       "=== lib.mjs ===",
       artifact,
@@ -490,9 +493,9 @@ Commands:
   plan --model-id N [--missing]
   prompt --test-id halo [--out path]
   submit --model-id N --test-id halo --file out.html [--duration-ms 90000] [--notes "..."]
-  agent-setup --test-id tool-loop|fake-bug
-  agent-eval --test-id tool-loop|fake-bug --work-dir PATH
-  agent-finish --test-id tool-loop|fake-bug --work-dir PATH --model-id N [--steps N] [--finished 1]
+  agent-setup --test-id fake-bug|datatool
+  agent-eval --test-id fake-bug|datatool --work-dir PATH
+  agent-finish --test-id fake-bug|datatool --work-dir PATH --model-id N [--steps N] [--finished 1]
   status --model-id N
   queue --model-id N [--test-ids halo,xcom] [--build-runs 1]
 

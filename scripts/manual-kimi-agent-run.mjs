@@ -3,8 +3,8 @@
  * Run one agent test for Kimi K3 outside the studio queue, then write a fully
  * auto-scored result row into results.db so the dashboard picks it up as latest.
  *
- *   node --experimental-sqlite scripts/manual-kimi-agent-run.mjs tool-loop
  *   node --experimental-sqlite scripts/manual-kimi-agent-run.mjs fake-bug
+ *   node --experimental-sqlite scripts/manual-kimi-agent-run.mjs datatool
  */
 import fs from "fs";
 import os from "os";
@@ -40,8 +40,8 @@ try{
 const task = process.argv[2];
 // Roster id (studio / results.db), API model id (provider), optional endpoint + reasoning.
 // Examples:
-//   tool-loop moonshotai/kimi-k3 xhigh
-//   tool-loop moonshotai/kimi-k3 xhigh --api-model kimi-k3 --endpoint https://api.moonshot.ai/v1/chat/completions
+//   fake-bug moonshotai/kimi-k3 xhigh
+//   datatool moonshotai/kimi-k3 xhigh --api-model kimi-k3 --endpoint https://api.moonshot.ai/v1/chat/completions
 const positional = process.argv.slice(2).filter(a=>!a.startsWith("--"));
 function flag(name, def=null){ const i=process.argv.indexOf("--"+name); return i>=0 ? process.argv[i+1] : def; }
 const rosterModelId = positional[1] || "moonshotai/kimi-k3";
@@ -49,8 +49,8 @@ const reasoning = positional[2] || "xhigh";
 const apiModelId = flag("api-model", rosterModelId);
 const endpoint = flag("endpoint", process.env.PG_MODEL_ENDPOINT || null);
 
-if(!["tool-loop","fake-bug"].includes(task)){
-  console.error("Usage: node --experimental-sqlite scripts/manual-kimi-agent-run.mjs <tool-loop|fake-bug> [roster-model] [reasoning] [--api-model id] [--endpoint url]");
+if(!["fake-bug","datatool"].includes(task)){
+  console.error("Usage: node --experimental-sqlite scripts/manual-kimi-agent-run.mjs <fake-bug|datatool> [roster-model] [reasoning] [--api-model id] [--endpoint url]");
   process.exit(1);
 }
 
@@ -117,8 +117,8 @@ function runAgent(){
 const { output, result, durationMs } = await runAgent();
 const metadata = result;
 const rateLimited = /HTTP\s*429|rate-limited upstream/i.test(output);
-const neverWrote = task === "tool-loop"
-  ? Number(result.pass || 0) <= 2 && !/\[step \d+\] write_file/i.test(output)
+const neverWrote = task === "datatool"
+  ? !/\[step \d+\] write_file/i.test(output) && !result.checks?.some(check => Number(check.got) > 0)
   : !/\[step \d+\] write_file/i.test(output) && !result.triage;
 // A pure 429 death is infrastructure, not capability. Store it as error so it cannot
 // rank as the official score (fake-bug otherwise free-scores 35/70 from untouched fakes).
@@ -155,7 +155,6 @@ const now = Date.now();
 const rubric = {
   agent: { ...metadata, correctness: auto.correctness },
   autoQuality: auto.autoQuality,
-  ...(task === "tool-loop" ? { toolLoopGraderVersion: "tool-loop-baseline-v1" } : {}),
   manualIngest: true,
   note: "Ingested via scripts/manual-kimi-agent-run.mjs after studio rate-limit/timeout failures"
 };
@@ -206,7 +205,7 @@ console.log(`  quality     : ${auto.quality}/30`);
 console.log(`  score       : ${auto.score}/100`);
 console.log(`  duration    : ${Math.round(durationMs/1000)}s`);
 console.log(`  finish      : ${result.finished ? "done" : "step_limit"}`);
-if(task === "tool-loop") console.log(`  pass        : ${result.pass}/${result.total}`);
-if(task === "fake-bug") console.log(`  decisions   : ${result.correct}/10 (TP ${result.tp} TN ${result.tn} FP ${result.fp} FN ${result.fn})`);
+if(task === "datatool") console.log(`  buckets     : ${result.structureScore||0}/${result.distanceScore||0}/${result.orderScore||0}/${result.transportScore||0}`);
+if(task === "fake-bug") console.log(`  decisions   : ${result.correct}/${result.total||15} (TP ${result.tp} TN ${result.tn} FP ${result.fp} FN ${result.fn})`);
 
 db.close();

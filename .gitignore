@@ -21,3 +21,6 @@ test-results/
 
 # Local Supabase CLI scratch (project link state, not migrations/functions)
 supabase/
+
+# Pi subagent artifacts
+.pi-subagents/

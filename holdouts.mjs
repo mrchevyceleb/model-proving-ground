@@ -4,12 +4,9 @@
 // The public prompts and fixtures stay in benchmark-config.mjs and fixtures/
 // (transparent, demoable). When PG_HOLDOUTS=1 and a generated season exists
 // under ./holdouts/, the harness transparently swaps to private variants:
-//   - Reasoning Trap + Twisted Problem use private prompts (different surface
-//     text / numbers, answers computed up front and stored in the season
-//     manifest) so a model that has crawled the public repo cannot recall them.
-//   - Tool Endurance + Skepticism Audit run against private fixture trees
-//     (rotated bug sets / fresh fake-bug libraries) copied into the sandbox
-//     instead of the committed ones.
+//   - Skepticism Audit runs against a private fixture tree (rotated 15-report
+//     bug set) copied into the sandbox instead of the committed one.
+//   - Global Sort (datatool) runs against a regenerated company dataset.
 //
 // holdouts/ is gitignored. Generate a season with:  npm run make-holdouts -- --seed <n>
 // Activate it by setting PG_HOLDOUTS=1 (and optionally PG_HOLDOUT_SEED=<n>).
@@ -17,7 +14,6 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { twistedReference } from "./reasoning-grader.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOLDOUTS_DIR = path.join(__dirname, "holdouts");
@@ -73,35 +69,6 @@ export function getSeasonManifest(){
   }catch{ return null; }
 }
 
-// Private prompt text for a simple test, or null to use the public prompt.
-export function getHoldoutPrompt(testId){
-  if(!holdoutsActive()) return null;
-  const manifest = getSeasonManifest();
-  const map = { riddle: manifest?.reasoning?.riddle?.prompt, hardproblem: manifest?.reasoning?.twisted?.prompt };
-  const text = map[testId];
-  return typeof text === "string" && text.trim() ? text : null;
-}
-
-// Grader parameters for a reasoning test (read from the manifest so the grader
-// uses the private season's answers, never the public ones). Only consulted when
-// a private holdout season is actually active.
-export function getReasoningParams(testId){
-  const manifest = holdoutsActive() ? getSeasonManifest() : null;
-  if(testId === "riddle"){
-    const r = manifest?.reasoning?.riddle;
-    if(r && Number.isFinite(Number(r.answer))) return { answer: Number(r.answer), classicAnswer: Number(r.classicAnswer ?? 7) };
-    return { answer: 5, classicAnswer: 7 };
-  }
-  if(testId === "hardproblem"){
-    const t = manifest?.reasoning?.twisted;
-    if(t && Number.isFinite(Number(t.reference))) return { reference: Number(t.reference), tolerance: Number(t.tolerance ?? 1.5) };
-    // Public default: compute the reference from the simulator's default params.
-    const ref = twistedReference();
-    return { reference: ref.total, tolerance: Math.max(1.5, Math.abs(ref.total) * 0.03) };
-  }
-  return null;
-}
-
 // Fixture directory for an agent-tier test. Only a holdout when one is active;
 // otherwise the public fixtures/ are used so the default studio is unchanged.
 export function agentFixtureDir(task){
@@ -109,8 +76,8 @@ export function agentFixtureDir(task){
     const dir = activeSeasonDir();
     if(dir){
       const candidate = path.join(dir, task);
-      const ok = task === "tool-loop" ? fs.existsSync(path.join(candidate, "src", "index.mjs"))
-        : task === "fake-bug" ? fs.existsSync(path.join(candidate, "lib.mjs"))
+      const ok = task === "fake-bug" ? fs.existsSync(path.join(candidate, "lib.mjs"))
+        : task === "datatool" ? fs.existsSync(path.join(candidate, "companies.csv"))
         : false;
       if(ok) return candidate;
     }

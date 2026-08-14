@@ -18,13 +18,13 @@ Do not change the lineup without Matt asking.
 | 2 | Tactical Grid | simple | Three.js tactics vertical slice: turn state, LOS, cover, hit probability, enemy AI |
 | 3 | Printable Object | simple | CAD reasoning, character form, manifold geometry, printability |
 | 4 | Sales Page | simple | Frontend design craft, custom SVG, interactive ROI calculator |
-| 5 | Reasoning Trap | simple | Careful reading versus pattern matching |
-| 6 | Twisted Problem | simple | Modeling versus memorized shortcuts |
-| 7 | Tool Endurance | agent | Multi-file repo navigation, tool endurance, recovery, and goal retention |
-| 8 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy |
-| 9 | GridForge | simple | Greenfield spreadsheet engineering: parser, dependency graph, cycles, recalculation, visual auditability |
+| 5 | Diablo Arena | simple | Three.js isometric ARPG slice: resource economy, cooldowns, evade, potions, loot rarity, pack AI |
+| 6 | Fifth Avenue Drone | simple | Three.js first-person flight: procedural Manhattan canyon, real landmark order, fog and depth |
+| 7 | Penguin Meltdown | simple | Inline SVG animation craft: timed storyboard, moving background, path/expression change |
+| 8 | Global Sort | agent | Data tooling: 2,000-row haversine distance sort from Philadelphia via sandboxed code execution |
+| 9 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy (15 reports, subtler fakes) |
 
-Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is a difficulty-weighted average of scored tests (Print ×4, Halo/XCOM ×3, Grid/Sales ×2, Tools/Triage/Reason ×1), recomputed live from existing per-test scores. Season 2 carries forward prior test results; existing models only need a GridForge result added. The canonical definitions and prompts live in `benchmark-config.mjs`.
+Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is a difficulty-weighted average of scored tests (Print ×4, Halo/XCOM/Diablo ×3, Drone/Data/Sales ×2, Penguin/Triage ×1), recomputed live from existing per-test scores. Season 3 carries forward Halo/XCOM/Print/Sales results; existing models only need the five new-or-changed tests (Diablo, Drone, Penguin, Global Sort, and the harder 15-report Skepticism Audit) re-run via the season catch-up. The canonical definitions and prompts live in `benchmark-config.mjs`.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The lead
 - **`benchmark-config.mjs`**: source of truth for all nine tests.
 - **`agent-runner.mjs`**: file-tool loop for the two agent tests, with hidden fixture graders and machine-readable results.
 - **`sandbox-evaluator.mjs`**: memory-capped VM evaluator. Model-authored modules receive no process, filesystem, network, import, dynamic-code, or shell access.
-- **`fixtures/`**: tool-loop and fake-bug sandboxes. Underscore-prefixed files are hidden from models.
+- **`fixtures/`**: fake-bug and datatool sandboxes. Underscore-prefixed files are hidden from models. `fixtures/tool-loop/` is retired from the battery but kept for the evaluator security tests.
 - **`tests/`**: server and API integration checks.
 - **`results.db`**: gitignored local results, model roster, outputs, metadata, scores, and agent evidence.
 
@@ -42,7 +42,7 @@ Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The lead
 - Studio: `npm start` or double-click `start.bat`
 - Syntax: `npm run check`
 - API tests: `npm test`
-- Direct agent runner: `node agent-runner.mjs tool-loop --model provider/model-id`
+- Direct agent runner: `node agent-runner.mjs fake-bug --model provider/model-id`
 
 For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshots and `.playwright-mcp/` artifacts after testing.
 
@@ -52,7 +52,7 @@ For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshot
 
 ## Sandbox security
 
-Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. Halo Arena and Tactical Grid may load the pinned Three.js build from `cdn.jsdelivr.net` via `script-src` only; do not open `connect-src` or allow arbitrary CDNs.
+Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. Halo Arena, Tactical Grid, Diablo Arena, and Fifth Avenue Drone may load the pinned Three.js build from `cdn.jsdelivr.net` via `script-src` only; do not open `connect-src` or allow arbitrary CDNs. Global Sort executes model code in the restricted VM (`data-code` mode): the canonical CSV is injected as a string, writes are harvested through a jailed `out` object, and the grader recomputes gold from the canonical fixture, never the sandbox copy.
 
 The agent runner exposes no arbitrary command tool. File tools resolve paths inside the copied fixture, child environments are allowlisted, and submitted JavaScript executes in the restricted VM evaluator. Keep the boundary and its security tests intact. A separate VM/container remains appropriate when intentionally testing hostile models because `node:vm` is not a formal operating-system sandbox.
 

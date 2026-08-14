@@ -55,9 +55,9 @@ test("json backup downloads and imports", async ({ page }) => {
 
   // Test import by mocking the file picker with a minimal backup
   const minimalBackup = {
-    version: "season-2.0",
+    version: "season-3.0",
     models: [{ id: 1, openrouter_id: "manual/test-import", display_name: "Imported", provider: "Test", color: "#8b7cff", created: Date.now(), sort_order: 0, archived: 0, source: "manual" }],
-    results: [{ id: 1, model: "Imported", test: "Halo Arena", score: "70", corr: "50", qual: "20", date: "2026-07-18", notes: "", type: "html", output: "<html>import</html>", created: Date.now(), test_id: "halo", model_id: 1, status: "complete", correctness: 50, quality: 20, scored: 1, duration_ms: null, error: null, finish_reason: null, usage_json: null, rubric_json: null, batch_id: null, started: Date.now(), completed: Date.now(), benchmark_version: "season-2.0", source: "manual", run_index: 1, run_total: 1, reasoning_level: null }]
+    results: [{ id: 1, model: "Imported", test: "Halo Arena", score: "70", corr: "50", qual: "20", date: "2026-07-18", notes: "", type: "html", output: "<html>import</html>", created: Date.now(), test_id: "halo", model_id: 1, status: "complete", correctness: 50, quality: 20, scored: 1, duration_ms: null, error: null, finish_reason: null, usage_json: null, rubric_json: null, batch_id: null, started: Date.now(), completed: Date.now(), benchmark_version: "season-3.0", source: "manual", run_index: 1, run_total: 1, reasoning_level: null }]
   };
   const backupFile = path.join(tmpDir, "import.json");
   fs.writeFileSync(backupFile, JSON.stringify(minimalBackup));

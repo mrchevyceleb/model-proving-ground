@@ -10,8 +10,8 @@ import { createHash, randomUUID } from "crypto";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
-import { gradeRiddle, gradeTwisted, finalizeAutoScore } from "./reasoning-grader.mjs";
-import { getHoldoutPrompt, getReasoningParams, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
+import { finalizeAutoScore } from "./reasoning-grader.mjs";
+import { holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 import { initSupabaseSync } from "./supabase-sync.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -245,8 +245,7 @@ function migrateLegacyResults(){
   const aliases=new Map(TESTS.flatMap(test=>[[test.name,test.id],[test.shortName,test.id]]));
   for(const[name,id]of Object.entries({
     "Halo clone":"halo","XCOM clone":"xcom","3D-printable model":"print3d",
-    "Reasoning trap (riddle)":"riddle","Twisted hard problem":"hardproblem",
-    "Long tool loop":"tool-loop","Fake-bug triage":"fake-bug"
+    "Fake-bug triage":"fake-bug"
   })) aliases.set(name,id);
   const rows=db.prepare("SELECT * FROM results WHERE model_id IS NULL OR test_id IS NULL").all();
   if(!rows.length) return;
@@ -280,69 +279,6 @@ function migrateLegacyResults(){
   }catch(error){ db.exec("ROLLBACK");throw error; }
 }
 migrateLegacyResults();
-// Regrade every completed Reason result with the current deterministic grader so
-// Season 1 carry-forward rows are comparable to new Season 2 runs. Tool-loop rows
-// also regrade when the progress-over-baseline formula version advances.
-const REASON_GRADER_VERSION="season-2-reason-v3";
-const TOOL_LOOP_GRADER_VERSION="tool-loop-baseline-v1";
-function backfillAutoScores(){
-  const rows=db.prepare(`SELECT id,test_id,output,correctness,quality,scored,rubric_json,status
-    FROM results WHERE status='complete' AND (
-      (test_id IN ('riddle','hardproblem') AND output IS NOT NULL AND output!='')
-      OR (test_id IN ('tool-loop','fake-bug') AND (scored=0 OR test_id='tool-loop'))
-    )`).all();
-  if(!rows.length) return 0;
-  let updated=0;
-  db.exec("BEGIN IMMEDIATE");
-  try{
-    for(const row of rows){
-      const test=TEST_BY_ID[row.test_id];
-      if(!test) continue;
-      let correctness=Number.isFinite(Number(row.correctness))?Number(row.correctness):null;
-      let checks=null;
-      let metadata=null;
-      const rubric=parseJson(row.rubric_json,{})||{};
-      if(test.grader && row.output){
-        // Idempotent: skip rows already stamped with the current grader version.
-        if(rubric.graderVersion===REASON_GRADER_VERSION && row.scored) continue;
-        const graded=gradeReasoningOutput(test, row.output);
-        if(graded){
-          correctness=graded.correctness;
-          checks=graded.checks;
-          rubric.reasoning=graded;
-          rubric.graderVersion=REASON_GRADER_VERSION;
-        }
-      }
-      if(test.tier==="agent"){
-        metadata=rubric.agent||null;
-        if(row.test_id==="tool-loop"){
-          // Re-run only when the baseline formula is missing or outdated.
-          if(rubric.toolLoopGraderVersion===TOOL_LOOP_GRADER_VERSION && row.scored && metadata) continue;
-        }else if(row.scored){
-          continue;
-        }
-        if(!Number.isFinite(correctness) && metadata && Number.isFinite(Number(metadata.correctness))){
-          correctness=Number(metadata.correctness);
-        }
-      }
-      const auto=buildAutoScore(test,{ correctness, checks, metadata });
-      if(!auto) continue;
-      rubric.autoQuality=auto.autoQuality;
-      if(row.test_id==="tool-loop"){
-        rubric.toolLoopGraderVersion=TOOL_LOOP_GRADER_VERSION;
-        if(metadata && typeof metadata==="object"){
-          metadata={ ...metadata, correctness:auto.correctness };
-          rubric.agent=metadata;
-        }
-      }
-      db.prepare(`UPDATE results SET correctness=?,corr=?,quality=?,qual=?,score=?,scored=1,rubric_json=?,benchmark_version=CASE WHEN test_id IN ('riddle','hardproblem') THEN ? ELSE benchmark_version END WHERE id=?`)
-        .run(auto.correctness,String(auto.correctness),auto.quality,String(auto.quality),String(auto.score),JSON.stringify(rubric),BENCHMARK_VERSION,row.id);
-      updated++;
-    }
-    db.exec("COMMIT");
-  }catch(error){ db.exec("ROLLBACK"); throw error; }
-  return updated;
-}
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_test ON results(model_id,test_id,created DESC)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_job_items_job_position ON job_items(job_id,position)");
@@ -1102,8 +1038,7 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
   const controller=new AbortController();
   if(jobId) trackController(jobId, controller);
   const baseMessages = (() => {
-    const holdoutPrompt = getHoldoutPrompt(test.id);
-    return holdoutPrompt ? [{ role:"user", content:holdoutPrompt }] : buildPromptBlueprint(test.id).messages;
+    return buildPromptBlueprint(test.id).messages;
   })();
   const nudge=REASONING_RETRY_NUDGE[test.category]||REASONING_RETRY_NUDGE.Build;
   const maxProviderAttempts=1+PROVIDER_RETRY_LIMIT;
@@ -1316,30 +1251,12 @@ function runAgentTest(model, test, onProgress, jobId=null){
   });
 }
 
-function gradeReasoningOutput(test, output){
-  // Auto-grade the two Reason tests. Returns {correctness, checks} or null.
-  try{
-    if(test.grader==="riddle"){
-      const g=gradeRiddle(output, getReasoningParams("riddle"));
-      return { correctness:g.correctness, checks:g.checks };
-    }
-    if(test.grader==="twisted"){
-      const g=gradeTwisted(output, getReasoningParams("hardproblem"));
-      return { correctness:g.correctness, checks:g.checks };
-    }
-  }catch(error){ console.error("reasoning grader error:", error.message); }
-  return null;
-}
 // Reason + Agent tests are fully auto-scored (correctness 0-70 + quality 0-30).
-const AUTO_SCORE_TEST_IDS=new Set(["riddle","hardproblem","tool-loop","fake-bug"]);
+const AUTO_SCORE_TEST_IDS=new Set(["fake-bug","datatool"]);
 function buildAutoScore(test, { correctness=null, checks=null, metadata=null }={}){
   if(!AUTO_SCORE_TEST_IDS.has(test.id) || !Number.isFinite(Number(correctness))) return null;
   return finalizeAutoScore({ testId:test.id, correctness, checks, metadata });
 }
-try{
-  const backfilled=backfillAutoScores();
-  if(backfilled) console.log(`  Auto-scored ${backfilled} pending Reason/Agent result(s).`);
-}catch(error){ console.error("auto-score backfill failed:", error.message); }
 
 const TERMINAL_ITEM_STATUSES=new Set(["complete","error","cancelled"]);
 function refreshJobCounts(job){
@@ -1388,23 +1305,17 @@ async function processJob(job){
       const result=item.test.tier==="agent"
         ?await runAgentTest(item.model,item.test,onProgress,job.id)
         :await runSimpleTest(item.model,item.test,onProgress,job.id);
-      // Reason + Agent tests are fully auto-scored (correctness + quality).
-      const reasoningGrade=item.test.grader && result.output ? gradeReasoningOutput(item.test, result.output) : null;
-      let correctness=Number.isFinite(result.correctness)?result.correctness:(reasoningGrade?reasoningGrade.correctness:null);
+      // Agent tests are fully auto-scored (correctness + quality).
+      let correctness=Number.isFinite(result.correctness)?result.correctness:null;
       const autoScore=buildAutoScore(item.test,{
         correctness,
-        checks:reasoningGrade?.checks||null,
+        checks:null,
         metadata:result.metadata||null
       });
       if(autoScore) correctness=autoScore.correctness;
       item.status="complete";item.completed=Date.now();
       const runRubric=result.metadata?{agent:{...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})}}:{};
-      if(reasoningGrade){
-        runRubric.reasoning=reasoningGrade;
-        runRubric.graderVersion=REASON_GRADER_VERSION;
-      }
       if(autoScore) runRubric.autoQuality=autoScore.autoQuality;
-      if(item.test.id==="tool-loop") runRubric.toolLoopGraderVersion=TOOL_LOOP_GRADER_VERSION;
       if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
       if(result.attempts>1) runRubric.attempts=result.attempts;
       if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
@@ -1509,8 +1420,7 @@ async function handleApi(req,res,url){
       const blueprints = {};
       for(const test of TESTS){
         const bp = buildPromptBlueprint(test.id);
-        const holdoutPrompt = getHoldoutPrompt(test.id);
-        if(holdoutPrompt && bp.kind==="simple") bp.messages = [{ role:"user", content:holdoutPrompt }];
+
         blueprints[test.id] = bp;
       }
       return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints, holdout: holdoutsActive() ? activeSeasonMeta() : null });
@@ -1774,20 +1684,11 @@ async function handleApi(req,res,url){
       const notes=String(body.notes||"").slice(0,4000);
       const rubric={};
       if(body.agentMeta && typeof body.agentMeta==="object") rubric.agent=body.agentMeta;
-      // Auto-grade Reason tests on document/self-run submit so Pi entries score immediately.
+      // Auto-grade agent tests on document/self-run submit so Pi entries score immediately.
       const wantAuto=body.autoScore!==false;
-      let reasoningGrade=null;
-      if(wantAuto && test.grader && output){
-        reasoningGrade=gradeReasoningOutput(test, output);
-        if(reasoningGrade){
-          correctness=reasoningGrade.correctness;
-          rubric.reasoning=reasoningGrade;
-          rubric.graderVersion=REASON_GRADER_VERSION;
-        }
-      }
       const auto=wantAuto ? buildAutoScore(test,{
         correctness,
-        checks:reasoningGrade?.checks||null,
+        checks:null,
         metadata:rubric.agent||null
       }) : null;
       if(auto){

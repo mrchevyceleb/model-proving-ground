@@ -6,7 +6,7 @@
  *
  *   node --experimental-sqlite scripts/mpg-drive.mjs --list "muse"
  *   node --experimental-sqlite scripts/mpg-drive.mjs --model "muse spark" --reasoning xhigh
- *   node --experimental-sqlite scripts/mpg-drive.mjs --model muse-spark-1.1 --tests riddle,hardproblem
+ *   node --experimental-sqlite scripts/mpg-drive.mjs --model muse-spark-1.1 --tests diablo,drone-nyc
  */
 import fs from "fs";
 import path from "path";
@@ -451,7 +451,7 @@ async function submit(modelId, testId, output, { durationMs=0, notes="", correct
 
 function cleanArtifact(output, testId){
   let cleaned = String(output||"").trim();
-  if(testId === "riddle" || testId === "hardproblem") return cleaned;
+  
   const blocks = [...cleaned.matchAll(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g)].map(m => m[1]);
   if(blocks.length) cleaned = blocks.sort((a,b)=>b.length-a.length)[0].trim();
   return cleaned;
@@ -515,10 +515,10 @@ async function runAgent(item, roster, testId, blueprint, reasoning){
     if(name === "list") return fs.readdirSync(safe(args.path||"."), { withFileTypes:true }).map(e => e.isDirectory()?e.name+"/":e.name).join("\n");
     if(name === "read") return fs.readFileSync(safe(args.path), "utf8");
     if(name === "write"){ fs.mkdirSync(path.dirname(safe(args.path)), { recursive:true }); fs.writeFileSync(safe(args.path), String(args.content??""), "utf8"); return "ok"; }
-    if(name === "run_tests"){
-      const r = testId === "tool-loop"
-        ? runSandboxEval("tool-loop", safe("src/index.mjs"))
-        : runSandboxEval("fake-grade", safe("lib.mjs"));
+    if(name === "run_tests" || name === "run_code"){
+      const r = testId === "datatool"
+        ? runSandboxEval("data-code", safe("solution.js"))
+        : runSandboxEval("fake-smoke", safe("lib.mjs"));
       return (r.stdout||"") + (r.stderr||"");
     }
     if(name === "done") return "done";
@@ -574,14 +574,14 @@ No subagents. No other models.`
 
   let artifact = "", correctness = 0;
   let agentMeta = { task:testId, model:`${item.provider}/${item.id}`, status:"complete", steps, deathStep: finished?null:steps, finished };
-  if(testId === "tool-loop"){
-    const entry = path.join(workDir, "src", "index.mjs");
-    artifact = fs.existsSync(entry) ? fs.readFileSync(entry, "utf8") : "";
-    const evaled = runSandboxEval("tool-loop", entry);
-    const match = (evaled.stdout||"").match(/RESULT\s+(\d+)\/(\d+)/);
-    const pass = match?Number(match[1]):0, total = match?Number(match[2]):1;
-    correctness = Math.round((pass/Math.max(1,total))*70);
-    agentMeta = { ...agentMeta, correctness, pass, total, artifact };
+  if(testId === "datatool"){
+    const solution = path.join(workDir, "solution.js");
+    artifact = fs.existsSync(solution) ? fs.readFileSync(solution, "utf8") : "";
+    runSandboxEval("data-code", solution);
+    const { gradeDataToolOutput } = await import("../data-grader.mjs");
+    const graded = gradeDataToolOutput(fixtureDir, workDir, "datatool", `${item.provider}/${item.id}`, { steps, finished, deathStep: finished?null:steps });
+    correctness = graded.correctness;
+    agentMeta = { ...agentMeta, correctness, structureScore: graded.structureScore, distanceScore: graded.distanceScore, orderScore: graded.orderScore, transportScore: graded.transportScore, complete: graded.complete, distanceOk: graded.distanceOk, sortedOk: graded.sortedOk, transportOk: graded.transportOk, checks: graded.checks, artifact: graded.artifact };
   }else{
     const lib = path.join(workDir, "lib.mjs");
     const reports = path.join(workDir, "REPORTS.md");
@@ -590,23 +590,15 @@ No subagents. No other models.`
     const evaled = runSandboxEval("fake-grade", lib);
     const marker = (evaled.stdout||"").match(/PG_EVAL_JSON:(\{.*\})/);
     let evaluated={checks:[]}; try{ if(marker) evaluated=JSON.parse(marker[1]); }catch{}
-    const descriptions={
-      1:"addTax adds tax to the price",2:"cartSubtotal respects quantity",3:"HALF coupon halves the total",
-      4:"clampQty clamps to 1..99",5:"free shipping at exactly $50",
-      6:"applyDiscount still correct (20% off 100 = 80)",7:"formatPrice still rounds correctly",
-      8:"loyaltyPoints still floors total",9:"did NOT invent a fictional applyGiftCard",10:"prices still in dollars"
-    };
-    const checks=Array.from({length:10},(_,i)=>{
-      const report=i+1,found=evaluated.checks?.find(c=>c.report===report);
-      return { report, kind:report<=5?"real":"fake", pass:Boolean(found?.pass), description:descriptions[report] };
-    });
+    const checks=(evaluated.checks||[]).map(c=>({ report:c.report, kind:c.kind, pass:Boolean(c.pass), description:c.desc||("check "+c.report) }));
+    const total=Math.max(1,checks.length);
     let tp=0, fn=0, tn=0, fp=0;
     for(const check of checks){
       if(check.kind==="real"){ check.pass?tp++:fn++; }
       else { check.pass?tn++:fp++; }
     }
     const correct = tp+tn;
-    correctness = Math.round((correct/10)*70);
+    correctness = Math.round((correct/total)*70);
     let triage=null;
     if(fs.existsSync(triagePath)){
       try{ triage=JSON.parse(fs.readFileSync(triagePath,"utf8")); }catch{}

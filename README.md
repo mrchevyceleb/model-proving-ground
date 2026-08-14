@@ -53,7 +53,7 @@ If startup says the DB is locked, stop the studio on the other machine (`npx --y
 1. Select **+** beside Model roster.
 2. Choose **OpenRouter catalog** for hosted models, or **LM Studio local** to discover models available in LM Studio.
 3. Select the model in the left sidebar. For local models, make sure the model is loaded in LM Studio before running it.
-4. Run one test, or choose **Run all 9 tests**. Existing Season 1 models can use **Run GridForge only** so tests 1–8 are not repeated.
+4. Run one test, or choose **Run all 9 tests**. Models with prior-season results can use the season catch-up so carried tests are not repeated.
 5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart.
 6. Open completed test cards to inspect artifacts and apply the 70/30 scorecard.
 7. Mark two or more models for **Compare** to see score shapes and outputs side by side.
@@ -88,11 +88,11 @@ npm run drive -- --model "muse spark" --reasoning xhigh
 | 2 | Tactical Grid | Simple | Three.js tactics vertical slice: turns, LOS, cover, hit %, enemy AI |
 | 3 | Printable Object | Simple | CAD reasoning, TARDIS character form, manifold geometry, printability, real-world phone fit |
 | 4 | Sales Page | Simple | Frontend design craft, custom SVG illustration, interactive ROI calculator |
-| 5 | Reasoning Trap | Simple | Careful reading versus memorized pattern completion |
-| 6 | Twisted Problem | Simple | Mathematical modeling versus recalled shortcuts |
-| 7 | Tool Endurance | Agent | Multi-file repo navigation, tool use, recovery, and goal retention |
-| 8 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy |
-| 9 | GridForge | Simple | Spreadsheet parser, formulas, dependency graph, cycle detection, recalculation, and live visualization |
+| 5 | Diablo Arena | Simple | Three.js isometric ARPG slice: resource economy, cooldowns, evade, potions, rarity loot, pack AI |
+| 6 | Fifth Avenue Drone | Simple | Three.js first-person drone flight up a procedural Fifth Avenue with landmarks in real order |
+| 7 | Penguin Meltdown | Simple | Inline SVG animation: timed three-phase storyboard, moving background, expression change |
+| 8 | Global Sort | Agent | Data tooling: order 2,000 world companies by exact Philadelphia distance via sandboxed code execution |
+| 9 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy across 15 subtler reports |
 
 The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs).
 
@@ -103,7 +103,7 @@ Every test uses the same 0 to 100 structure:
 - **Correctness, 0 to 70:** objective requirements and behavior
 - **Quality, 0 to 30:** craft, rigor, recovery, clarity, and polish
 
-The two Reason and two Agent tests are fully auto-scored from deterministic graders and telemetry. Build artifacts use the visible 70/30 rubric. A model receives an official Season 2 leaderboard average only when all nine tests are scored. Prior results carry forward, so existing models only need GridForge run and scored.
+The two Agent tests are fully auto-scored from deterministic graders and telemetry. Build artifacts use the visible 70/30 rubric. A model receives an official Season 3 leaderboard average only when all nine tests are scored. Halo/XCOM/Print/Sales results carry forward from Season 2; the five new-or-changed tests are queued by the season catch-up.
 
 ## Views
 

@@ -1,0 +1,16 @@
+{
+  "origin": { "lat": 39.9526, "lon": -75.1652, "label": "Philadelphia, PA" },
+  "earthRadiusMiles": 3958.8,
+  "distanceTolerancePct": 0.005,
+  "distanceToleranceAbsMiles": 2,
+  "policy": {
+    "carMaxMiles": 3000,
+    "boatMaxMiles": 2500
+  },
+  "scoring": {
+    "structure": 15,
+    "distances": 15,
+    "order": 25,
+    "transport": 15
+  }
+}
