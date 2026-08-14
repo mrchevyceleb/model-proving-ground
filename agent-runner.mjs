@@ -311,6 +311,7 @@ async function main(){
   let step = 0, finished = false, deathStep = null;
   let idleStall = 0;       // consecutive turns with no tool calls
   let wroteOnce = false;   // has the model attempted any write_file yet?
+  let liveSteps = 0;       // steps where the model actually responded
 
   while(step < MAX_STEPS && !finished){
     step++;
@@ -329,6 +330,7 @@ async function main(){
       continue;
     }
     if(emptyRetries) console.log(`[step ${step}] recovered after ${emptyRetries} empty-provider retr${emptyRetries===1?"y":"ies"}`);
+    liveSteps++;
     // Keep the full provider message (incl. reasoning_details) so Gemini encrypted
     // reasoning can continue across tool turns.
     messages.push(msg);
@@ -372,6 +374,14 @@ async function main(){
     }
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
+
+  if(deathStep && liveSteps===0){
+    // Dead key / wrong endpoint / hard outage: the model never answered once.
+    // Grading an untouched fixture would mint a fake baseline score, so fail loudly.
+    console.error("MODEL UNREACHABLE: every step failed before any model response; refusing to grade an empty session.");
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error:"No successful model response (all steps failed at the provider)",steps,deathStep,finished,usage}));
+    process.exit(1);
+  }
 
   console.log("\n==================== GRADE ====================");
   if(task === "datatool") return gradeDataTool(step, deathStep, finished);
