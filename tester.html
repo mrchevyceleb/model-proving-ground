@@ -43,6 +43,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .nav-btn span{display:block;font-size:17px;margin-bottom:4px}
 .nav-btn:hover{background:var(--panel-2);color:var(--ink);transform:translateY(-2px)}
 .nav-btn.active{background:var(--ink);color:#111018;border-color:var(--ink);font-weight:800}
+.nav-compare-row{position:relative}
+.nav-compare-count{position:absolute;top:-5px;right:-5px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--acid);color:#101014;font:800 10px var(--mono);display:flex;align-items:center;justify-content:center;pointer-events:none}
+.nav-compare-count[hidden],.nav-compare-clear[hidden]{display:none!important}
+.nav-compare-clear{position:absolute;right:2px;bottom:2px;border:0;background:transparent;color:var(--muted);cursor:pointer;font:12px var(--mono);padding:2px 4px;border-radius:6px;line-height:1}
+.nav-compare-clear:hover{color:var(--bad);background:rgba(255,108,108,.12)}
 .roster-head{padding:17px 16px 10px;display:flex;align-items:center;justify-content:space-between}
 .eyebrow{font:700 10px var(--mono);letter-spacing:1.5px;text-transform:uppercase;color:var(--muted)}
 .add-btn,.icon-btn{border:1px solid var(--line-bright);background:var(--panel-2);border-radius:10px;cursor:pointer;transition:.16s ease}
@@ -290,6 +295,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .output-column-head b{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .output-column-head span{margin-left:auto;font:800 13px var(--mono)}
 .output-frame{height:390px;width:100%;border:0;background:#fff;display:block}
+.output-frame:fullscreen{width:100vw;height:100vh;background:#000}
+.output-fullscreen{border:0;background:transparent;color:var(--muted);cursor:pointer;font:12px var(--mono);padding:3px 6px;border-radius:7px;line-height:1;flex:0 0 auto}
+.output-fullscreen:hover{color:var(--ink);background:#2a2734}
 .output-pre{height:390px;overflow:auto;margin:0;padding:15px;color:#cfccd8;background:#0b0a10;font:10.5px/1.6 var(--mono);white-space:pre-wrap;word-break:break-word}
 .no-output{height:390px;display:grid;place-items:center;color:var(--dim);font:10px var(--mono);padding:20px;text-align:center}
 .leader-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(290px,.65fr);gap:14px}
@@ -476,7 +484,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
     <div class="brand"><div class="brand-mark">S</div><div class="brand-copy"><strong>Stone Labs</strong><span>proving ground · s03</span></div></div>
     <nav class="nav" aria-label="Views">
       <button class="nav-btn active" data-view="workbench"><span>▦</span>Workbench</button>
-      <button class="nav-btn" data-view="compare"><span>⇆</span>Compare</button>
+      <div class="nav-compare-row"><button class="nav-btn" data-view="compare"><span>⇆</span>Compare</button><span class="nav-compare-count" id="navCompareCount" hidden>0</span><button class="nav-compare-clear" id="navCompareClear" hidden title="Uncheck all models from comparison" aria-label="Uncheck all models from comparison">✕</button></div>
       <button class="nav-btn" data-view="leaderboard"><span>↗</span>Ranks</button>
     </nav>
     <div class="roster-head"><span class="eyebrow">Model roster</span><button class="add-btn" id="addModelBtn" aria-label="Add model">+</button></div>
@@ -953,7 +961,12 @@ function setView(view){
   $("viewEyebrow").textContent=headings[view][0];$("viewTitle").textContent=headings[view][1];
   render();document.body.classList.remove("sidebar-open");
 }
-function render(){renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus()}
+function render(){renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus();updateCompareNav()}
+function updateCompareNav(){
+  const n=state.compareIds.length,badge=$("navCompareCount"),clear=$("navCompareClear");
+  if(badge){badge.textContent=n;badge.hidden=n===0}
+  if(clear)clear.hidden=n===0;
+}
 function liveJobs(){
   return (state.jobs||[]).filter(job=>job.status==="running"||job.status==="queued"||job.status==="cancelling");
 }
@@ -1465,6 +1478,17 @@ function renderRadar(models){
 function renderScoreMatrix(models){
   return`<table class="score-matrix"><thead><tr><th>Test</th>${models.map(model=>`<th style="color:${escapeHtml(model.color)}">${escapeHtml(model.display_name)}</th>`).join("")}</tr></thead><tbody>${state.config.tests.map(test=>`<tr><td>${escapeHtml(test.shortName)} <span style="color:var(--muted);font:9px var(--mono)">×${testWeight(test)}</span></td>${models.map(model=>{const result=eligibleResult(model.id,test);const scored=isScoredResult(result);return`<td><span class="matrix-score ${scored?"":"pending"}">${scored?result.score:"··"}</span></td>`}).join("")}</tr>`).join("")}<tr><td><b>Weighted</b></td>${models.map(model=>`<td><span class="matrix-score">${modelStats(model.id).average??"··"}</span></td>`).join("")}</tr></tbody></table>`;
 }
+function toggleColumnFullscreen(modelId){
+  const col=document.querySelector(`article.output-column[data-mid="${modelId}"]`);
+  if(!col)return;
+  const frame=col.querySelector("iframe.output-frame");
+  const target=frame||col;
+  if(document.fullscreenElement){document.exitFullscreen().catch(()=>{});return}
+  (target.requestFullscreen?.()||Promise.reject()).catch(()=>{
+    // Safari/older browsers: fall back to a CSS maximized overlay on the column.
+    if(col.classList.toggle("maximized"))col.scrollIntoView({behavior:"smooth"});
+  });
+}
 async function renderCompareOutputs(models){
   const columns=$("outputColumns");if(!columns)return;
   // Guard: skip the full rebuild (which destroys + recreates iframes, causing
@@ -1477,10 +1501,14 @@ async function renderCompareOutputs(models){
     return;
   }
   columns.dataset.fp=fp;
-  columns.innerHTML=models.map(model=>{const result=latestResult(model.id,state.compareTestId);const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
+  columns.innerHTML=models.map(model=>{const result=latestResult(model.id,state.compareTestId);const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<button class="output-fullscreen" data-fullscreen-column="${model.id}" title="Fullscreen artifact" aria-label="Fullscreen artifact for ${escapeHtml(model.display_name)}">⤢</button><span>${isScoredResult(result)?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
   const details=await Promise.all(models.map(async model=>{const result=latestResult(model.id,state.compareTestId);if(!result||!result.has_output)return{model,result,detail:null};try{return{model,result,detail:await getResultDetail(result.id)}}catch{return{model,result,detail:null}}}));
   if(!$("outputColumns")||columns.dataset.fp!==fp)return;
-  columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<span>${isScoredResult(result)?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
+  columns.addEventListener("click",event=>{
+    const btn=event.target.closest("[data-fullscreen-column]");
+    if(btn){event.preventDefault();toggleColumnFullscreen(btn.getAttribute("data-fullscreen-column"))}
+  });
+  columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<button class="output-fullscreen" data-fullscreen-column="${model.id}" title="Fullscreen artifact" aria-label="Fullscreen artifact for ${escapeHtml(model.display_name)}">⤢</button><span>${isScoredResult(result)?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
 }
 function compareArtifact(detail,test){
   if(!detail?.output)return`<div class="no-output">No completed output for this test.</div>`;
@@ -2013,6 +2041,8 @@ async function init(){
   }catch(error){$("workbenchView").innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">!</div><h2>Studio could not start</h2><p>${escapeHtml(error.message)}</p></div></div>`;toast(error.message)}
 }
 document.querySelectorAll(".nav-btn").forEach(button=>button.addEventListener("click",()=>setView(button.dataset.view)));
+  const navCompareClear=$("navCompareClear");
+  if(navCompareClear)navCompareClear.addEventListener("click",event=>{event.stopPropagation();clearCompare()});
 $("addModelBtn").addEventListener("click",openCatalog);$("refreshBtn").addEventListener("click",refreshAll);$("exportBtn").addEventListener("click",()=>toggleExportMenu());$("exportCsv").addEventListener("click",()=>{closeExportMenu();exportCsv();});$("exportJson").addEventListener("click",()=>{closeExportMenu();exportJson();});$("importBtn").addEventListener("click",()=>$("importFile").click());$("importFile").addEventListener("change",event=>{const file=event.target.files[0];if(file)importBackup(file);event.target.value="";});$("presentBtn").addEventListener("click",()=>document.body.classList.add("presenting"));$("presentExit").addEventListener("click",()=>document.body.classList.remove("presenting"));
 $("mobileMenu").addEventListener("click",()=>document.body.classList.add("sidebar-open"));
 // Roster search + sort controls
