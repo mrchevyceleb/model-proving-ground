@@ -54,10 +54,13 @@ const sourceArg = flag("source", null);
 // defaults to the Qwen Token Plan base so a bare `--source qwen` direct run never
 // sends the Qwen bearer token to OpenRouter by accident.
 const QWEN_DEFAULT_API = (process.env.QWEN_BASE_URL || "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1").replace(new RegExp("/+$"), "") + "/chat/completions";
-const API = endpointArg || (sourceArg === "qwen" ? QWEN_DEFAULT_API : (process.env.PG_MODEL_ENDPOINT || OPENROUTER_API));
+const ZAI_DEFAULT_API = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/coding/paas/v4").replace(new RegExp("/+$"), "") + "/chat/completions";
+const API = endpointArg || (sourceArg === "qwen" ? QWEN_DEFAULT_API : (sourceArg === "zai" ? ZAI_DEFAULT_API : (process.env.PG_MODEL_ENDPOINT || OPENROUTER_API)));
 const localEndpoint = argv.includes("--local") || /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
 const SOURCE = sourceArg || (localEndpoint ? "lm-studio" : "openrouter");
 const isQwenSource = SOURCE === "qwen";
+const isZaiSource = SOURCE === "zai";
+const ZAI_KEY = process.env.Z_AI_API_KEY || process.env.ZAI_CODING_CN_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
 // bearer token, even when reached over a LAN or Docker hostname.
 const isNoAuth = SOURCE === "lm-studio" || localEndpoint;
@@ -68,7 +71,7 @@ if(!["fake-bug","datatool"].includes(task)){
   console.error("Usage: node agent-runner.mjs <fake-bug|datatool> --model <id> [--max-steps N]");
   process.exit(1);
 }
-const requiredKey = isQwenSource ? QWEN_KEY : KEY;
+const requiredKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : KEY);
 if(!isNoAuth && !requiredKey){
   console.error("Set " + (isQwenSource ? "QWEN_API_KEY" : "OPENROUTER_API_KEY") + " in your environment first.");
   process.exit(1);
@@ -236,6 +239,9 @@ function retryAfterMsFromError(error, attempt){
 function isMoonshotEndpoint(){ return /api\.moonshot\.(ai|cn)/i.test(API); }
 function reasoningRequestFields(){
   if(!REASONING_LEVEL) return {};
+  // Z.ai Coding Plan: GLM hybrid-thinking models reason by default; an explicit
+  // reasoning envelope is not part of the OpenAI-compatible surface and can 400.
+  if(isZaiSource) return {};
   // Qwen Token Plan (DashScope compatible-mode) toggles thinking with a boolean
   // and streams reasoning under delta.reasoning_content (already captured upstream).
   if(isQwenSource){
@@ -254,7 +260,7 @@ async function chatOnce(messages){
   // Kimi K3 on Moonshot direct rejects temperature!=1 ("only 1 is allowed for this model").
   // Keep temperature 0 for every other provider so the battery stays deterministic there.
   const temperature = isMoonshotEndpoint() ? 1 : 0;
-  const activeKey = isQwenSource ? QWEN_KEY : KEY;
+  const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : KEY);
   const res = await fetch(API, {
     method:"POST",
     headers:{ ...(activeKey&&!isNoAuth?{"Authorization":"Bearer "+activeKey}:{}), "Content-Type":"application/json" },

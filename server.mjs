@@ -81,6 +81,18 @@ function loadQwenKey(){
   }catch{ return ""; }
 }
 const QWEN_KEY = loadQwenKey();
+// Z.ai GLM Coding Plan (OpenAI-compatible passthrough). GLM 5.3 was pulled from
+// OpenRouter's catalog, so the roster's zai-source specimens route natively here.
+const ZAI_API_BASE = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/coding/paas/v4").replace(new RegExp("/+$"), "");
+function loadZaiKey(){
+  if(process.env.Z_AI_API_KEY) return process.env.Z_AI_API_KEY.trim();
+  if(process.env.ZAI_CODING_CN_API_KEY) return process.env.ZAI_CODING_CN_API_KEY.trim();
+  try{
+    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
+    return local.match(/sk-zai-[A-Za-z0-9_.-]+/)?.[0] || "";
+  }catch{ return ""; }
+}
+const ZAI_KEY = loadZaiKey();
 
 // Table-driven provider resolver. Adding a non-OpenRouter source is one entry.
 //   label   - shown in error messages
@@ -92,6 +104,7 @@ function providerFor(source){
   const s = String(source || "openrouter");
   if(s === "lm-studio") return { id:"lm-studio", label:"LM Studio", base:LM_STUDIO_API, key:"", usage:false, thinking:null };
   if(s === "qwen")      return { id:"qwen", label:"Qwen Token Plan", base:QWEN_API_BASE, key:QWEN_KEY, usage:true, thinking:"qwen" };
+  if(s === "zai")       return { id:"zai", label:"Z.ai Coding Plan", base:ZAI_API_BASE, key:ZAI_KEY, usage:true, thinking:null };
   return { id:"openrouter", label:"OpenRouter", base:OPENROUTER_API, key:OPENROUTER_KEY, usage:true, thinking:"openrouter" };
 }
 
@@ -1183,6 +1196,7 @@ function agentChildEnv(source){
   // never receives the Qwen or OpenRouter key.
   if(prov.id==="openrouter") env.OPENROUTER_API_KEY=OPENROUTER_KEY;
   else if(prov.id==="qwen"){ env.QWEN_API_KEY=QWEN_KEY; env.QWEN_BASE_URL=QWEN_API_BASE; }
+  else if(prov.id==="zai"){ env.Z_AI_API_KEY=ZAI_KEY; env.ZAI_BASE_URL=ZAI_API_BASE; }
   return env;
 }
 function runAgentTest(model, test, onProgress, jobId=null){
