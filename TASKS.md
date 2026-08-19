@@ -1,7 +1,7 @@
 # Stone Labs Proving Ground Build
 
 Season 3 battery shipped: Halo, Tactical Grid, Printable Object, Sales Page,
-Diablo Arena, Fifth Avenue Drone, Penguin Meltdown, Global Sort (agent),
+Diablo Arena, Fifth Avenue Drone, Penguin Meltdown, Q3 Close (agent),
 Skepticism Audit 15 (agent). Season 1's seven-test checklist below is history.
 
 ## Benchmark engine

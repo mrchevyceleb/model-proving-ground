@@ -91,7 +91,7 @@ npm run drive -- --model "muse spark" --reasoning xhigh
 | 5 | Diablo Arena | Simple | Three.js isometric ARPG slice: resource economy, cooldowns, evade, potions, rarity loot, pack AI |
 | 6 | Fifth Avenue Drone | Simple | Three.js first-person drone flight up a procedural Fifth Avenue with landmarks in real order |
 | 7 | Penguin Meltdown | Simple | Inline SVG animation: timed three-phase storyboard, moving background, expression change |
-| 8 | Global Sort | Agent | Data tooling: order 2,000 world companies by exact Philadelphia distance via sandboxed code execution |
+| 8 | Q3 Close | Agent | Data tooling: reconcile a messy Q3 close pack via sandboxed code execution |
 | 9 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy across 15 subtler reports |
 
 The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs).

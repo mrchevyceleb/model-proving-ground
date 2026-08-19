@@ -24,3 +24,6 @@ supabase/
 
 # Pi subagent artifacts
 .pi-subagents/
+
+server.log
+server.err.log

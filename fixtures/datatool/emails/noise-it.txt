@@ -1,0 +1,11 @@
+From: it@northgate.example
+Date: 22 Aug 2025
+Subject: bank file sign convention
+
+AP sent a reminder that the bank dump is signed: refunds and chargebacks
+are negative amounts. Do not abs() the payment file.
+
+Also: invoice_id sometimes arrives as a bare number (1044) instead of INV-1044.
+Treat those as the same invoice.
+
+Ignore this for FX policy; treasury owns that.

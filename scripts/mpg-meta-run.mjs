@@ -365,18 +365,19 @@ function copyFixtureVisible(src, dst){
   }
 }
 
-function runSandboxEval(mode, sourcePath){
+function runSandboxEval(mode, sourcePath, extraEnv={}){
   return spawnSync(process.execPath, [
     "--experimental-vm-modules", "--max-old-space-size=64",
     path.join(ROOT, "sandbox-evaluator.mjs"), mode, sourcePath
   ], {
-    cwd: ROOT,
+    cwd: extraEnv.PG_SANDBOX_ROOT || ROOT,
     encoding: "utf8",
     env: {
       PATH: process.env.PATH, Path: process.env.Path, PATHEXT: process.env.PATHEXT,
       SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, COMSPEC: process.env.COMSPEC,
       TEMP: process.env.TEMP, TMP: process.env.TMP, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
-      PG_AGENT_SANDBOX: "1", NODE_NO_WARNINGS: "1"
+      PG_AGENT_SANDBOX: "1", NODE_NO_WARNINGS: "1",
+      ...extraEnv
     },
     timeout: 30_000
   });
@@ -461,10 +462,10 @@ async function runAgent(model, testId, blueprint){
     if(name === "write"){ fs.mkdirSync(path.dirname(safe(args.path)), { recursive:true }); fs.writeFileSync(safe(args.path), String(args.content??""), "utf8"); return "ok"; }
     if(name === "run_tests" || name === "run_code"){
       if(testId === "datatool"){
-        const r = runSandboxEval("data-code", safe("solution.js"));
+        const r = runSandboxEval("data-code", safe("solution.js"), { PG_SANDBOX_ROOT: workDir, PG_FIXTURE_DIR: fixture });
         return (r.stdout||"") + (r.stderr||"");
       }
-      const r = runSandboxEval("fake-grade", safe("lib.mjs"));
+      const r = runSandboxEval("fake-grade", safe("lib.mjs"), { PG_SANDBOX_ROOT: workDir, PG_FIXTURE_DIR: fixture });
       return (r.stdout||"") + (r.stderr||"");
     }
     if(name === "done") return "done";
@@ -532,11 +533,18 @@ No subagents. No other models.`
   if(testId === "datatool"){
     const solution = path.join(workDir, "solution.js");
     artifact = fs.existsSync(solution) ? fs.readFileSync(solution, "utf8") : "";
-    runSandboxEval("data-code", solution);
+    runSandboxEval("data-code", solution, { PG_SANDBOX_ROOT: workDir, PG_FIXTURE_DIR: fixture });
     const { gradeDataToolOutput } = await import("../data-grader.mjs");
-    const graded = gradeDataToolOutput(fixtureDir, workDir, "datatool", MODEL, { steps, finished, deathStep: finished?null:steps });
+    const graded = gradeDataToolOutput(fixture, workDir, "datatool", MODEL, { steps, finished, deathStep: finished?null:steps });
     correctness = graded.correctness;
-    agentMeta = { ...agentMeta, correctness, structureScore: graded.structureScore, distanceScore: graded.distanceScore, orderScore: graded.orderScore, transportScore: graded.transportScore, complete: graded.complete, distanceOk: graded.distanceOk, sortedOk: graded.sortedOk, transportOk: graded.transportOk, checks: graded.checks };
+    agentMeta = {
+      ...agentMeta, correctness,
+      structureScore: graded.structureScore, matchScore: graded.matchScore, fxScore: graded.fxScore,
+      voidsScore: graded.voidsScore, entityScore: graded.entityScore, exceptionScore: graded.exceptionScore,
+      balanceScore: graded.balanceScore, complete: graded.complete, fxOk: graded.fxOk, entityOk: graded.entityOk,
+      voidsOk: graded.voidsOk, refundsOk: graded.refundsOk, exceptionsOk: graded.exceptionsOk, balanceOk: graded.balanceOk,
+      unmatchedUsd: graded.unmatchedUsd, checks: graded.checks, visualHtml: graded.visualHtml, goldCounts: graded.goldCounts
+    };
     log("agent grade datatool", { correctness: graded.correctness, steps, finished });
   }else{
     const lib = path.join(workDir, "lib.mjs");

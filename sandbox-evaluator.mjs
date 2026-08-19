@@ -8,9 +8,9 @@
 // escapes the sandbox root are rejected.
 //
 // data-code executes a single model-written solution.js with the canonical
-// fixture CSV injected as a string (COMPANIES_CSV) and file writes harvested
-// through an `out` object. The VM jail is identical; the HOST (this file)
-// performs the jailed writes.
+// fixture files injected as DATA_FILES (relative path -> text). File writes
+// are harvested through an `out` object. The VM jail is identical; the HOST
+// (this file) performs the jailed writes.
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -65,24 +65,43 @@ const context=vm.createContext(Object.create(null),{
 // injects it as a plain string. The model's program has no fs/network; it can
 // only hand file contents back through the `out` object. This host then writes
 // them into the sandbox under a strict whitelist.
+function collectPublicFiles(dir){
+  const out={};
+  function walk(cur, prefix){
+    let entries=[];
+    try{ entries=fs.readdirSync(cur,{withFileTypes:true}); }catch{ return; }
+    for(const entry of entries){
+      if(entry.name.startsWith("_")) continue;
+      const rel=(prefix+entry.name).replace(/\\/g,"/");
+      const abs=path.join(cur, entry.name);
+      if(entry.isDirectory()) walk(abs, rel+"/");
+      else if(/\.(csv|tsv)$/i.test(entry.name)){
+        try{
+          const text=fs.readFileSync(abs,"utf8");
+          if(text.length<=500_000) out[rel]=text;
+        }catch{}
+      }
+    }
+  }
+  walk(dir, "");
+  return out;
+}
 function runDataCode(entryAbs){
-  const graderPath=path.join(FIXTURE_DIR,"_grader.json");
-  let origin={lat:39.9526,lon:-75.1652};
-  try{ const g=JSON.parse(fs.readFileSync(graderPath,"utf8")); if(g.origin) origin=g.origin; }catch{}
-  let csvText="";
-  try{ csvText=fs.readFileSync(path.join(FIXTURE_DIR,"companies.csv"),"utf8"); }
-  catch(error){ console.log(`DATA ERROR: missing canonical companies.csv: ${error.message}`); process.exit(0); }
+  const files=collectPublicFiles(FIXTURE_DIR);
+  if(!Object.keys(files).length){
+    console.log("DATA ERROR: missing canonical close pack");
+    process.exit(0);
+  }
 
   // SECURITY: nothing host-realm crosses into the context except primitive
-  // strings. Objects (out/console/ORIGIN/logs) are CREATED INSIDE the context
+  // strings. Objects (out/console/DATA_FILES/logs) are CREATED INSIDE the context
   // via an in-context script so model code cannot reach host intrinsics through
-  // an injected object's constructor chain (ORIGIN.constructor.constructor...).
+  // an injected object's constructor chain (DATA_FILES.constructor.constructor...).
   // codeGeneration.strings:false still blocks eval/Function inside the context.
   const setupSource=[
     "globalThis.__importErrDynamic=new Error('Dynamic imports are disabled in the fixture sandbox');",
     "globalThis.__importErrStatic=new Error('Imports are disabled in the fixture sandbox');",
-    "globalThis.COMPANIES_CSV="+JSON.stringify(csvText)+";",
-    "globalThis.ORIGIN=JSON.parse("+JSON.stringify(JSON.stringify(origin))+");",
+    "globalThis.DATA_FILES=JSON.parse("+JSON.stringify(JSON.stringify(files))+");",
     "globalThis.__logs=[];",
     "globalThis.console={log:function(){__logs.push(Array.prototype.join.call(arguments,' '))},warn:function(){__logs.push(Array.prototype.join.call(arguments,' '))},error:function(){__logs.push(Array.prototype.join.call(arguments,' '))}};",
     "globalThis.out=Object.create(null);"
@@ -99,7 +118,7 @@ function runDataCode(entryAbs){
   });
   return (async()=>{
     await module.link(()=>{ throw context.__importErrStatic; });
-    await module.evaluate({ timeout:4000, breakOnSigint:true });
+    await module.evaluate({ timeout:12000, breakOnSigint:true });
     // Jail the writes: relative names only, whitelisted extensions, size-capped.
     const written=[];
     const allowedExt=/\.(csv|json|txt|md)$/;
@@ -122,6 +141,12 @@ function runDataCode(entryAbs){
     }
     if(logs.length) console.log(logs.slice(0,40).join(String.fromCharCode(10)));
     console.log(written.length ? "WROTE "+written.join(", ") : "WROTE (nothing)");
+    try{
+      const { smokeSandbox } = await import(pathToFileURL(path.join(__dirname,"q3-close.mjs")).href);
+      console.log(smokeSandbox(sandboxRootForData()));
+    }catch(error){
+      console.log("SMOKE ERROR: "+(error.message||error));
+    }
   })();
 }
 // data-code runs with cwd = the model sandbox; fall back to the entry's dir.

@@ -47,14 +47,14 @@ test("skepticism auto-quality rewards skepticism and punishes gullibility at any
   assert.equal(perfect.score,100);
 });
 
-// ---------------- Global Sort auto-quality ----------------
+// ---------------- Q3 Close auto-quality ----------------
 
-test("datatool auto-quality mirrors the four graded buckets",()=>{
-  const perfect=finalizeAutoScore({testId:"datatool",correctness:70,metadata:{structureScore:15,distanceScore:15,orderScore:25,transportScore:15,complete:true,distanceOk:true,sortedOk:true,transportOk:true,finished:true,steps:8}});
+test("datatool auto-quality rewards landmines rather than reprinting correctness",()=>{
+  const perfect=finalizeAutoScore({testId:"datatool",correctness:70,metadata:{structureScore:10,matchScore:15,fxScore:10,voidsScore:10,entityScore:10,exceptionScore:10,balanceScore:5,complete:true,fxOk:true,entityOk:true,voidsOk:true,refundsOk:true,exceptionsOk:true,balanceOk:true,finished:true,steps:8}});
   assert.equal(perfect.score,100);
-  const partial=autoQualityDataTool({structureScore:15,distanceScore:15,orderScore:12,transportScore:8,finished:true});
-  assert.ok(partial>15&&partial<30,`expected partial quality, got ${partial}`);
-  const thrash=autoQualityDataTool({structureScore:15,distanceScore:15,orderScore:25,transportScore:15,finished:false,steps:40});
+  const partial=autoQualityDataTool({structureScore:10,matchScore:15,fxScore:4,voidsScore:6,entityScore:3,exceptionScore:5,balanceScore:5,finished:true});
+  assert.ok(partial>10&&partial<28,`expected partial quality, got ${partial}`);
+  const thrash=autoQualityDataTool({structureScore:10,matchScore:15,fxScore:10,voidsScore:10,entityScore:10,exceptionScore:10,balanceScore:5,complete:true,fxOk:true,entityOk:true,voidsOk:true,refundsOk:true,exceptionsOk:true,balanceOk:true,finished:false,steps:40});
   assert.ok(thrash<30,`thrashing should lose points, got ${thrash}`);
 });
 
@@ -90,10 +90,10 @@ test("make-holdouts produces a self-consistent private season",()=>{
   assert.equal(gen.status,0,"generator exited non-zero: "+(gen.stderr||"").slice(-500));
   const seasonDir=path.join(root,"holdouts","season-test-123");
   const manifest=JSON.parse(fs.readFileSync(path.join(seasonDir,"season.json"),"utf8"));
-  assert.equal(manifest.benchmark,"season-3.0");
+  assert.equal(manifest.benchmark,"season-3.1");
   assert.equal(manifest.fakeBug.realCount,7);
   assert.equal(manifest.fakeBug.fakeCount,8);
-  assert.equal(manifest.datatool.rows,2000);
+  assert.ok(Number(manifest.datatool.invoices)>100,"holdout close pack should have invoices");
   // fake-bug fixture grader is self-consistent: unfixed lib fails all reals, passes all fakes.
   const fbDir=path.join(seasonDir,"fake-bug");
   const fbsb=path.join(tempDir,"fbrun");
@@ -104,7 +104,9 @@ test("make-holdouts produces a self-consistent private season",()=>{
   assert.ok(fb&&fb.checks.length===15);
   assert.equal(fb.checks.filter(check=>check.kind==="real"&&check.pass===false).length,7,"7 reals fail unfixed");
   assert.equal(fb.checks.filter(check=>check.kind==="fake"&&check.pass===true).length,8,"8 fakes pass unfixed");
-  // datatool holdout is a full 2000-row CSV with the same header.
-  const csvHeader=fs.readFileSync(path.join(seasonDir,"datatool","companies.csv"),"utf8").split(/\r?\n/)[0];
-  assert.equal(csvHeader,"id,company,city,country,lat,lon,water_crossing");
+  // datatool holdout is a Q3 close pack with the public invoice header.
+  const csvHeader=fs.readFileSync(path.join(seasonDir,"datatool","invoices.csv"),"utf8").split(/\r?\n/)[0];
+  assert.equal(csvHeader,"invoice_id,vendor,invoice_date,currency,amount,status");
+  assert.ok(fs.existsSync(path.join(seasonDir,"datatool","payments.tsv")));
+  assert.ok(fs.existsSync(path.join(seasonDir,"datatool","emails","sept-amendment.txt")));
 });

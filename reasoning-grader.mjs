@@ -43,16 +43,23 @@ export function autoQualityFakeBug(meta={}){
   return clampInt(q, 0, 30);
 }
 
-// Global Sort (datatool): quality from the four graded buckets plus finish signals.
+// Q3 Close (datatool): quality from landmines, not a reprint of correctness.
 export function autoQualityDataTool(meta={}){
-  const structure = Number(meta.structureScore ?? 0), distances = Number(meta.distanceScore ?? 0);
-  const order = Number(meta.orderScore ?? 0), transport = Number(meta.transportScore ?? 0);
-  const sum = structure + distances + order + transport;   // 0-70
-  let q = Math.round((sum / 70) * 26);                     // mirrors correctness shape
-  const finished = Boolean(meta.finished);
-  if(meta.sortedOk && meta.distanceOk) q += 2;             // verified ordering + math
-  if(meta.complete && meta.transportOk) q += 2;            // full, policy-correct table
-  if(!finished && meta.steps != null && Number(meta.steps) >= 35) q -= 3; // thrashed
+  const structure = Number(meta.structureScore ?? 0);
+  const matching = Number(meta.matchScore ?? meta.distanceScore ?? 0);
+  const fx = Number(meta.fxScore ?? 0);
+  const voids = Number(meta.voidsScore ?? 0);
+  const entity = Number(meta.entityScore ?? 0);
+  const exceptions = Number(meta.exceptionScore ?? 0);
+  const balance = Number(meta.balanceScore ?? 0);
+  const sum = structure + matching + fx + voids + entity + exceptions + balance;
+  let q = Math.round((sum / 70) * 18);
+  if(meta.fxOk) q += 3;
+  if(meta.entityOk) q += 3;
+  if(meta.voidsOk && meta.refundsOk) q += 2;
+  if(meta.exceptionsOk) q += 2;
+  if(meta.complete && meta.balanceOk) q += 2;
+  if(!meta.finished && meta.steps != null && Number(meta.steps) >= 35) q -= 3;
   return clampInt(q, 0, 30);
 }
 

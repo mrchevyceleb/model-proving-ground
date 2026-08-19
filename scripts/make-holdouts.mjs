@@ -14,11 +14,12 @@
  *   - fake-bug: 15 reports drawn from a 20-template pool (10 real / 10 fake),
  *     renumbered and shuffled per seed. Real templates patch a pristine lib;
  *     fake templates assert correct code stays untouched.
- *   - datatool: companies.csv regenerated from a seed-derived LCG so the
- *     distances and ordering cannot be memorized.
+ *   - datatool: Q3 close pack regenerated from a seed-derived LCG so the
+ *     invoice IDs, cash, and FX rows cannot be memorized.
  */
 import fs from "fs";
 import path from "path";
+import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -330,22 +331,14 @@ function buildFakeBug(destDir){
 }
 
 function buildDataTool(destDir){
-  const publicCsv=fs.readFileSync(path.join(PUBLIC_DATA,"companies.csv"),"utf8");
-  const lines=publicCsv.trim().split(/\r?\n/);
-  const header=lines[0];
-  let rows=lines.slice(1).map(line=>{
-    const parts=line.split(",");
-    return {id:parts[0],company:parts[1],city:parts[2],country:parts[3],lat:parts[4],lon:parts[5],wc:parts[6]};
-  });
-  const cities=shuffle(rows.map(r=>({city:r.city,country:r.country,lat:r.lat,lon:r.lon,wc:r.wc})));
-  rows=rows.map((r,i)=>({...r,...cities[i]}));
-  rows=shuffle(rows);
-  const csv=[header,...rows.map(r=>[r.id,r.company,r.city,r.country,r.lat,r.lon,r.wc].join(","))].join("\n")+"\n";
   fs.mkdirSync(destDir,{recursive:true});
-  fs.writeFileSync(path.join(destDir,"companies.csv"),csv);
-  fs.copyFileSync(path.join(PUBLIC_DATA,"_grader.json"),path.join(destDir,"_grader.json"));
-  fs.copyFileSync(path.join(PUBLIC_DATA,"README.md"),path.join(destDir,"README.md"));
-  return { rows:rows.length };
+  const gen=spawnSync(process.execPath,[path.join(PUBLIC_DATA,"_build-fixture.mjs"),"--seed",SEED,"--out",destDir],{
+    cwd:ROOT, encoding:"utf8", timeout:30_000, env:{...process.env, NODE_NO_WARNINGS:"1"}
+  });
+  if(gen.error) throw gen.error;
+  if(gen.status!==0) throw new Error("datatool holdout generator failed: "+(gen.stderr||gen.stdout||"").slice(-800));
+  const invoices=fs.readFileSync(path.join(destDir,"invoices.csv"),"utf8").trim().split(/\r?\n/);
+  return { rows:Math.max(0, invoices.length-1), log:(gen.stdout||"").trim() };
 }
 
 const seasonDir=path.join(HOLDOUTS_DIR,"season-"+SEED);
@@ -355,9 +348,9 @@ const dataMeta=buildDataTool(path.join(seasonDir,"datatool"));
 const manifest={
   seed:SEED,
   generatedAt:new Date().toISOString(),
-  benchmark:"season-3.0",
+  benchmark:"season-3.1",
   fakeBug:{ realCount:fakeMeta.reals, fakeCount:fakeMeta.fakes, templateIds:fakeMeta.ids },
-  datatool:{ rows:dataMeta.rows }
+  datatool:{ invoices:dataMeta.rows }
 };
 fs.writeFileSync(path.join(seasonDir,"season.json"),JSON.stringify(manifest,null,2)+"\n");
 fs.writeFileSync(path.join(HOLDOUTS_DIR,"active.json"),JSON.stringify({ seed:SEED, dir:"season-"+SEED, generatedAt:manifest.generatedAt },null,2)+"\n");
@@ -365,5 +358,5 @@ fs.writeFileSync(path.join(HOLDOUTS_DIR,"active.json"),JSON.stringify({ seed:SEE
 console.log("== Generated private season: "+seasonDir);
 console.log("   seed      : "+SEED);
 console.log("   fake-bug  : "+fakeMeta.reals+" real + "+fakeMeta.fakes+" fake drawn + renumbered");
-console.log("   datatool  : "+dataMeta.rows+" companies re-paired");
+console.log("   datatool  : "+dataMeta.rows+" in-file invoices (seeded close pack)");
 console.log("   activate  : PG_HOLDOUTS=1 (optional PG_HOLDOUT_SEED="+SEED+")");

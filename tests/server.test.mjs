@@ -172,7 +172,7 @@ test("health and public config expose a ready nine-test Season 3 suite",async()=
   const health=await request("/api/health");
   assert.equal(health.response.status,200);
   assert.equal(health.body.keyConfigured,true);
-  assert.equal(health.body.version,"season-3.0");
+  assert.equal(health.body.version,"season-3.1");
   const config=await request("/api/config");
   assert.equal(config.body.tests.length,9);
   assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","simple","agent","agent"]);
@@ -185,9 +185,9 @@ test("health and public config expose a ready nine-test Season 3 suite",async()=
   assert.equal(config.body.weights.datatool,2);
   assert.equal(config.body.weights.penguinsvg,1);
   assert.equal(config.body.tests.find(item=>item.id==="print3d").weight,4);
-  // Season 3 carry-forward flags: the four stable tests reuse prior results.
-  assert.deepEqual(config.body.carryForward,["halo","xcom","print3d","salespage"]);
-  assert.deepEqual(config.body.tests.filter(item=>item.carriesForward).map(item=>item.id),["halo","xcom","print3d","salespage"]);
+  // Season 3.1 carry-forward: everything except Q3 Close (datatool) reuses prior results.
+  assert.deepEqual(config.body.carryForward,["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","fake-bug"]);
+  assert.deepEqual(config.body.tests.filter(item=>item.carriesForward).map(item=>item.id),["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","fake-bug"]);
   // Every test keeps the 0-70 correctness skeleton.
   for(const item of config.body.tests) assert.equal(item.checks.reduce((sum,check)=>sum+check.points,0),70,item.id);
   assert.equal(config.body.tests.some(item=>"prompt" in item),false);
@@ -694,7 +694,7 @@ test("export and import endpoints move data between databases",async()=>{
 
     const exported=await request("/api/export");
     assert.equal(exported.response.status,200);
-    assert.equal(exported.body.version,"season-3.0");
+    assert.equal(exported.body.version,"season-3.1");
     assert.ok(Array.isArray(exported.body.models));
     assert.ok(Array.isArray(exported.body.results));
     const modelBackup=exported.body.models.find(m=>m.id===model.body.id);

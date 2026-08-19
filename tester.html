@@ -1510,8 +1510,15 @@ async function renderCompareOutputs(models){
   });
   columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<button class="output-fullscreen" data-fullscreen-column="${model.id}" title="Fullscreen artifact" aria-label="Fullscreen artifact for ${escapeHtml(model.display_name)}">⤢</button><span>${isScoredResult(result)?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
 }
+function hostVisualHtml(detail,test){
+  if(test?.id!=="datatool") return "";
+  const html=detail?.rubric?.agent?.visualHtml;
+  return (typeof html==="string" && html.includes("<")) ? html : "";
+}
 function compareArtifact(detail,test){
-  if(!detail?.output)return`<div class="no-output">No completed output for this test.</div>`;
+  if(!detail?.output && !hostVisualHtml(detail,test))return`<div class="no-output">No completed output for this test.</div>`;
+  const visual=hostVisualHtml(detail,test);
+  if(visual) return`<iframe class="output-frame" sandbox="allow-scripts" title="Q3 Close board" srcdoc="${escapeHtml(injectSandbox(visual))}"></iframe>`;
   if(test.outputType==="html")return`<iframe class="output-frame" sandbox="allow-scripts allow-pointer-lock" title="Generated ${escapeHtml(test.name)}" srcdoc="${escapeHtml(injectSandbox(cleanOutput(detail.output,test.outputType)))}"></iframe>`;
   return`<pre class="output-pre">${escapeHtml(cleanOutput(detail.output,test.outputType))}</pre>`;
 }
@@ -1722,6 +1729,15 @@ function renderArtifactPanel(result,test){
   const panel=$("artifactPanel"),output=cleanOutput(result.output,test.outputType);
   if(state.inspectorTab==="prompt"){panel.innerHTML=renderPromptBlueprint(test);return}
   if(state.inspectorTab==="raw")panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(result.output)}</pre>`;
+  else if(test.id==="datatool"){
+    const visual=hostVisualHtml(result,test);
+    if(visual){
+      panel.innerHTML=`<iframe class="artifact-frame" id="artifactFrame" sandbox="allow-scripts" title="Q3 Close board"></iframe>`;
+      $("artifactFrame").srcdoc=injectSandbox(visual);
+    }else{
+      panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(output||"(no ledger.csv yet)")}</pre>`;
+    }
+  }
   else if(test.outputType==="html"){
     const playable=canPlayHtmlArtifact(result,test);
     panel.innerHTML=`<div class="runtime-alert" id="runtimeAlert"></div>
@@ -1780,9 +1796,9 @@ function renderAgentCoach(result,test){
   }
   if(test.id==="datatool"){
     const c=agent?.checks||[];
-    if(!c.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from output.csv: completeness, exact haversine distances, ascending order, and travel modes. Quality is auto-derived from the same buckets. Override only if you disagree.</p></div>`;
+    if(!c.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ledger.csv and exceptions.csv: structure, cash matching, FX amendment, voids/refunds, acquisition aliases, exception codes, and row identity. Quality rewards the landmines, not a reprint of the 70. Override only if you disagree.</p></div>`;
     const list=c.map(bucket=>`<li><strong>${escapeHtml(bucket.label||"check")}</strong> ${Number(bucket.got||0)}/${Number(bucket.points||0)}</li>`).join("");
-    return`<div class="agent-brief"><h4>Plain-English data scorecard · fully auto-scored</h4><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards a complete, verified, policy-correct table; penalizes thrashing. Slider is an override.</p></div></div>`;
+    return`<div class="agent-brief"><h4>Plain-English close scorecard · fully auto-scored</h4><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards FX, acquisition, voids, and honest exceptions. Slider is an override.</p></div></div>`;
   }
   return"";
 }

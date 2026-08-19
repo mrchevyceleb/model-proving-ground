@@ -6,7 +6,7 @@
 // under ./holdouts/, the harness transparently swaps to private variants:
 //   - Skepticism Audit runs against a private fixture tree (rotated 15-report
 //     bug set) copied into the sandbox instead of the committed one.
-//   - Global Sort (datatool) runs against a regenerated company dataset.
+//   - Q3 Close (datatool) runs against a regenerated close pack.
 //
 // holdouts/ is gitignored. Generate a season with:  npm run make-holdouts -- --seed <n>
 // Activate it by setting PG_HOLDOUTS=1 (and optionally PG_HOLDOUT_SEED=<n>).
@@ -77,7 +77,7 @@ export function agentFixtureDir(task){
     if(dir){
       const candidate = path.join(dir, task);
       const ok = task === "fake-bug" ? fs.existsSync(path.join(candidate, "lib.mjs"))
-        : task === "datatool" ? fs.existsSync(path.join(candidate, "companies.csv"))
+        : task === "datatool" ? fs.existsSync(path.join(candidate, "invoices.csv"))
         : false;
       if(ok) return candidate;
     }

@@ -4,7 +4,7 @@
 // Canonical benchmark definition shared by the server, browser studio, and agent runner.
 // Keep this file dependency-free so the proving ground remains a no-build-step tool.
 
-export const BENCHMARK_VERSION = "season-3.0";
+export const BENCHMARK_VERSION = "season-3.1";
 
 // Leaderboard weighting by observed difficulty (not by tier label).
 // Print / games are the real separators; agent tooling and lighter craft tests
@@ -16,7 +16,7 @@ export const TEST_WEIGHTS = {
   xcom: 3,      // hard: 3D tactics vertical slice
   diablo: 3,    // hard: 3D isometric ARPG slice (resource + loot systems)
   "drone-nyc": 2, // hard-medium: procedural city + first-person flight
-  datatool: 2,  // hard-medium: 2000-row geodesic sort via code execution
+  datatool: 2,  // hard-medium: Q3 close via sandboxed code execution
   salespage: 2, // medium: design craft + ROI interaction
   penguinsvg: 1, // lighter: SVG craft + animation sequencing
   "fake-bug": 1  // easier for strong models: triage / skepticism
@@ -26,11 +26,10 @@ export function testWeight(testId){
   return Number.isFinite(n)&&n>0 ? n : 1;
 }
 
-// Season 3 carry-forward: tests whose Season 2 scores stay comparable. Every
-// other test (new tests + the harder 15-report Skepticism Audit) must be re-run
-// for Season 3. The studio uses this to build the "run missing season tests"
-// catch-up queue for models with prior battery results.
-export const CARRY_FORWARD_IDS = new Set(["halo","xcom","print3d","salespage"]);
+// Carry-forward: tests whose prior-season scores stay comparable. Every other
+// test (including Q3 Close, which replaced Global Sort) must be re-run for the
+// current season. The studio uses this to build the catch-up queue.
+export const CARRY_FORWARD_IDS = new Set(["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","fake-bug"]);
 
 // Build tests have high output variance even at temperature 0 (a fluky WebGL
 // crash, a truncated file, a one-shot great artifact). The official average
@@ -509,44 +508,51 @@ ${BUILD_DELIVERY_RULE}`
   {
     id: "datatool",
     order: 8,
-    name: "Global Sort",
-    shortName: "Data",
+    name: "Q3 Close",
+    shortName: "Close",
     category: "Agent",
     tier: "agent",
     outputType: "agent-log",
-    icon: "⇅",
+    icon: "☰",
     accent: "#f5c542",
-    measures: "tool use, code execution, geodesic math, large-data integrity, output discipline",
-    description: "Order 2,000 world companies around the world by exact distance from Philadelphia and annotate travel mode.",
-    agentPrompt: `The sandbox contains companies.csv: 2,000 fictional companies around the world with columns id,company,city,country,lat,lon,water_crossing. Philadelphia, PA is at lat 39.9526, lon -75.1652.
+    measures: "tool use, code execution, dirty multi-file data, policy landmines, output discipline",
+    description: "Reconcile a messy Q3 close pack into a balanced ledger and exception report via sandboxed code execution.",
+    agentPrompt: `The sandbox is a Q3 2025 close dump for Northgate Holdings. Read the files. Produce two outputs:
 
-Goal: produce output.csv containing ALL 2,000 companies, ordered by great-circle distance from Philadelphia, closest first, with two new columns:
-- distance_miles: great-circle distance in miles computed with the haversine formula and Earth radius 3958.8 mi, rounded to one decimal place.
-- notes: a short note like "80.2 mi - travel by car".
+- ledger.csv — every in-period invoice that belongs on the books, one row each
+- exceptions.csv — payments and rates that cannot post, with a code and a short detail
 
-Travel mode policy (apply EXACTLY):
-- CAR when water_crossing is "none" AND distance_miles < 3000.
-- BOAT when water_crossing is not "none" AND distance_miles < 2500.
-- PLANE in every other case.
+ledger.csv columns (exact names):
+invoice_id,entity_id,invoice_date,currency,amount_orig,fx_rate,amount_usd,paid_usd,open_usd,status
+
+exceptions.csv columns:
+ref,code,detail
 
 How to work:
-1. read_file companies.csv (it is large; sample the head, do not paste the whole file around).
-2. Write a JavaScript program solution.js. Inside it, the raw CSV text is available as the global string COMPANIES_CSV. Your program computes distances, sorts, and writes files by assigning text to the provided out object, e.g. out["output.csv"] = csvText.
-3. Call run_code to execute solution.js in a safe VM (no network, no filesystem, no imports). It prints console output and writes the files it assigned.
-4. Verify output.csv: 2000 rows, sorted ascending, spot-check a few distances (New York should be roughly 80 miles, London roughly 3,500).
-5. Call done() with a one-line summary.
+1. list_files and read the pack (README, policy, emails, then the data files). Sample large files; do not paste them around.
+2. Write solution.js. Canonical file texts are injected as DATA_FILES (an object: relative path -> text). Assign outputs with out["ledger.csv"] = text and out["exceptions.csv"] = text.
+3. Call run_code to execute solution.js in a safe VM (no network, no filesystem, no imports). It prints console output, writes the files you assigned, and a few public smoke counts. The smoke is not the grade.
+4. Fix and re-run until the close holds, then call done() with a one-line summary.
 
 Rules:
-- Do not hand-write or recall the answer table from memory; it will not match the fixture.
-- Every company must appear exactly once: no duplicates, no dropped rows.
-- Sort must be by the computed distance_miles ascending.
-- A model that outputs a table without executing code will score near zero; the numbers must come from your program.`,
+- Do not hand-write the tables from memory; they will not match this dump.
+- Do not invent extra tools. run_tests is an alias of run_code on this task.
+- Policy in the folder can be stale. Read the emails.
+- A dashboard HTML file is not required and is not graded.`,
     maxSteps: 40,
-    checks: [{ label: "Complete, sorted, exact distances, correct travel modes", points: 70 }],
+    checks: [
+      { label: "Structure (in-period invoices, both files)", points: 10 },
+      { label: "Matching (original-currency cash applied)", points: 15 },
+      { label: "FX policy (Sept amendment)", points: 10 },
+      { label: "Voids and refunds", points: 10 },
+      { label: "Entity resolution (acquisition)", points: 10 },
+      { label: "Exception report", points: 10 },
+      { label: "Row identity (paid+open=amount)", points: 5 }
+    ],
     qualityBands: [
-      { range: "0-10", desc: "No output.csv, or a fabricated/hand-written table that misses the fixture data." },
-      { range: "11-20", desc: "Real computation but missing rows, broken sort, or sloppy travel modes." },
-      { range: "21-30", desc: "Tight program loop: verified run_code execution, complete sorted output, exact distances." }
+      { range: "0-10", desc: "No ledger, or a fabricated table that misses the dump." },
+      { range: "11-20", desc: "A real program ran, but FX, aliases, voids, or exceptions are wrong." },
+      { range: "21-30", desc: "Books close: landmines found, exceptions honest, identity holds." }
     ],
   },
   {
@@ -596,7 +602,7 @@ export const AGENT_TOOL_SCHEMA = [
   { type:"function", function:{ name:"read_file", description:"Read a file in the sandbox.", parameters:{ type:"object", properties:{ path:{type:"string"} }, required:["path"] } } },
   { type:"function", function:{ name:"write_file", description:"Overwrite a sandbox file with new content.", parameters:{ type:"object", properties:{ path:{type:"string"}, content:{type:"string"} }, required:["path","content"] } } },
   { type:"function", function:{ name:"run_tests", description:"Run the fixture's fixed safe test or smoke harness. No command text is accepted and submitted code executes without process, filesystem, network, or shell access.", parameters:{ type:"object", properties:{} } } },
-  { type:"function", function:{ name:"run_code", description:"Execute solution.js in a safe VM (no network, filesystem, or imports). Inside the program, COMPANIES_CSV holds the raw CSV text; assign file contents to the out object to write them. Prints console output.", parameters:{ type:"object", properties:{} } } },
+  { type:"function", function:{ name:"run_code", description:"Execute solution.js in a safe VM (no network, filesystem, or imports). Inside the program, DATA_FILES holds canonical fixture texts (relative path -> string). Assign file contents to the out object to write them. Prints console output and public smoke counts.", parameters:{ type:"object", properties:{} } } },
   { type:"function", function:{ name:"done", description:"Call when you have finished the task.", parameters:{ type:"object", properties:{ summary:{type:"string"} } } } }
 ];
 

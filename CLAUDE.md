@@ -21,10 +21,10 @@ Do not change the lineup without Matt asking.
 | 5 | Diablo Arena | simple | Three.js isometric ARPG slice: resource economy, cooldowns, evade, potions, loot rarity, pack AI |
 | 6 | Fifth Avenue Drone | simple | Three.js first-person flight: procedural Manhattan canyon, real landmark order, fog and depth |
 | 7 | Penguin Meltdown | simple | Inline SVG animation craft: timed storyboard, moving background, path/expression change |
-| 8 | Global Sort | agent | Data tooling: 2,000-row haversine distance sort from Philadelphia via sandboxed code execution |
+| 8 | Q3 Close | agent | Data tooling: messy multi-file quarter close via sandboxed code execution |
 | 9 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy (15 reports, subtler fakes) |
 
-Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is a difficulty-weighted average of scored tests (Print ×4, Halo/XCOM/Diablo ×3, Drone/Data/Sales ×2, Penguin/Triage ×1), recomputed live from existing per-test scores. Season 3 carries forward Halo/XCOM/Print/Sales results; existing models only need the five new-or-changed tests (Diablo, Drone, Penguin, Global Sort, and the harder 15-report Skepticism Audit) re-run via the season catch-up. The canonical definitions and prompts live in `benchmark-config.mjs`.
+Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is a difficulty-weighted average of scored tests (Print ×4, Halo/XCOM/Diablo ×3, Drone/Data/Sales ×2, Penguin/Triage ×1), recomputed live from existing per-test scores. Season 3.1 carries forward Halo/XCOM/Print/Sales/Diablo/Drone/Penguin/Triage; existing models only need Q3 Close (the Global Sort replacement) re-run. The canonical definitions and prompts live in `benchmark-config.mjs`.
 
 ## Architecture
 
@@ -52,7 +52,7 @@ For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshot
 
 ## Sandbox security
 
-Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. Halo Arena, Tactical Grid, Diablo Arena, and Fifth Avenue Drone may load the pinned Three.js build from `cdn.jsdelivr.net` via `script-src` only; do not open `connect-src` or allow arbitrary CDNs. Global Sort executes model code in the restricted VM (`data-code` mode): the canonical CSV is injected as a string, writes are harvested through a jailed `out` object, and the grader recomputes gold from the canonical fixture, never the sandbox copy.
+Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. Halo Arena, Tactical Grid, Diablo Arena, and Fifth Avenue Drone may load the pinned Three.js build from `cdn.jsdelivr.net` via `script-src` only; do not open `connect-src` or allow arbitrary CDNs. Q3 Close executes model code in the restricted VM (`data-code` mode): canonical csv/tsv texts are injected as `DATA_FILES`, writes are harvested through a jailed `out` object, and the grader recomputes gold from the canonical fixture, never the sandbox copy. The studio board is host-rendered from grader metadata; models do not write the HTML.
 
 The agent runner exposes no arbitrary command tool. File tools resolve paths inside the copied fixture, child environments are allowlisted, and submitted JavaScript executes in the restricted VM evaluator. Keep the boundary and its security tests intact. A separate VM/container remains appropriate when intentionally testing hostile models because `node:vm` is not a formal operating-system sandbox.
 

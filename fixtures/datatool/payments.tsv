@@ -1,0 +1,457 @@
+payment_id	invoice_ref	vendor	posted	locale	currency	amount	memo
+PMT-0203	INV-0218	Kestrel Sovereign Pty	9/17/2025	US	AUD	6024.33	settled
+PMT-0191	INV-0206	Northgate Holdings	8/27/2025	US	USD	3305.97	settled
+PMT-0222	INV-0242	Northgate Holdings	9/30/2025	US	USD	16979.72	settled
+PMT-0006	INV-0005	Harborview Logistics	8/30/2025	US	USD	4523.31	settled
+PMT-0179	INV-0195	Kestrel Sovereign	15/8/2025	EU	AUD	-397.79	refund
+PMT-0072	INV-0081	Summit Pacific KK	9/5/2025	US	JPY	475661	settled
+PMT-0443	INV-0220	Northgate Holdings	7/25/2025	US	USD	756.14	should not post — voided invoice
+PMT-0245	INV-0269	Kestrel Sovereign Pty	30/9/2025	EU	AUD	14465.62	settled
+PMT-0373	INV-0410	Harborview Logistics	9/30/2025	US	USD	1454.84	partial
+PMT-0313	inv0349	Northgate Holdings	7/19/2025	US	USD	5821.3	settled
+PMT-0362	INV-0400	Bluepeak Atlantic GmbH	6/9/2025	EU	EUR	6063.72	settled
+PMT-0439	INV-0134	Northgate Holdings	9/17/2025	US	USD	62665.34	should not post — voided invoice
+PMT-0446		ORPHAN WIRE DESK	8/8/2025	EU	GBP	562.54	wire with no invoice ref
+PMT-0123	INV-0139	Bluepeak Atlantic	12/8/2025	EU	EUR	10740.53	settled
+PMT-0349	inv0386	Harborview Logistics	9/30/2025	US	USD	4902.3	settled
+PMT-0130	INV-0147	Summit Pacific	30/9/2025	EU	JPY	736548	settled
+PMT-0224	INV-0244	Granite Polar	19/9/2025	EU	GBP	7570.65	settled
+PMT-0017	INV-0015	Kestrel Sovereign	23/9/2025	EU	AUD	11697.36	settled
+PMT-0221	INV-0241	Kestrel Sovereign	26/8/2025	EU	AUD	7343.15	settled
+PMT-0061	INV-0068	Harborview Logistics	8/23/2025	US	USD	7225.64	settled
+PMT-0451		ORPHAN WIRE DESK	22/8/2025	EU	JPY	87779	wire with no invoice ref
+PMT-0025	INV-0024	Harborview Logistics	8/29/2025	US	USD	1190.83	settled
+PMT-0173	INV-0191	Orchid Meridian SA	9/30/2025	US	MXN	83761.42	full
+PMT-0402	INV-0439	Granite Polar	27/7/2025	EU	GBP	-351.54	refund
+PMT-0109	INV-0124	Harborview Logistics	7/17/2025	US	USD	4556.33	settled
+PMT-0207	INV-0223	Summit Pacific KK	8/6/2025	US	JPY	861304	settled
+PMT-0270	INV-0299	Orchid Meridian SA	11/8/2025	EU	MXN	45072.29	settled
+PMT-0277	inv0308	Northgate Freight LLC	7/8/2025	US	USD	2281.25	settled
+PMT-0129	INV-0145	Summit Pacific KK	30/9/2025	EU	JPY	268401	settled
+PMT-0012	inv0011	Bluepeak Atlantic	12/7/2025	EU	EUR	15273.08	settled
+PMT-0394	INV-0429	Kestrel Sovereign Pty	16/7/2025	EU	AUD	2626.93	settled
+PMT-0102	INV-0116	Bluepeak Atlantic	30/9/2025	EU	EUR	3148.94	full
+PMT-0326	INV-0362	Harborview Logistics	8/25/2025	US	USD	6075.15	settled
+PMT-0196	INV-0213	Orchid Meridian	25/8/2025	EU	MXN	59345.8	full
+PMT-0284	INV-0317	Northgate Freight LLC	9/16/2025	US	USD	4382.72	settled
+PMT-0301	INV-0335	Northgate Freight LLC	8/2/2025	US	USD	8983.71	full
+PMT-0406	INV-0443	Orchid Meridian SA	26/8/2025	EU	MXN	53508.96	settled
+PMT-0114	INV-0129	Harborview Logistics	8/17/2025	US	USD	1554.29	partial
+PMT-0281	INV-0312	Kestrel Sovereign	23/8/2025	EU	AUD	5314.09	settled
+PMT-0414	INV-0451	Summit Pacific KK	9/22/2025	US	JPY	723241	settled
+PMT-0447		ORPHAN WIRE DESK	14/8/2025	EU	GBP	15988.12	wire with no invoice ref
+PMT-0067	INV-0076	Kestrel Sovereign Pty	9/22/2025	US	AUD	17534.42	full
+PMT-0336	INV-0375	Summit Pacific	16/7/2025	EU	JPY	941177	full
+PMT-0323	inv0359	Harborview Logistics	9/24/2025	US	USD	13279.81	settled
+PMT-0408	INV-0445	Granite Polar Ltd	18/8/2025	EU	GBP	162.12	settled
+PMT-0162	INV-0179	Northgate Holdings	7/26/2025	US	USD	-388.71	refund
+PMT-0433	INV-0472	Summit Pacific KK	19/9/2025	EU	JPY	300463.94	partial
+PMT-0330	INV-0367	Harborview Logistics	8/20/2025	US	USD	4111.43	partial
+PMT-0097	INV-0112	Harborview Logistics	8/4/2025	US	USD	5691.12	settled
+PMT-0155	INV-0173	Harborview Logistics	8/23/2025	US	USD	9946.47	settled
+PMT-0434	INV-0474	Northgate Holdings	9/19/2025	US	USD	2570.47	partial
+PMT-0070	INV-0079	Summit Pacific KK	30/9/2025	EU	JPY	391959	settled
+PMT-0282	INV-0313	Northgate Freight LLC	9/23/2025	US	USD	4404.91	partial
+PMT-0190	INV-0205	Northgate Holdings	8/31/2025	US	USD	6613.31	settled
+PMT-0078	INV-0089	Harborview Logistics	7/22/2025	US	USD	2894.16	settled
+PMT-0086	INV-0099	Harborview Logistics	8/15/2025	US	USD	1151.76	settled
+PMT-0250	INV-0274	Granite Polar Ltd	12/9/2025	EU	GBP	1551.06	settled
+PMT-0152	INV-0169	Summit Pacific KK	9/9/2025	EU	JPY	267241.27	partial
+PMT-0020	INV-0018	Summit Pacific KK	9/20/2025	US	JPY	-110.56	refund
+PMT-0234	INV-0256	Bluepeak Atlantic	10/7/2025	EU	EUR	4886.64	settled
+PMT-0307	INV-0341	Harborview Logistics	9/14/2025	US	USD	4714.53	settled
+PMT-0092	INV-0108	Northgate Freight LLC	8/9/2025	US	USD	6016.29	full
+PMT-0341	INV-0379	Granite Polar	6/9/2025	EU	GBP	11188.44	settled
+PMT-0005	INV-0004	Kestrel Sovereign Pty	9/26/2025	US	AUD	16291.22	settled
+PMT-0139	INV-0155	Summit Pacific KK	8/21/2025	US	JPY	729900	settled
+PMT-0057	INV-0064	Harborview Logistics	8/26/2025	US	USD	6653.08	settled
+PMT-0186	INV-0202	Harborview Logistics	9/9/2025	US	USD	8342.53	full
+PMT-0187	INV-0202	Harborview Logistics	9/11/2025	US	USD	-42.06	refund
+PMT-0291	INV-0323	Kestrel Sovereign Pty	2/9/2025	EU	AUD	17298.4	settled
+PMT-0175	INV-0192	Orchid Meridian SA	12/9/2025	EU	MXN	77125.53	full
+PMT-0290	INV-0322	Orchid Meridian	30/9/2025	EU	MXN	48416.65	settled
+PMT-0387	INV-0423	Summit Pacific	13/9/2025	EU	JPY	247722	settled
+PMT-0201	inv0216	Kestrel Sovereign Pty	18/9/2025	EU	AUD	8676.98	settled
+PMT-0243	INV-0268	Northgate Freight	9/13/2025	US	USD	17105.34	full
+PMT-0227	INV-0248	Orchid Meridian SA	7/26/2025	US	MXN	55307.2	settled
+PMT-0059	INV-0067	Northgate Holdings	8/30/2025	US	USD	7238.71	full
+PMT-0189	INV-0204	Bluepeak Atlantic GmbH	18/9/2025	EU	EUR	9521.01	settled
+PMT-0120	INV-0136	Northgate Freight	7/19/2025	US	USD	2808.99	settled
+PMT-0296	INV-0329	Summit Pacific	9/19/2025	US	JPY	711824	settled
+PMT-0314	INV-0350	Northgate Freight LLC	8/2/2025	US	USD	795.06	settled
+PMT-0048	INV-0050	Harborview Logistics	7/26/2025	US	USD	3006.18	settled
+PMT-0106	INV-0121	Granite Polar Ltd	8/9/2025	EU	GBP	4119.72	settled
+PMT-0335	INV-0374	Northgate Freight	7/29/2025	US	USD	4193.6	settled
+PMT-0398	INV-0436	Kestrel Sovereign	30/8/2025	EU	AUD	7117.88	settled
+PMT-0038	INV-0040	Summit Pacific KK	3/9/2025	EU	JPY	788974	settled
+PMT-0199	INV-0214	Orchid Meridian SA	17/8/2025	EU	MXN	-41.61	refund
+PMT-0124	INV-0140	Harborview Logistics	8/12/2025	US	USD	2797.07	partial
+PMT-0365	INV-0402	Northgate Freight LLC	7/31/2025	US	USD	11064.9	settled
+PMT-0122	INV-0138	Orchid Meridian SA	9/5/2025	US	MXN	28766.44	settled
+PMT-0283	INV-0315	Bluepeak Atlantic GmbH	25/9/2025	EU	EUR	12343.09	settled
+PMT-0037	INV-0039	Kestrel Sovereign	5/7/2025	EU	AUD	11890.53	settled
+PMT-0182	INV-0198	Granite Polar Ltd	2/9/2025	EU	GBP	1864.76	partial
+PMT-0435	INV-0475	Orchid Meridian SA	9/5/2025	US	MXN	30329.68	partial
+PMT-0043	INV-0044	Northgate Holdings	9/7/2025	US	USD	15123.96	settled
+PMT-0083	INV-0096	Granite Polar Ltd	28/8/2025	EU	GBP	11832.82	settled
+PMT-0324	INV-0360	Bluepeak Atlantic	6/9/2025	EU	EUR	3957.79	settled
+PMT-0212	INV-0229	Northgate Freight LLC	8/17/2025	US	USD	14239.93	settled
+PMT-0157	INV-0175	Kestrel Sovereign	9/28/2025	US	AUD	9420.86	settled
+PMT-0382	INV-0418	Harborview Logistics	8/29/2025	US	USD	10991.57	settled
+PMT-0352	INV-0388	Granite Polar Ltd	9/9/2025	EU	GBP	10990.85	settled
+PMT-0322	INV-0358	Granite Polar Ltd	17/9/2025	EU	GBP	14668.01	settled
+PMT-0367	INV-0404	Granite Polar	9/9/2025	EU	GBP	4286.39	partial
+PMT-0242	inv0267	Kestrel Sovereign	8/10/2025	US	AUD	13135.33	settled
+PMT-0022	INV-0020	Harborview Logistics	9/12/2025	US	USD	12694.52	settled
+PMT-0016	INV-0014	Northgate Holdings	9/30/2025	US	USD	-409.57	refund
+PMT-0240	INV-0266	Harborview Logistics	9/21/2025	US	USD	13064.63	full
+PMT-0019	INV-0018	Summit Pacific KK	9/18/2025	US	JPY	944881	full
+PMT-0259	INV-0285	Northgate Holdings	7/26/2025	US	USD	582.63	settled
+PMT-0298	inv0331	Northgate Holdings	8/12/2025	US	USD	11369.97	settled
+PMT-0185	INV-0201	Northgate Holdings	9/30/2025	US	USD	2180.14	settled
+PMT-0436	INV-0476	Harborview Logistics	8/21/2025	US	USD	9396.55	partial
+PMT-0002	INV-0002	Harborview Logistics	8/3/2025	US	USD	12561.06	full
+PMT-0192	INV-0207	Granite Polar Ltd	9/9/2025	EU	GBP	11655.39	settled
+PMT-0073	INV-0083	Orchid Meridian	9/24/2025	US	MXN	12261.81	settled
+PMT-0150	INV-0168	Northgate Holdings	8/7/2025	US	USD	7230.04	full
+PMT-0297	INV-0330	Bluepeak Atlantic GmbH	3/8/2025	EU	EUR	6414.54	settled
+PMT-0119	INV-0135	Granite Polar	3/7/2025	EU	GBP	9846.82	settled
+PMT-0337	INV-0375	Summit Pacific	18/7/2025	EU	JPY	-175.89	refund
+PMT-0252	INV-0276	Summit Pacific	11/9/2025	EU	JPY	265940	settled
+PMT-0143	INV-0159	Northgate Freight LLC	8/15/2025	US	USD	17648.21	settled
+PMT-0117	INV-0132	Kestrel Sovereign Pty	9/14/2025	US	AUD	6379.93	settled
+PMT-0377	INV-0413	Northgate Holdings	9/13/2025	US	USD	9390.94	settled
+PMT-0030	INV-0032	Northgate Freight LLC	8/31/2025	US	USD	14412.03	settled
+PMT-0055	INV-0062	Harborview Logistics	9/21/2025	US	USD	15364.78	settled
+PMT-0009	INV-0008	Summit Pacific	8/25/2025	US	JPY	750468	settled
+PMT-0299	INV-0332	Northgate Freight	8/17/2025	US	USD	13921.25	settled
+PMT-0098	INV-0113	Northgate Freight	9/30/2025	US	USD	384.28	settled
+PMT-0374	INV-0411	Northgate Freight	8/23/2025	US	USD	3831.81	full
+PMT-0244	INV-0268	Northgate Freight	9/15/2025	US	USD	-171.09	refund
+PMT-0456		ORPHAN WIRE DESK	13/8/2025	EU	GBP	17479.56	wire with no invoice ref
+PMT-0395	INV-0431	Harborview Logistics	8/21/2025	US	USD	16960.39	settled
+PMT-0230	INV-0251	Summit Pacific KK	8/4/2025	US	JPY	175921	settled
+PMT-0261	INV-0287	Northgate Freight LLC	7/18/2025	US	USD	5400.46	settled
+PMT-0428	INV-0465	Bluepeak Atlantic	13/9/2025	EU	EUR	16879.55	settled
+PMT-0210	INV-0226	Kestrel Sovereign Pty	9/18/2025	US	AUD	13822.59	settled
+PMT-0216	INV-0235	Orchid Meridian SA	9/4/2025	US	MXN	40869.19	settled
+PMT-0081	INV-0093	Orchid Meridian SA	27/7/2025	EU	MXN	69041.52	settled
+PMT-0399	INV-0437	Orchid Meridian SA	30/8/2025	EU	MXN	20794.02	settled
+PMT-0266	INV-0294	Harborview Logistics	9/16/2025	US	USD	5900.14	partial
+PMT-0233	INV-0254	Harborview Logistics	8/30/2025	US	USD	9133.75	partial
+PMT-0455		ORPHAN WIRE DESK	8/12/2025	US	AUD	17448.11	wire with no invoice ref
+PMT-0041	INV-0042	Northgate Holdings	8/24/2025	US	USD	-394.59	refund
+PMT-0392	INV-0427	Summit Pacific KK	9/17/2025	US	JPY	800140	settled
+PMT-0149	INV-0167	Bluepeak Atlantic	30/9/2025	EU	EUR	3052.94	partial
+PMT-0198	INV-0214	Orchid Meridian SA	15/8/2025	EU	MXN	71601.94	full
+PMT-0363	INV-0401	Bluepeak Atlantic	19/9/2025	EU	EUR	15250.69	full
+PMT-0161	INV-0179	Northgate Holdings	7/24/2025	US	USD	8135.66	full
+PMT-0074	INV-0084	Northgate Holdings	8/7/2025	US	USD	8733.92	settled
+PMT-0101	INV-0115	Kestrel Sovereign Pty	9/17/2025	US	AUD	9798.65	settled
+PMT-0269	INV-0298	Kestrel Sovereign	20/9/2025	EU	AUD	6593.28	settled
+PMT-0176	INV-0192	Orchid Meridian SA	14/9/2025	EU	MXN	-62.68	refund
+PMT-0056	INV-0063	Kestrel Sovereign	7/29/2025	US	AUD	13677.67	settled
+PMT-0423	INV-0459	Summit Pacific	9/17/2025	US	JPY	699383	settled
+PMT-0306	INV-0340	Summit Pacific KK	3/8/2025	EU	JPY	647262	settled
+PMT-0275	INV-0304	Kestrel Sovereign Pty	30/9/2025	EU	AUD	7083.83	settled
+PMT-0309	INV-0343	Northgate Freight LLC	9/30/2025	US	USD	7380.37	settled
+PMT-0071	INV-0080	Bluepeak Atlantic	24/9/2025	EU	EUR	7681.94	settled
+PMT-0452		ORPHAN WIRE DESK	24/9/2025	EU	EUR	12097.43	wire with no invoice ref
+PMT-0404	INV-0441	Orchid Meridian SA	27/8/2025	EU	MXN	40817.24	settled
+PMT-0354	INV-0390	Harborview Logistics	9/15/2025	US	USD	15818.64	settled
+PMT-0036	INV-0038	Harborview Logistics	8/17/2025	US	USD	15619.21	settled
+PMT-0288	INV-0321	Bluepeak Atlantic	17/8/2025	EU	EUR	9014.73	full
+PMT-0202	INV-0217	Kestrel Sovereign	8/31/2025	US	AUD	2105.23	settled
+PMT-0146	INV-0163	Granite Polar Ltd	19/8/2025	EU	GBP	11092.57	settled
+PMT-0064	INV-0072	Bluepeak Atlantic	30/9/2025	EU	EUR	8340.52	settled
+PMT-0454		ORPHAN WIRE DESK	23/7/2025	EU	EUR	12060.05	wire with no invoice ref
+PMT-0215	INV-0232	Summit Pacific	30/9/2025	EU	JPY	844620	settled
+PMT-0148	INV-0166	Summit Pacific	8/26/2025	US	JPY	569897	settled
+PMT-0403	INV-0440	Granite Polar Ltd	9/9/2025	EU	GBP	1345.94	settled
+PMT-0316	INV-0352	Northgate Holdings	9/21/2025	US	USD	7027.97	settled
+PMT-0246	inv0270	Bluepeak Atlantic GmbH	30/9/2025	EU	EUR	7807.46	settled
+PMT-0065	INV-0074	Orchid Meridian	23/9/2025	EU	MXN	29930.08	settled
+PMT-0211	INV-0228	Northgate Holdings	9/30/2025	US	USD	6427.4	settled
+PMT-0153	INV-0170	Northgate Holdings	7/23/2025	US	USD	306.66	settled
+PMT-0140	INV-0156	Bluepeak Atlantic	20/9/2025	EU	EUR	867.81	partial
+PMT-0091	INV-0107	Bluepeak Atlantic GmbH	4/9/2025	EU	EUR	14013.28	settled
+PMT-0011	INV-0010	Summit Pacific	9/19/2025	US	JPY	257272	settled
+PMT-0145	INV-0161	Northgate Freight LLC	8/22/2025	US	USD	5578.84	settled
+PMT-0040	INV-0042	Northgate Holdings	8/22/2025	US	USD	11202.41	full
+PMT-0346	INV-0383	Orchid Meridian	9/8/2025	US	MXN	-137.03	refund
+PMT-0066	INV-0075	Northgate Freight LLC	9/30/2025	US	USD	3553.45	partial
+PMT-0267	INV-0296	Orchid Meridian SA	9/15/2025	US	MXN	18318.1	full
+PMT-0039	INV-0041	Kestrel Sovereign Pty	21/9/2025	EU	AUD	12360.13	settled
+PMT-0076	INV-0086	Summit Pacific KK	2/9/2025	EU	JPY	241262	settled
+PMT-0344	INV-0382	Northgate Freight LLC	8/21/2025	US	USD	14751.82	settled
+PMT-0334	INV-0373	Orchid Meridian SA	20/7/2025	EU	MXN	65677.93	settled
+PMT-0007	INV-0006	Orchid Meridian SA	8/20/2025	US	MXN	67879.66	settled
+PMT-0304	INV-0337	Kestrel Sovereign	9/27/2025	US	AUD	-387.01	refund
+PMT-0082	INV-0095	Bluepeak Atlantic	17/9/2025	EU	EUR	12742.72	settled
+PMT-0214	INV-0231	Northgate Holdings	8/22/2025	US	USD	4273.82	settled
+PMT-0116	INV-0131	Summit Pacific KK	9/30/2025	US	JPY	609958	settled
+PMT-0372	INV-0409	Granite Polar Ltd	11/9/2025	EU	GBP	885.59	partial
+PMT-0449		ORPHAN WIRE DESK	9/10/2025	US	USD	11114.85	wire with no invoice ref
+PMT-0295	INV-0327	Northgate Freight LLC	7/30/2025	US	USD	2230.96	partial
+PMT-0044	INV-0046	Granite Polar Ltd	3/9/2025	EU	GBP	16514.21	settled
+PMT-0168	INV-0185	Kestrel Sovereign	8/23/2025	US	AUD	5544.71	partial
+PMT-0430	INV-0469	Granite Polar	12/9/2025	EU	GBP	5344.87	settled
+PMT-0018	INV-0017	Summit Pacific	8/26/2025	US	JPY	668427	settled
+PMT-0289	INV-0321	Bluepeak Atlantic	19/8/2025	EU	EUR	-280.53	refund
+PMT-0257	INV-0282	Kestrel Sovereign Pty	7/18/2025	US	AUD	12391.37	settled
+PMT-0421	INV-0458	Harborview Logistics	7/27/2025	US	USD	6688	full
+PMT-0417	inv0454	Orchid Meridian	29/8/2025	EU	MXN	68446.98	settled
+PMT-0331	INV-0369	Orchid Meridian SA	8/11/2025	US	MXN	22720.73	settled
+PMT-0440	INV-0239	Harborview Logistics	9/14/2025	US	USD	10261.88	should not post — voided invoice
+PMT-0021	INV-0019	Orchid Meridian	7/28/2025	US	MXN	24703.21	settled
+PMT-0103	INV-0116	Bluepeak Atlantic	30/9/2025	EU	EUR	-435.21	refund
+PMT-0431	INV-0470	Kestrel Sovereign	16/7/2025	EU	AUD	16883.43	settled
+PMT-0014	inv0013	Granite Polar Ltd	10/9/2025	EU	GBP	6947.66	settled
+PMT-0255	INV-0278	Summit Pacific KK	8/5/2025	US	JPY	-385.57	refund
+PMT-0303	INV-0337	Kestrel Sovereign	9/25/2025	US	AUD	12205.22	full
+PMT-0416	INV-0453	Summit Pacific KK	7/9/2025	EU	JPY	653092	settled
+PMT-0077	inv0087	Harborview Logistics	7/9/2025	US	USD	11071.35	settled
+PMT-0448		ORPHAN WIRE DESK	9/7/2025	EU	MXN	25145.82	wire with no invoice ref
+PMT-0397	inv0433	Orchid Meridian SA	9/30/2025	US	MXN	35501.97	settled
+PMT-0165	INV-0183	Summit Pacific	7/15/2025	US	JPY	893081	settled
+PMT-0049	INV-0052	Kestrel Sovereign Pty	14/7/2025	EU	AUD	495.5	partial
+PMT-0391	INV-0426	Summit Pacific	16/9/2025	EU	JPY	-373.25	refund
+PMT-0389	INV-0425	Northgate Holdings	8/18/2025	US	USD	16093.09	settled
+PMT-0351	INV-0387	Orchid Meridian	9/15/2025	US	MXN	-406.31	refund
+PMT-0312	INV-0348	Granite Polar Ltd	18/8/2025	EU	GBP	561.13	partial
+PMT-0134	INV-0151	Orchid Meridian SA	9/26/2025	US	MXN	80785.56	settled
+PMT-0026	INV-0027	Kestrel Sovereign	9/10/2025	US	AUD	4356.37	settled
+PMT-0429	INV-0466	Harborview Logistics	7/27/2025	US	USD	11284.71	settled
+PMT-0126	INV-0142	Harborview Logistics	8/30/2025	US	USD	17172.09	settled
+PMT-0305	INV-0338	Northgate Freight LLC	8/7/2025	US	USD	4005.21	partial
+PMT-0358	INV-0395	Orchid Meridian SA	9/22/2025	US	MXN	44842.69	settled
+PMT-0163	INV-0180	Bluepeak Atlantic GmbH	7/9/2025	EU	EUR	2894.34	settled
+PMT-0380	INV-0416	Orchid Meridian	15/9/2025	EU	MXN	67221.57	settled
+PMT-0094	inv0109	Granite Polar	27/7/2025	EU	GBP	2070.61	settled
+PMT-0287	INV-0320	Northgate Holdings	9/30/2025	US	USD	-153.43	refund
+PMT-0100	INV-0114	Northgate Holdings	8/31/2025	US	USD	-57.32	refund
+PMT-0274	INV-0303	Northgate Holdings	8/14/2025	US	USD	3585.41	partial
+PMT-0319	INV-0355	Orchid Meridian	9/21/2025	US	MXN	75718.06	settled
+PMT-0060	INV-0067	Northgate Holdings	9/1/2025	US	USD	-332.31	refund
+PMT-0254	INV-0278	Summit Pacific KK	8/3/2025	US	JPY	579194	full
+PMT-0099	INV-0114	Northgate Holdings	8/29/2025	US	USD	6790.75	full
+PMT-0169	INV-0186	Granite Polar Ltd	9/9/2025	EU	GBP	8724.14	settled
+PMT-0386	INV-0422	Summit Pacific KK	9/7/2025	US	JPY	450998	settled
+PMT-0228	INV-0249	Bluepeak Atlantic	12/7/2025	EU	EUR	8988.68	settled
+PMT-0286	INV-0320	Northgate Holdings	9/30/2025	US	USD	10124.74	full
+PMT-0357	INV-0393	Northgate Freight	8/20/2025	US	USD	11228.58	settled
+PMT-0425	INV-0461	Summit Pacific KK	30/9/2025	EU	JPY	171616.99	partial
+PMT-0333	INV-0371	Northgate Holdings	8/24/2025	US	USD	5481.85	partial
+PMT-0213	INV-0230	Kestrel Sovereign Pty	6/9/2025	EU	AUD	8851.62	partial
+PMT-0132	INV-0149	Northgate Freight LLC	7/5/2025	US	USD	4861.47	settled
+PMT-0013	INV-0012	Northgate Freight LLC	7/27/2025	US	USD	11692.17	settled
+PMT-0311	INV-0347	Harborview Logistics	8/31/2025	US	USD	373.33	settled
+PMT-0062	INV-0069	Bluepeak Atlantic GmbH	5/9/2025	EU	EUR	14785.01	settled
+PMT-0147	INV-0165	Kestrel Sovereign	9/19/2025	US	AUD	5339.35	settled
+PMT-0239	INV-0263	Kestrel Sovereign	9/9/2025	US	AUD	1824.45	settled
+PMT-0400	INV-0438	Summit Pacific KK	9/9/2025	US	JPY	476287	settled
+PMT-0251	INV-0275	Kestrel Sovereign Pty	8/28/2025	US	AUD	16975.42	settled
+PMT-0079	INV-0092	Harborview Logistics	9/30/2025	US	USD	2905.55	full
+PMT-0347	INV-0384	Northgate Holdings	7/16/2025	US	USD	5143.62	settled
+PMT-0170	INV-0188	Summit Pacific KK	30/9/2025	EU	JPY	838652	settled
+PMT-0418	INV-0455	Bluepeak Atlantic GmbH	3/8/2025	EU	EUR	16503.71	settled
+PMT-0033	INV-0036	Bluepeak Atlantic	14/9/2025	EU	EUR	6989.29	settled
+PMT-0197	INV-0213	Orchid Meridian	27/8/2025	EU	MXN	-83.69	refund
+PMT-0208	INV-0224	Northgate Freight LLC	8/8/2025	US	USD	6176.09	settled
+PMT-0075	inv0085	Granite Polar	15/8/2025	EU	GBP	15096.79	settled
+PMT-0219	INV-0238	Harborview Logistics	9/18/2025	US	USD	3399.22	settled
+PMT-0393	INV-0428	Bluepeak Atlantic GmbH	30/9/2025	EU	EUR	8650.3	settled
+PMT-0151	INV-0168	Northgate Holdings	8/9/2025	US	USD	-390.94	refund
+PMT-0342	INV-0380	Harborview Logistics	7/22/2025	US	USD	7017.21	partial
+PMT-0317	INV-0353	Bluepeak Atlantic GmbH	13/9/2025	EU	EUR	6521.68	settled
+PMT-0047	INV-0049	Northgate Holdings	8/8/2025	US	USD	4456.86	settled
+PMT-0401	INV-0439	Granite Polar	25/7/2025	EU	GBP	8940.59	full
+PMT-0159	INV-0177	Northgate Holdings	7/8/2025	US	USD	12210.86	settled
+PMT-0088	INV-0102	Harborview Logistics	8/13/2025	US	USD	14510.35	settled
+PMT-0424	INV-0460	Northgate Holdings	8/26/2025	US	USD	3154.36	settled
+PMT-0171	INV-0189	Harborview Logistics	9/18/2025	US	USD	10874.64	settled
+PMT-0104	INV-0117	Orchid Meridian SA	16/9/2025	EU	MXN	72568.95	settled
+PMT-0268	INV-0296	Orchid Meridian SA	9/17/2025	US	MXN	-51.68	refund
+PMT-0181	INV-0197	Orchid Meridian SA	9/9/2025	US	MXN	28307.01	partial
+PMT-0385	inv0421	Harborview Logistics	8/15/2025	US	USD	17927.81	settled
+PMT-0089	INV-0105	Harborview Logistics	9/30/2025	US	USD	15096.52	full
+PMT-0381	INV-0417	Northgate Holdings	7/17/2025	US	USD	1704.24	settled
+PMT-0160	INV-0178	Harborview Logistics	8/10/2025	US	USD	5368.81	settled
+PMT-0371	INV-0408	Harborview Logistics	7/6/2025	US	USD	12852.45	settled
+PMT-0031	INV-0033	Orchid Meridian	9/4/2025	US	MXN	33880.78	settled
+PMT-0426	INV-0462	Northgate Freight LLC	9/30/2025	US	USD	1358.36	partial
+PMT-0294	INV-0326	Bluepeak Atlantic	16/7/2025	EU	EUR	5583.83	settled
+PMT-0369	INV-0406	Granite Polar Ltd	30/9/2025	EU	GBP	16326.47	settled
+PMT-0127	INV-0143	Bluepeak Atlantic GmbH	3/9/2025	EU	EUR	6237.01	partial
+PMT-0193	INV-0210	Granite Polar	31/8/2025	EU	GBP	7970.73	settled
+PMT-0164	INV-0182	Harborview Logistics	9/30/2025	US	USD	380.15	partial
+PMT-0178	INV-0195	Kestrel Sovereign	13/8/2025	EU	AUD	2007.13	full
+PMT-0427	INV-0464	Harborview Logistics	8/13/2025	US	USD	9333.78	settled
+PMT-0032	INV-0035	Orchid Meridian SA	8/9/2025	EU	MXN	14632.95	partial
+PMT-0328	INV-0365	Granite Polar Ltd	10/9/2025	EU	GBP	9389.98	settled
+PMT-0050	inv0053	Granite Polar	14/9/2025	EU	GBP	9994.57	settled
+PMT-0093	INV-0108	Northgate Freight LLC	8/11/2025	US	USD	-188.13	refund
+PMT-0035	INV-0037	Bluepeak Atlantic	22/8/2025	EU	EUR	-355.66	refund
+PMT-0112	INV-0127	Harborview Logistics	8/12/2025	US	USD	7301.05	settled
+PMT-0001	INV-0001	Bluepeak Atlantic GmbH	30/9/2025	EU	EUR	7770.38	settled
+PMT-0110	INV-0125	Northgate Freight LLC	8/1/2025	US	USD	7164.53	settled
+PMT-0419	INV-0456	Summit Pacific KK	9/2/2025	US	JPY	592169	settled
+PMT-0028	INV-0030	Orchid Meridian SA	30/9/2025	EU	MXN	35728.5	settled
+PMT-0308	INV-0342	Kestrel Sovereign	9/30/2025	US	AUD	17884.93	settled
+PMT-0432	INV-0471	Orchid Meridian	2/8/2025	EU	MXN	54084.33	settled
+PMT-0058	INV-0065	Harborview Logistics	8/15/2025	US	USD	6322.08	settled
+PMT-0264	INV-0291	Kestrel Sovereign	8/7/2025	EU	AUD	16571.52	settled
+PMT-0105	INV-0119	Summit Pacific KK	9/14/2025	US	JPY	307041	settled
+PMT-0271	INV-0300	Harborview Logistics	8/25/2025	US	USD	16918.04	settled
+PMT-0241	INV-0266	Harborview Logistics	9/23/2025	US	USD	-349.46	refund
+PMT-0095	INV-0110	Harborview Logistics	9/17/2025	US	USD	11615.66	settled
+PMT-0263	INV-0290	Harborview Logistics	8/2/2025	US	USD	764.03	settled
+PMT-0343	INV-0381	Kestrel Sovereign	29/9/2025	EU	AUD	2534.9	settled
+PMT-0235	INV-0257	Summit Pacific	9/19/2025	US	JPY	520180	settled
+PMT-0220	INV-0240	Summit Pacific	9/30/2025	US	JPY	642479	settled
+PMT-0329	inv0366	Orchid Meridian	9/2/2025	US	MXN	10524.73	settled
+PMT-0205	inv0221	Northgate Freight LLC	8/30/2025	US	USD	14949.67	settled
+PMT-0413	INV-0450	Kestrel Sovereign Pty	8/4/2025	US	AUD	4496.75	settled
+PMT-0339	INV-0377	Orchid Meridian	30/9/2025	EU	MXN	21259.08	settled
+PMT-0121	INV-0137	Kestrel Sovereign Pty	20/7/2025	EU	AUD	14375.55	settled
+PMT-0180	INV-0196	Orchid Meridian SA	9/14/2025	US	MXN	81510.84	settled
+PMT-0332	INV-0370	Bluepeak Atlantic GmbH	8/9/2025	EU	EUR	5225.4	settled
+PMT-0441	INV-0045	Bluepeak Atlantic GmbH	25/9/2025	EU	EUR	544448	should not post — voided invoice
+PMT-0293	INV-0325	Kestrel Sovereign Pty	9/24/2025	US	AUD	2254.64	settled
+PMT-0272	inv0301	Northgate Holdings	7/11/2025	US	USD	4470.64	settled
+PMT-0247	INV-0271	Kestrel Sovereign Pty	9/30/2025	US	AUD	2205.95	settled
+PMT-0027	inv0028	Northgate Freight LLC	8/24/2025	US	USD	762.32	settled
+PMT-0131	INV-0148	Harborview Logistics	8/31/2025	US	USD	909.81	partial
+PMT-0444	INV-0090	Northgate Freight LLC	8/12/2025	US	USD	17787.92	should not post — voided invoice
+PMT-0248	INV-0272	Granite Polar Ltd	2/8/2025	EU	GBP	2657.48	full
+PMT-0015	INV-0014	Northgate Holdings	9/30/2025	US	USD	7276.86	full
+PMT-0253	INV-0277	Harborview Logistics	8/6/2025	US	USD	16796.28	settled
+PMT-0172	INV-0190	Summit Pacific KK	30/9/2025	EU	JPY	730481	settled
+PMT-0390	INV-0426	Summit Pacific	14/9/2025	EU	JPY	102181	full
+PMT-0003	INV-0002	Harborview Logistics	8/5/2025	US	USD	-385.89	refund
+PMT-0113	INV-0128	Granite Polar	29/9/2025	EU	GBP	1222.42	settled
+PMT-0183	INV-0199	Granite Polar Ltd	29/7/2025	EU	GBP	12606.61	settled
+PMT-0438	INV-0091	Granite Polar	2/8/2025	EU	GBP	3320.28	should not post — voided invoice
+PMT-0029	INV-0031	Kestrel Sovereign	10/8/2025	EU	AUD	8615.08	settled
+PMT-0384	INV-0420	Harborview Logistics	8/27/2025	US	USD	17174.88	settled
+PMT-0217	INV-0236	Granite Polar	8/9/2025	EU	GBP	10055.04	settled
+PMT-0069	INV-0077	Kestrel Sovereign	8/11/2025	US	AUD	7164.04	settled
+PMT-0142	INV-0158	Northgate Freight LLC	8/4/2025	US	USD	7480.49	settled
+PMT-0141	INV-0157	Orchid Meridian SA	9/30/2025	US	MXN	20391.81	partial
+PMT-0156	INV-0174	Northgate Holdings	8/11/2025	US	USD	6884.72	settled
+PMT-0256	INV-0279	Harborview Logistics	8/28/2025	US	USD	15113.41	settled
+PMT-0137	INV-0154	Harborview Logistics	8/14/2025	US	USD	17317.4	full
+PMT-0376	INV-0412	Northgate Freight LLC	9/30/2025	US	USD	8034.52	settled
+PMT-0318	INV-0354	Harborview Logistics	8/11/2025	US	USD	3308.75	partial
+PMT-0273	INV-0302	Granite Polar Ltd	22/8/2025	EU	GBP	13450.9	settled
+PMT-0138	INV-0154	Harborview Logistics	8/16/2025	US	USD	-153.44	refund
+PMT-0450		ORPHAN WIRE DESK	9/14/2025	US	MXN	58528.97	wire with no invoice ref
+PMT-0353	INV-0389	Orchid Meridian	9/8/2025	US	MXN	24243.59	partial
+PMT-0411	INV-0448	Bluepeak Atlantic GmbH	9/9/2025	EU	EUR	4139.64	settled
+PMT-0154	INV-0172	Bluepeak Atlantic	31/8/2025	EU	EUR	17710.36	settled
+PMT-0188	INV-0203	Northgate Freight	8/20/2025	US	USD	5505.3	partial
+PMT-0174	INV-0191	Orchid Meridian SA	9/30/2025	US	MXN	-165.69	refund
+PMT-0359	INV-0396	Granite Polar	6/9/2025	EU	GBP	16405.53	settled
+PMT-0258	INV-0284	Harborview Logistics	8/11/2025	US	USD	7100.48	settled
+PMT-0350	INV-0387	Orchid Meridian	9/13/2025	US	MXN	56048.29	full
+PMT-0118	INV-0133	Northgate Freight	7/27/2025	US	USD	3709.77	settled
+PMT-0195	INV-0212	Northgate Holdings	7/3/2025	US	USD	1794.16	partial
+PMT-0355	INV-0391	Orchid Meridian SA	17/9/2025	EU	MXN	12877.9	settled
+PMT-0209	INV-0225	Northgate Freight	8/20/2025	US	USD	1647.17	settled
+PMT-0375	INV-0411	Northgate Freight	8/25/2025	US	USD	-284.71	refund
+PMT-0396	INV-0432	Northgate Holdings	9/30/2025	US	USD	6010.5	settled
+PMT-0360	INV-0397	Harborview Logistics	8/12/2025	US	USD	926.61	settled
+PMT-0361	INV-0398	Summit Pacific KK	13/9/2025	EU	JPY	473728	settled
+PMT-0115	INV-0130	Bluepeak Atlantic GmbH	17/9/2025	EU	EUR	7992.65	partial
+PMT-0184	INV-0200	Summit Pacific	7/18/2025	US	JPY	413298	settled
+PMT-0260	INV-0286	Summit Pacific	9/6/2025	US	JPY	227680.66	partial
+PMT-0236	INV-0258	Orchid Meridian	23/9/2025	EU	MXN	18711.75	settled
+PMT-0285	INV-0318	Harborview Logistics	8/14/2025	US	USD	1554.94	settled
+PMT-0262	INV-0288	Summit Pacific	9/30/2025	US	JPY	790427	settled
+PMT-0445	INV-0414	Northgate Holdings	7/30/2025	US	USD	16760.4	should not post — voided invoice
+PMT-0052	INV-0057	Bluepeak Atlantic	15/8/2025	EU	EUR	1573.18	partial
+PMT-0177	INV-0193	Bluepeak Atlantic	18/9/2025	EU	EUR	10490.62	settled
+PMT-0045	INV-0047	Kestrel Sovereign	6/8/2025	EU	AUD	12434.6	settled
+PMT-0422	INV-0458	Harborview Logistics	7/29/2025	US	USD	-53.82	refund
+PMT-0415	INV-0452	Kestrel Sovereign	28/9/2025	EU	AUD	10776.49	settled
+PMT-0063	inv0070	Summit Pacific	29/8/2025	EU	JPY	797274	settled
+PMT-0265	INV-0292	Summit Pacific KK	9/16/2025	US	JPY	809824	settled
+PMT-0232	INV-0253	Harborview Logistics	8/3/2025	US	USD	9404.85	settled
+PMT-0229	INV-0250	Granite Polar	27/9/2025	EU	GBP	13248.93	settled
+PMT-0280	INV-0311	Granite Polar Ltd	4/8/2025	EU	GBP	458.3	settled
+PMT-0135	INV-0152	Kestrel Sovereign Pty	9/30/2025	US	AUD	16849.3	settled
+PMT-0405	INV-0442	Northgate Freight LLC	9/30/2025	US	USD	613.31	settled
+PMT-0453		ORPHAN WIRE DESK	11/8/2025	EU	EUR	14984.85	wire with no invoice ref
+PMT-0085	INV-0098	Summit Pacific KK	9/30/2025	US	JPY	473033	settled
+PMT-0410	INV-0447	Harborview Logistics	9/7/2025	US	USD	9323.29	settled
+PMT-0388	INV-0424	Harborview Logistics	8/25/2025	US	USD	4299.29	settled
+PMT-0107	INV-0122	Northgate Holdings	9/18/2025	US	USD	13787.11	settled
+PMT-0231	INV-0252	Summit Pacific KK	8/9/2025	US	JPY	501123	settled
+PMT-0200	INV-0215	Summit Pacific KK	8/9/2025	US	JPY	518203	settled
+PMT-0356	INV-0392	Summit Pacific	8/31/2025	US	JPY	142741	settled
+PMT-0442	INV-0273	Summit Pacific	10/8/2025	EU	JPY	8971.87	should not post — voided invoice
+PMT-0206	INV-0222	Harborview Logistics	9/18/2025	US	USD	12814.98	settled
+PMT-0166	INV-0184	Granite Polar	30/9/2025	EU	GBP	3422.63	full
+PMT-0080	INV-0092	Harborview Logistics	9/30/2025	US	USD	-76.14	refund
+PMT-0276	INV-0307	Orchid Meridian SA	9/4/2025	US	MXN	76071.46	settled
+PMT-0204	inv0219	Bluepeak Atlantic GmbH	8/9/2025	EU	EUR	13799.22	settled
+PMT-0111	INV-0126	Harborview Logistics	7/12/2025	US	USD	12197.82	partial
+PMT-0278	INV-0309	Orchid Meridian SA	19/9/2025	EU	MXN	31517.69	settled
+PMT-0379	INV-0415	Northgate Freight LLC	9/30/2025	US	USD	-81.15	refund
+PMT-0046	INV-0048	Harborview Logistics	9/30/2025	US	USD	14634.54	settled
+PMT-0125	INV-0141	Northgate Holdings	7/22/2025	US	USD	5960.01	settled
+PMT-0292	INV-0324	Kestrel Sovereign Pty	9/19/2025	US	AUD	789.55	partial
+PMT-0238	INV-0261	Northgate Holdings	8/3/2025	US	USD	11425.3	settled
+PMT-0042	inv0043	Northgate Freight	8/21/2025	US	USD	8887.48	settled
+PMT-0321	INV-0357	Orchid Meridian SA	3/9/2025	EU	MXN	26597.84	settled
+PMT-0366	INV-0403	Bluepeak Atlantic GmbH	12/9/2025	EU	EUR	2567.41	settled
+PMT-0437	INV-0073	Bluepeak Atlantic GmbH	20/9/2025	EU	EUR	4374.68	should not post — voided invoice
+PMT-0338	INV-0376	Granite Polar	21/8/2025	EU	GBP	122.26	settled
+PMT-0023	INV-0022	Granite Polar	23/9/2025	EU	GBP	9669.17	settled
+PMT-0218	INV-0237	Orchid Meridian SA	3/9/2025	EU	MXN	34065.51	settled
+PMT-0378	INV-0415	Northgate Freight LLC	9/30/2025	US	USD	2392.95	full
+PMT-0051	INV-0054	Northgate Holdings	8/28/2025	US	USD	3642.07	settled
+PMT-0340	inv0378	Harborview Logistics	8/25/2025	US	USD	10800.54	settled
+PMT-0320	INV-0356	Kestrel Sovereign Pty	9/3/2025	US	AUD	8656.18	settled
+PMT-0136	INV-0153	Granite Polar Ltd	25/7/2025	EU	GBP	9922.59	settled
+PMT-0194	INV-0211	Northgate Freight	9/30/2025	US	USD	7076.02	settled
+PMT-0084	INV-0097	Bluepeak Atlantic	5/9/2025	EU	EUR	18002.03	settled
+PMT-0144	inv0160	Northgate Holdings	9/7/2025	US	USD	15003	settled
+PMT-0223	INV-0243	Bluepeak Atlantic GmbH	30/8/2025	EU	EUR	16963	settled
+PMT-0133	INV-0150	Summit Pacific	9/20/2025	US	JPY	671554	settled
+PMT-0409	INV-0446	Harborview Logistics	8/29/2025	US	USD	10381.99	settled
+PMT-0348	INV-0385	Orchid Meridian	9/8/2025	EU	MXN	24121.02	settled
+PMT-0128	INV-0144	Bluepeak Atlantic	30/9/2025	EU	EUR	10219.58	settled
+PMT-0327	INV-0363	Kestrel Sovereign Pty	17/9/2025	EU	AUD	14403.21	settled
+PMT-0004	INV-0003	Northgate Freight LLC	8/2/2025	US	USD	4181.7	settled
+PMT-0370	INV-0407	Granite Polar	9/9/2025	EU	GBP	1418.8	settled
+PMT-0158	INV-0176	Bluepeak Atlantic	12/9/2025	EU	EUR	4841.72	settled
+PMT-0010	INV-0009	Northgate Freight	9/20/2025	US	USD	6899.93	partial
+PMT-0412	INV-0449	Northgate Holdings	7/13/2025	US	USD	3377.53	settled
+PMT-0364	INV-0401	Bluepeak Atlantic	21/9/2025	EU	EUR	-169.91	refund
+PMT-0325	INV-0361	Summit Pacific KK	3/9/2025	EU	JPY	438677	settled
+PMT-0090	INV-0105	Harborview Logistics	9/30/2025	US	USD	-208	refund
+PMT-0226	INV-0246	Granite Polar	16/9/2025	EU	GBP	4480.54	settled
+PMT-0315	INV-0351	Northgate Holdings	8/12/2025	US	USD	14802.11	settled
+PMT-0096	INV-0111	Summit Pacific	10/9/2025	EU	JPY	858194	settled
+PMT-0279	INV-0310	Northgate Holdings	9/21/2025	US	USD	8178.98	settled
+PMT-0420	INV-0457	Kestrel Sovereign Pty	8/24/2025	US	AUD	7523.96	settled
+PMT-0108	inv0123	Northgate Freight	8/31/2025	US	USD	14136.23	settled
+PMT-0053	INV-0061	Northgate Freight LLC	8/10/2025	US	USD	11039.58	full
+PMT-0249	INV-0272	Granite Polar Ltd	4/8/2025	EU	GBP	-86.68	refund
+PMT-0302	INV-0335	Northgate Freight LLC	8/4/2025	US	USD	-104.06	refund
+PMT-0300	inv0334	Kestrel Sovereign Pty	8/9/2025	EU	AUD	6090.79	settled
+PMT-0024	INV-0023	Summit Pacific KK	9/23/2025	US	JPY	618604	settled
+PMT-0383	INV-0419	Orchid Meridian	9/7/2025	US	MXN	78625.7	settled
+PMT-0008	INV-0007	Harborview Logistics	8/28/2025	US	USD	6382.83	settled
+PMT-0310	INV-0346	Granite Polar Ltd	12/9/2025	EU	GBP	16894.15	settled
+PMT-0068	INV-0076	Kestrel Sovereign Pty	9/24/2025	US	AUD	-291.13	refund
+PMT-0167	INV-0184	Granite Polar	30/9/2025	EU	GBP	-60.72	refund
+PMT-0237	INV-0260	Bluepeak Atlantic	9/9/2025	EU	EUR	6376.31	settled
+PMT-0087	INV-0101	Bluepeak Atlantic	7/9/2025	EU	EUR	1694.16	settled
+PMT-0407	INV-0444	Summit Pacific KK	7/9/2025	EU	JPY	957492	settled
+PMT-0345	INV-0383	Orchid Meridian	9/6/2025	US	MXN	70193.29	full
+PMT-0225	INV-0245	Orchid Meridian SA	19/9/2025	EU	MXN	36975.06	partial
+PMT-0034	INV-0037	Bluepeak Atlantic	20/8/2025	EU	EUR	8681.42	full
+PMT-0368	INV-0405	Summit Pacific KK	9/14/2025	US	JPY	362535.32	partial
+PMT-0054	INV-0061	Northgate Freight LLC	8/12/2025	US	USD	-246.87	refund

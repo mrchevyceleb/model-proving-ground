@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { AGENT_TOOL_SCHEMA } from "../benchmark-config.mjs";
+import { gradeDataToolOutput } from "../data-grader.mjs";
 
 const root=path.resolve(import.meta.dirname,"..");
 const evaluator=path.join(root,"sandbox-evaluator.mjs");
@@ -14,7 +15,7 @@ function evaluate(mode,source,opts={}){
   const result=spawnSync(process.execPath,["--experimental-vm-modules","--max-old-space-size=64",evaluator,mode,source],{
     cwd:root,
     encoding:"utf8",
-    timeout:10_000,
+    timeout:opts.timeout||20_000,
     env:{
       PATH:process.env.PATH,
       Path:process.env.Path,
@@ -122,19 +123,47 @@ test("the model-facing agent toolset has no arbitrary command executor",()=>{
   assert.doesNotMatch(server,/env:\s*\{\s*\.\.\.process\.env/);
 });
 
-test("data-code executes solution.js with the canonical CSV and jailed writes",()=>{
+test("data-code executes solution.js with canonical DATA_FILES and jailed writes",()=>{
   const sandbox=path.join(tempDir,"data-code");
   fs.mkdirSync(sandbox,{ recursive:true });
-  const SNL=String.fromCharCode(92)+String.fromCharCode(110); // the two chars: backslash n
-  const sol="const rows=COMPANIES_CSV.trim().split('SNL').slice(1);console.log('rows='+rows.length);out['output.csv']='idSNL'+rows.slice(0,2).map(r=>r.split(',')[0]).join('SNL');".split("SNL").join(SNL);
+  const sol="console.log('files='+Object.keys(DATA_FILES).sort().join(',')); out['ledger.csv']='invoice_id\\nX'; out['exceptions.csv']='ref,code,detail\\n';";
   fs.writeFileSync(path.join(sandbox,"solution.js"),sol);
 
   const output=evaluate("data-code",path.join(sandbox,"solution.js"),{
-    env:{ PG_SANDBOX_ROOT:sandbox }
+    env:{ PG_SANDBOX_ROOT:sandbox, PG_FIXTURE_DIR:path.join(root,"fixtures","datatool") }
   });
-  assert.match(output,/rows=2000/);
-  assert.match(output,/WROTE output\.csv/);
-  assert.ok(fs.existsSync(path.join(sandbox,"output.csv")));
+  assert.match(output,/files=.*invoices\.csv/);
+  assert.match(output,/WROTE ledger\.csv/);
+  assert.doesNotMatch(output,/emails\/sept-amendment/);
+  assert.ok(fs.existsSync(path.join(sandbox,"ledger.csv")));
+});
+
+test("Q3 Close reference scores 70; skipping FX and acquisition landmines does not",()=>{
+  const fixture=path.join(root,"fixtures","datatool");
+  const sandbox=path.join(tempDir,"q3-ref");
+  fs.mkdirSync(sandbox,{ recursive:true });
+  fs.copyFileSync(path.join(fixture,"_reference.js"),path.join(sandbox,"solution.js"));
+  const output=evaluate("data-code",path.join(sandbox,"solution.js"),{
+    env:{ PG_SANDBOX_ROOT:sandbox, PG_FIXTURE_DIR:fixture }
+  });
+  assert.match(output,/WROTE ledger\.csv/);
+  const graded=gradeDataToolOutput(fixture,sandbox,"datatool","ref",{ finished:true, steps:6 });
+  assert.equal(graded.correctness,70, JSON.stringify(graded.checks));
+  assert.ok(String(graded.visualHtml||"").includes("BOOKS CLOSED"));
+
+  const naiveDir=path.join(tempDir,"q3-naive");
+  fs.mkdirSync(naiveDir,{ recursive:true });
+  let src=fs.readFileSync(path.join(fixture,"_reference.js"),"utf8");
+  src=src.replace("const fxDate = date && date>=AMEND ? date : inv.date;","const fxDate = inv.date;");
+  src=src.replace('if((id==="E07" || normName(vendor)==="harborview logistics") && date>="2025-08-15") id="E02";','if(false) id="E02";');
+  fs.writeFileSync(path.join(naiveDir,"solution.js"),src);
+  evaluate("data-code",path.join(naiveDir,"solution.js"),{
+    env:{ PG_SANDBOX_ROOT:naiveDir, PG_FIXTURE_DIR:fixture }
+  });
+  const naive=gradeDataToolOutput(fixture,naiveDir,"datatool","naive",{ finished:true, steps:6 });
+  assert.ok(naive.fxScore<10, "invoice-date FX should miss the Sept amendment: "+naive.fxScore);
+  assert.ok(naive.entityScore<10, "stale Harborview alias should miss acquisition: "+naive.entityScore);
+  assert.ok(naive.correctness<70);
 });
 
 test("data-code blocks globals and path-escaping writes",()=>{

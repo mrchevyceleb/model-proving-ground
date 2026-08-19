@@ -122,7 +122,7 @@ function runEvaluator(mode, sourceName){
     cwd:SANDBOX,
     env:{ ...CHILD_ENV, PG_SANDBOX_ROOT:SANDBOX, PG_FIXTURE_DIR:fixtureDir },
     encoding:"utf8",
-    timeout:8000,
+    timeout:20000,
     windowsHide:true,
     shell:false,
     stdio:["ignore","pipe","pipe"]
@@ -452,11 +452,9 @@ async function gradeFakeBug(steps, deathStep, finished){
 
 async function gradeDataTool(steps, deathStep, finished){
   const result=gradeDataToolOutput(fixtureDir, SANDBOX, task, model, { steps, deathStep, finished, usage });
-  console.log("Rows         : see checks below");
-  console.log("Structure    : "+result.checks[0].got+"/"+result.checks[0].points);
-  console.log("Distances    : "+result.checks[1].got+"/"+result.checks[1].points);
-  console.log("Order        : "+result.checks[2].got+"/"+result.checks[2].points);
-  console.log("Transport    : "+result.checks[3].got+"/"+result.checks[3].points);
+  for(const check of (result.checks||[])){
+    console.log(String(check.label||"check").padEnd(42)+": "+check.got+"/"+check.points);
+  }
   console.log("Steps used   : "+steps);
   console.log("CORRECTNESS  : "+result.correctness+"/70");
   return result;

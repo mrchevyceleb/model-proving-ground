@@ -205,7 +205,7 @@ console.log(`  quality     : ${auto.quality}/30`);
 console.log(`  score       : ${auto.score}/100`);
 console.log(`  duration    : ${Math.round(durationMs/1000)}s`);
 console.log(`  finish      : ${result.finished ? "done" : "step_limit"}`);
-if(task === "datatool") console.log(`  buckets     : ${result.structureScore||0}/${result.distanceScore||0}/${result.orderScore||0}/${result.transportScore||0}`);
+if(task === "datatool") console.log(`  buckets     : ${result.structureScore||0}/${result.matchScore||0}/${result.fxScore||0}/${result.voidsScore||0}/${result.entityScore||0}/${result.exceptionScore||0}/${result.balanceScore||0}`);
 if(task === "fake-bug") console.log(`  decisions   : ${result.correct}/${result.total||15} (TP ${result.tp} TN ${result.tn} FP ${result.fp} FN ${result.fn})`);
 
 db.close();
