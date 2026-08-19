@@ -31,11 +31,12 @@ export function testWeight(testId){
 // current season. The studio uses this to build the catch-up queue.
 export const CARRY_FORWARD_IDS = new Set(["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","fake-bug"]);
 
-// Build tests have high output variance even at temperature 0 (a fluky WebGL
-// crash, a truncated file, a one-shot great artifact). The official average
-// uses the MEAN of k attempts. Reason and Agent tests are low-variance and
-// stay single-shot. Override with PG_BUILD_RUNS.
-export const DEFAULT_BUILD_RUNS = Math.max(1, Number(process.env.PG_BUILD_RUNS || 3));
+// Every test is single-shot: one run per model at temperature 0. Build tests do have
+// real output variance (a fluky WebGL crash, a truncated file, a one-shot great
+// artifact), but repeat runs cost far more time than the added signal is worth, so the
+// canonical protocol is 1x. PG_BUILD_RUNS is a deliberate escape hatch for one-off
+// variance experiments; when set above 1 the MEAN of k attempts becomes the score.
+export const DEFAULT_BUILD_RUNS = Math.max(1, Number(process.env.PG_BUILD_RUNS || 1));
 export function defaultRuns(test){
   if(!test) return 1;
   return test.category === "Build" ? DEFAULT_BUILD_RUNS : 1;
