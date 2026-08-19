@@ -838,7 +838,7 @@ function salvageOutputFromReasoning(reasoningText, test){
   // thinking dump is not a graded answer.
   return "";
 }
-function finalizeSimpleOutput(content, reasoningText, test, finishReason=null){
+function finalizeSimpleOutput(content, reasoningText, test, finishReason=null, allowLengthSalvage=true){
   if(String(content||"").trim()) return { output:content, salvagedFromReasoning:false };
   if(test.outputType==="text"){
     const writeup=String(reasoningText||"").trim();
@@ -847,12 +847,16 @@ function finalizeSimpleOutput(content, reasoningText, test, finishReason=null){
     }
     return { output:"", salvagedFromReasoning:false };
   }
+  // A length-truncated thinking dump is not a graded answer. Hold salvage back on the
+  // first attempt so the caller can expand the completion budget and give the model a
+  // real chance to deliver; salvage stays available as a last resort on the final pass.
+  if(finishReason==="length" && !allowLengthSalvage) return { output:"", salvagedFromReasoning:false };
   const salvaged=salvageOutputFromReasoning(reasoningText, test);
   if(salvaged.trim()) return { output:salvaged, salvagedFromReasoning:true };
   return { output:"", salvagedFromReasoning:false };
 }
 
-async function streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, parentSignal){
+async function streamSimpleCompletion(model, test, { maxTokens, messages, allowLengthSalvage=true }, onProgress, started, parentSignal){
   const prov=providerFor(model.source);
   if(prov.id!=="lm-studio"&&!prov.key) throw new Error(`${prov.label} key is not configured`);
   const endpoint=`${prov.base}/chat/completions`;
@@ -915,7 +919,7 @@ async function streamSimpleCompletion(model, test, { maxTokens, messages }, onPr
     onProgress({ phase:"generating", chars:output.length, reasoningChars:reasoningText.length, elapsedMs:Date.now()-started, maxTokens });
   }
   if(buffer.trim()) processLine(buffer);
-  const finalized=finalizeSimpleOutput(output, reasoningText, test, finishReason);
+  const finalized=finalizeSimpleOutput(output, reasoningText, test, finishReason, allowLengthSalvage);
   return{
     output:finalized.output,
     finishReason,
@@ -1080,7 +1084,9 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
             chars:0,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started,maxTokens,attempt,
             providerAttempt
           });
-          last=await streamSimpleCompletion(model, test, { maxTokens, messages }, onProgress, started, controller.signal);
+          // Attempt 1 refuses salvage from a length-burn so the budget-expansion retry below
+          // can actually fire. The final attempt allows it so nothing recoverable is thrown away.
+          last=await streamSimpleCompletion(model, test, { maxTokens, messages, allowLengthSalvage:attempt>=2 }, onProgress, started, controller.signal);
           if(last.output.trim()) break;
           if(burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars) && attempt<2){
             maxTokens=expandedCompletionBudget(test.maxTokens, last.usage, maxTokens);
@@ -1090,7 +1096,10 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
         }
 
         // One continue pass for token-ceiling truncations mid-artifact. Still full thinking.
-        if(last.output.trim() && artifactLooksTruncated(last.output, test, last.finishReason)){
+        // Never "continue" a salvaged reasoning dump. It was never a submitted artifact, so
+        // replaying it as an assistant turn makes the model continue its own thinking instead
+        // of finishing a deliverable.
+        if(last.output.trim() && !last.salvagedFromReasoning && artifactLooksTruncated(last.output, test, last.finishReason)){
           continuedFromTruncation=true;
           const contMax=Math.min(Math.max(test.maxTokens, 32_768), 131_072);
           onProgress({
@@ -1104,6 +1113,9 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
           });
           const cont=await streamSimpleCompletion(model, test, {
             maxTokens:contMax,
+            // A continuation that burns its own budget on reasoning must not have that
+            // thinking scraped and stitched onto a genuine artifact.
+            allowLengthSalvage:false,
             messages:[
               ...baseMessages,
               { role:"assistant", content:last.output },
@@ -1111,7 +1123,8 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
             ]
           }, onProgress, started, controller.signal);
           last={
-            output:stitchContinuation(last.output, cont.output, test),
+            // Keep the original artifact when the continuation produced nothing usable.
+            output:cont.output.trim() ? stitchContinuation(last.output, cont.output, test) : last.output,
             finishReason:cont.finishReason||last.finishReason,
             usage:mergeUsage(last.usage, cont.usage),
             reasoningChars:(last.reasoningChars||0)+(cont.reasoningChars||0),
