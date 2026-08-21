@@ -595,7 +595,7 @@ const state={
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"halo",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
   leaderSort:localStorage.getItem("pg_leader_sort")||"rank",
   tagVocabulary:["open","closed","frontier","local"],rosterTagFilter:localStorage.getItem("pg_roster_tag")||"all",tagManageOpen:false,tagEditorModelId:null,
-  promptBlueprints:{},buildRuns:Number(localStorage.getItem("pg_build_runs"))||1,queueOpen:false
+  promptBlueprints:{},queueOpen:false
 };
 // Expose state on window for local debugging and Playwright checks.
 // The studio is loopback-only, so this is a dev affordance, not a leak.
@@ -764,10 +764,11 @@ function latestResult(modelId,testId){
     return (Number(b.created||0)-Number(a.created||0))||(Number(b.id||0)-Number(a.id||0));
   })[0];
 }
-// The official per-test score is the MEAN of the latest run-group (same batch).
-// Single-run and manual results are their own one-element group.
-function runGroupFor(modelId,testId){
-  const pick=latestResult(modelId,testId);
+// Official run group is the batch attached to the eligible/scored anchor, not
+// whatever newest artifact latestResult happens to rank first. An unscored
+// rerun must not steal the group (or the mean) from a saved score.
+function runGroupFor(modelId,testId,anchor){
+  const pick=anchor||latestResult(modelId,testId);
   if(!pick)return [];
   const all=resultsFor(modelId,testId);
   if(pick.batch_id==null)return [pick];
@@ -784,10 +785,9 @@ function officialTestScore(modelId,testId){
   // test) must never feed the official average, radar, or suite scorecard.
   const test=testById(testId);
   const anchor=test?eligibleResult(modelId,test):null;
-  if(!anchor)return null;
-  const anchorBatch=anchor.batch_id==null?"":String(anchor.batch_id);
-  const scored=runGroupFor(modelId,testId).filter(result=>isScoredResult(result)&&String(result.batch_id==null?"":result.batch_id)===anchorBatch&&String(result.benchmark_version||"")===String(anchor.benchmark_version||""));
-  if(!scored.length)return isScoredResult(anchor)?Number(anchor.score):null;
+  if(!anchor||!isScoredResult(anchor))return null;
+  const scored=runGroupFor(modelId,testId,anchor).filter(result=>isScoredResult(result)&&String(result.benchmark_version||"")===String(anchor.benchmark_version||""));
+  if(!scored.length)return Number(anchor.score);
   return Math.round(scored.reduce((sum,result)=>sum+Number(result.score||0),0)/scored.length);
 }
 function testWeight(testOrId){
@@ -904,17 +904,20 @@ function isCurrentSeasonResult(result){
 // test only counts a covered result from the CURRENT season. This single rule
 // backs coverage, weighted averages, radar/matrix, official unlock, and catch-up.
 function eligibleResult(modelId,test){
-  // Scan history newest-first for the newest COVERED result satisfying the
-  // season rule, so a failed/cancelled rerun cannot mask a valid prior score.
+  // Newest-first. Prefer a SAVED SCORE over a newer complete-but-unscored rerun
+  // so "needs scoring" is only for tests that have never had a saved score.
+  // Failed/cancelled reruns are already excluded by isCoveredResult.
   const rows=state.results
     .filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===test.id)
     .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0));
+  let covered=null;
   for(const result of rows){
     if(!isCoveredResult(result))continue;
-    if(test.carriesForward)return result;
-    if(isCurrentSeasonResult(result))return result;
+    if(!test.carriesForward&&!isCurrentSeasonResult(result))continue;
+    if(isScoredResult(result))return result;
+    if(!covered)covered=result;
   }
-  return null;
+  return covered;
 }
 function needsSeasonCatchup(modelId){
   if(!hasPriorBatteryResults(modelId))return null;
@@ -1303,14 +1306,14 @@ function renderWorkbench(){
     : model.source==="manual"
     ? "Document results"
     : runIds
-    ? `Run ${runIds.length} missing ${seasonLabel()} test${runIds.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}×`:""}`
+    ? `Run ${runIds.length} missing ${seasonLabel()} test${runIds.length===1?"":"s"}`
     : priorResults
     ? `Re-run all ${state.config.tests.length} tests`
     : `Run all ${state.config.tests.length} tests`; 
   root.innerHTML=`
     <div class="job-banner ${activeJob?"":"hidden"}"><div class="job-spinner"></div><div class="job-copy"><b>${activeJob?escapeHtml(activeJob.status==="cancelling"?"Cancelling safely":activeJob.current?.phase||"Queued for benchmark"):""}</b><div>${activeJob?escapeHtml((activeJob.current?.model||model.display_name)+" · "+(activeJob.current?.test||"waiting for runner")):""}</div></div><div class="job-count">${activeJob?activeJob.done+" / "+activeJob.total:""}</div>${activeJob?`<button class="job-cancel" data-cancel-job="${activeJob.id}">Cancel queue</button>`:""}</div>
     <div class="model-hero" style="--model-color:${escapeHtml(model.color)}">
-      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · ${escapeHtml(seasonLabel())} · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-price"><span class="hero-price-label">published price</span>${pricingRef(model)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${escapeHtml(primaryLabel)}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-build-runs title="Attempts per build test (the mean becomes the official score). Reason and agent tests always run once.">${[1,3,5].map(n=>`<option value="${n}" ${Number(state.buildRuns)===n?"selected":""}>${n===1?"1× casual":n+"× official"}</option>`).join("")}</select><select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
+      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · ${escapeHtml(seasonLabel())} · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-price"><span class="hero-price-label">published price</span>${pricingRef(model)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${escapeHtml(primaryLabel)}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
   <option value="" ${!model.reasoning_level?"selected":""}>Default thinking</option>
   <option value="none" ${model.reasoning_level==="none"?"selected":""}>No reasoning</option>
   <option value="minimal" ${model.reasoning_level==="minimal"?"selected":""}>Minimal</option>
@@ -1336,23 +1339,31 @@ function renderWorkbench(){
   });
   root.querySelector("[data-document-result]")?.addEventListener("click",()=>openDocumentResult());
   root.querySelector("[data-toggle-active-compare]")?.addEventListener("click",()=>toggleCompare(Number(model.id)));
-  root.querySelector("[data-build-runs]")?.addEventListener("change",event=>{state.buildRuns=Number(event.target.value)||1;localStorage.setItem("pg_build_runs",String(state.buildRuns));toast(`Build tests will run ${state.buildRuns}× (mean becomes the official score)`)});
   root.querySelector("[data-reasoning-model]")?.addEventListener("change",async event=>{const level=event.target.value;try{await api(`/api/models/${model.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:level})});await refreshModels();render();toast(level?`Reasoning set to ${level}`:"Reasoning set to default")}catch(error){toast(error.message)}});
   root.querySelector("[data-cancel-job]")?.addEventListener("click",()=>cancelJob(activeJob.id));
   root.querySelectorAll("[data-filter]").forEach(button=>button.addEventListener("click",()=>{state.filter=button.dataset.filter;renderWorkbench()}));
   root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run")&&!event.target.closest(".test-prompt"))openLatestResult(model.id,card.dataset.testId)}));
   root.querySelectorAll(".test-run").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();if(model.source==="manual")openDocumentResult(button.dataset.runTest);else runBenchmarks([model.id],[button.dataset.runTest])}));
   root.querySelectorAll(".test-prompt").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();openPrompt(button.dataset.promptTest)}));
-  root.querySelectorAll(".prior-runs").forEach(b=>b.addEventListener("click",event=>{event.stopPropagation();openLatestResult(model.id,b.dataset.priorTest)}));
+  root.querySelectorAll(".prior-runs").forEach(b=>b.addEventListener("click",event=>{event.stopPropagation();openNewestCoveredResult(model.id,b.dataset.priorTest)}));
 }
 function renderTestCard(model,test){
   const result=eligibleResult(model.id,test)||latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
-  const group=runGroupFor(model.id,test.id),meanScore=officialTestScore(model.id,test.id);
+  const group=runGroupFor(model.id,test.id,result),meanScore=officialTestScore(model.id,test.id);
   const score=meanScore!=null?String(meanScore):(isScoredResult(result)?result.score:"··");
   const weight=testWeight(test);
   const runBadge=group.length>1?`<span class="run-badge" title="${group.length} attempts · official score is the mean">×${group.length}</span>`:"";
   const priorCount=Math.max(0,resultsFor(model.id,test.id).length-group.length);
-  const priorBadge=priorCount>0?`<span class="prior-runs" data-prior-test="${test.id}" title="${priorCount} prior run${priorCount===1?"":"s"} · open to browse all runs">↻ ${priorCount}</span>`:"";
+  const newerUnscored=isScoredResult(result)&&resultsFor(model.id,test.id).some(row=>{
+    if(!isCoveredResult(row)||isScoredResult(row))return false;
+    const createdDelta=Number(row.created||0)-Number(result.created||0);
+    if(createdDelta!==0)return createdDelta>0;
+    return Number(row.id||0)>Number(result.id||0);
+  });
+  const priorTitle=newerUnscored
+    ?`${priorCount} other run${priorCount===1?"":"s"} · a newer complete run is awaiting a score · open to browse`
+    :`${priorCount} prior run${priorCount===1?"":"s"} · open to browse all runs`;
+  const priorBadge=priorCount>0?`<span class="prior-runs" data-prior-test="${test.id}" title="${escapeHtml(priorTitle)}">↻ ${priorCount}</span>`:"";
   // Prefer the snapshotted run effort; fall back to the model setting for unrun cards.
   const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);
   // Token split across the official run group (sums multi-attempt build runs).
@@ -1371,7 +1382,7 @@ function canRunModel(model){return model&&model.source!=="manual"&&(model.source
 async function runBenchmarks(modelIds,testIds,options={}){
   const unavailable=modelIds.map(modelById).find(model=>!canRunModel(model));
   if(unavailable){toast("OpenRouter key is not configured for this model");return}
-  const payload={modelIds,testIds,buildRuns:state.buildRuns};
+  const payload={modelIds,testIds};
   // Optional one-off thinking override for this job only. Empty string means "default thinking".
   if(options.reasoningLevel!==undefined) payload.reasoningLevel=options.reasoningLevel;
   try{
@@ -1519,7 +1530,7 @@ function compareArtifact(detail,test){
   if(!detail?.output && !hostVisualHtml(detail,test))return`<div class="no-output">No completed output for this test.</div>`;
   const visual=hostVisualHtml(detail,test);
   if(visual) return`<iframe class="output-frame" sandbox="allow-scripts" title="Q3 Close board" srcdoc="${escapeHtml(injectSandbox(visual))}"></iframe>`;
-  if(test.outputType==="html")return`<iframe class="output-frame" sandbox="allow-scripts allow-pointer-lock" title="Generated ${escapeHtml(test.name)}" srcdoc="${escapeHtml(injectSandbox(cleanOutput(detail.output,test.outputType)))}"></iframe>`;
+  if(test.outputType==="html")return`<iframe class="output-frame" sandbox="allow-scripts allow-pointer-lock" title="Generated ${escapeHtml(test.name)}" srcdoc="${escapeHtml(injectSandbox(cleanOutput(detail.output,test.outputType),test.id))}"></iframe>`;
   return`<pre class="output-pre">${escapeHtml(cleanOutput(detail.output,test.outputType))}</pre>`;
 }
 function renderLeaderboard(){
@@ -1535,10 +1546,10 @@ function renderLeaderboard(){
     ["rank","Score"],["cost","Cost"],["cost-task","$/task"],["toks","Tok/s"],["time","Time"],["avg","Avg"]
   ].map(([value,label])=>`<button type="button" class="leader-sort-btn ${sortMode===value?"active":""}" data-leader-sort="${value}">${label}</button>`).join("");
   const th=(key,label,title)=>`<th class="sortable ${sortMode===key?"active-sort":""}" data-leader-sort="${key}" title="${escapeHtml(title)}">${label}${sortMode===key?" ▾":""}</th>`;
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${seasonCatchups.length?`<button class="secondary-btn" data-run-missing-season title="Queue only the tests missing for this season; prior carried results are preserved">⇅ Run missing ${escapeHtml(seasonLabel())} tests · ${seasonCatchups.length} model${seasonCatchups.length===1?"":"s"}${state.buildRuns>1?` · ${state.buildRuns}× each`:""}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM/Diablo ×3, Drone/Data/Sales ×2, Penguin/Triage ×1. Exact average ties break to the cheaper suite (current suite spend only). Cost, $/task, and tok/s are from the latest result per test, not historical retries.</p></div>
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · difficulty-weighted"}</span><h2>The model field</h2>${seasonCatchups.length?`<button class="secondary-btn" data-run-missing-season title="Queue only the tests missing for this season; prior carried results are preserved">⇅ Run missing ${escapeHtml(seasonLabel())} tests · ${seasonCatchups.length} model${seasonCatchups.length===1?"":"s"}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}Ranks use a difficulty-weighted average: Print ×4, Halo/XCOM/Diablo ×3, Drone/Data/Sales ×2, Penguin/Triage ×1. Exact average ties break to the cheaper suite (current suite spend only). Cost, $/task, and tok/s are from the latest result per test, not historical retries.</p></div>
     <div class="leader-sort-bar"><span>Order</span>${sortButtons}</div>
     <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th>${th("avg","Avg","Sort by weighted average")}${th("cost","Cost","Sort by current suite spend")}${th("cost-task","$/task","Sort by average cost per completed test")}${th("toks","Tok/s","Sort by completion tokens per second")}${th("time","Time","Sort by suite runtime")}</tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked,officialRank)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
-    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty. Tied averages: cheaper current suite ranks above.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Cost scope</span><b>latest suite</b></li><li><span>Tiebreak</span><b>lower cost</b></li>${state.buildRuns>1?"<li><span>Build runs</span><b>"+state.buildRuns+"× mean</b></li>":""}</ul></aside></div>`;
+    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty. Tied averages: cheaper current suite ranks above.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Cost scope</span><b>latest suite</b></li><li><span>Tiebreak</span><b>lower cost</b></li></ul></aside></div>`;
   root.querySelectorAll("[data-leader-sort]").forEach(btn=>btn.addEventListener("click",()=>{
     const next=btn.getAttribute("data-leader-sort")||"rank";
     state.leaderSort=next;
@@ -1550,7 +1561,7 @@ function renderLeaderboard(){
     const ids=eligible.map(entry=>Number(entry.model.id));
     if(!ids.length){toast("Every eligible model is already caught up");return}
     const total=eligible.reduce((sum,entry)=>sum+entry.ids.length,0);
-    if(!confirm(`Queue ${total} missing ${seasonLabel()} test run${total===1?"":"s"} across ${ids.length} model${ids.length===1?"":"s"}${state.buildRuns>1?` (${state.buildRuns} attempts per build test)`:""}? Carried test results from prior seasons are reused.`))return;
+    if(!confirm(`Queue ${total} missing ${seasonLabel()} test run${total===1?"":"s"} across ${ids.length} model${ids.length===1?"":"s"}? Carried test results from prior seasons are reused.`))return;
     // Queue each model with exactly its own missing tests.
     for(const entry of eligible){runBenchmarks([Number(entry.model.id)],entry.ids)}
   });
@@ -1576,12 +1587,21 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
   const timeCell=`<div class="leader-econ" title="Sum of latest per-test runtimes"><b>${formatTime(stats.duration)}</b><span class="sub">suite</span></div>`;
   return`<tr${tiedWithPrev||tiedWithNext?` class="leader-tied"`:""}><td class="leader-rank">${String(rankNum).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same weighted avg as neighbor · lower cost ranks above">TIE·COST</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)} ×${testWeight(test)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.flatAverage!=null&&stats.flatAverage!==stats.average?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.average==null?"pending":""}"${tieNote}>${stats.average??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
 }
-async function openLatestResult(modelId,testId){
-  const result=latestResult(modelId,testId);
+async function openResultInspector(result){
   if(!result){toast("Run this test first");return}
   if(result.status==="queued"||result.status==="running"){toast("This test is still running");return}
   if(result.status==="error"||result.status==="interrupted"||result.status==="cancelled"){toast(result.error||"This run needs a retry");return}
   state.inspectorId=result.id;state.inspectorResult=await getResultDetail(result.id);state.inspectorTab="artifact";renderInspector();openModal("inspectorModal");
+}
+async function openLatestResult(modelId,testId){
+  const test=testById(testId);
+  await openResultInspector((test&&eligibleResult(modelId,test))||latestResult(modelId,testId));
+}
+async function openNewestCoveredResult(modelId,testId){
+  const rows=resultsFor(modelId,testId)
+    .filter(isCoveredResult)
+    .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0));
+  await openResultInspector(rows[0]||latestResult(modelId,testId));
 }
 async function getResultDetail(id){if(detailCache.has(id))return detailCache.get(id);const detail=await api(`/api/results/${id}`);detailCache.set(id,detail);return detail}
 function cleanOutput(raw,type){
@@ -1596,20 +1616,29 @@ function cleanOutput(raw,type){
   }
   return value;
 }
-function injectSandbox(html){
+function injectSandbox(html,testId){
   // script-src allows only the pinned Three.js CDN used by Halo Arena / Tactical Grid.
   // connect-src stays 'none' so generated code still cannot fetch, XHR, or open sockets.
   // Keep this host in sync with THREE_JS_CDN in benchmark-config.mjs.
   const csp=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
+  // Playback-only. Keep in sync with DIABLO_PLAY_EXPOSE in server.mjs.
+  const expose=testId==="diablo"?`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`:"";
+  if(testId==="diablo") html=String(html||"").replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000");
+  const rendererPatch=testId==="diablo"?`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}["MeshBasicMaterial","MeshNormalMaterial","MeshDepthMaterial","LineBasicMaterial","LineDashedMaterial","PointsMaterial","SpriteMaterial"].forEach(function(n){var Orig=THREE[n];if(!Orig||Orig.__pgEm)return;function Mat(p){var m=new Orig(p);if(!m.emissive)m.emissive=new THREE.Color(0);if(m.emissiveIntensity==null)m.emissiveIntensity=0;return m}Mat.prototype=Orig.prototype;Mat.__pgEm=1;THREE[n]=Mat})})();<\/script>`:"";
   // Diagnostic hook (keep literally in sync with ARTIFACT_DIAG_HOOK in server.mjs playableHtmlDocument).
   // Captures runtime/console errors AND (a) CSP/extension script blocks via securitypolicyviolation,
   // (b) external <script src> load failures via capture-phase error, (c) a post-load THREE probe so
   // a blank canvas is explained ('Three.js blocked') instead of silent. Failures post to the parent
   // studio banner; the standalone play page also shows a visible THREE ✓/✗ pill.
   const hook=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
-  if(/<head[^>]*>/i.test(html))return html.replace(/<head[^>]*>/i,match=>match+csp+hook);
-  if(/<html[^>]*>/i.test(html))return html.replace(/<html[^>]*>/i,match=>match+`<head>${csp}${hook}</head>`);
-  return csp+hook+html;
+  if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+csp+hook+expose);
+  else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${csp}${hook}${expose}</head>`);
+  else html=csp+hook+expose+html;
+  if(rendererPatch){
+    if(/<script[^>]+three[^>]*><\/script>/i.test(html)) html=html.replace(/<script[^>]+three[^>]*><\/script>/i,m=>m+rendererPatch);
+    else html=html.replace(/<\/head>/i,rendererPatch+"</head>");
+  }
+  return html;
 }
 /* ---------------- exact prompt viewer ---------------- */
 // buildPromptBlueprint lives server-side (/api/tests/prompts). These helpers
@@ -1754,10 +1783,10 @@ function renderArtifactPanel(result,test){
         $("playCta").hidden=true;
         const frame=$("artifactFrame");
         frame.hidden=false;
-        frame.srcdoc=injectSandbox(output);
+        frame.srcdoc=injectSandbox(output,test.id);
       });
     }else if(state.inspectorTab==="artifact"){
-      $("artifactFrame").srcdoc=injectSandbox(output);
+      $("artifactFrame").srcdoc=injectSandbox(output,test.id);
     }
   }
   else panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(output)}</pre>`;

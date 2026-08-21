@@ -14,7 +14,7 @@
  *   node scripts/mpg-bench.mjs agent-eval --test-id datatool --work-dir .runs/...
  *   node scripts/mpg-bench.mjs agent-finish --test-id datatool --work-dir .runs/... --model-id 12 --steps 14 --finished 1
  *   node scripts/mpg-bench.mjs status --model-id 12
- *   node scripts/mpg-bench.mjs queue --model-id 12 [--test-ids halo,xcom] [--build-runs 1]
+ *   node scripts/mpg-bench.mjs queue --model-id 12 [--test-ids halo,xcom]
  */
 
 import fs from "fs";
@@ -486,10 +486,9 @@ async function queueJob(flags={}){
   const testIds = flags["test-ids"] || flags.testIds
     ? String(flags["test-ids"] || flags.testIds).split(",").map(s => s.trim()).filter(Boolean)
     : undefined;
-  const buildRuns = Number(flags["build-runs"] || flags.buildRuns || 1);
   const job = await api("/api/jobs", {
     method: "POST",
-    body: { modelIds: [modelId], testIds, buildRuns }
+    body: { modelIds: [modelId], testIds }
   });
   printJson({ ok:true, job });
 }
@@ -507,7 +506,7 @@ Commands:
   agent-eval --test-id fake-bug|datatool --work-dir PATH
   agent-finish --test-id fake-bug|datatool --work-dir PATH --model-id N [--steps N] [--finished 1]
   status --model-id N
-  queue --model-id N [--test-ids halo,xcom] [--build-runs 1]
+  queue --model-id N [--test-ids halo,xcom]
 
 Env:
   MPG_BASE   default http://127.0.0.1:8777

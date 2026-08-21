@@ -340,8 +340,8 @@ ${BUILD_DELIVERY_RULE}`
     outputType: "html",
     icon: "☠",
     accent: "#d64550",
-    measures: "isometric 3D systems, resource economy, cooldown management, evade timing, loot rarity, pack AI, grim art direction",
-    description: "Build a dark, isometric ARPG combat slice with resource skills, cooldowns, evade, potions, and rarity loot.",
+    measures: "isometric 3D systems, resource economy, cooldown management, evade timing, loot rarity, pack AI, grim readable art direction",
+    description: "Build a grim, isometric ARPG combat slice with resource skills, cooldowns, evade, potions, and rarity loot — dark mood, still readable.",
     maxTokens: 65536,
     checks: [
       { label: "Runs and renders real 3D (Three.js)", points: 8 },
@@ -357,10 +357,10 @@ ${BUILD_DELIVERY_RULE}`
     ],
     qualityBands: [
       { range: "0-10", desc: "Broken, won't run, no real 3D, or no combat loop." },
-      { range: "11-20", desc: "Runs but missing the resource/cooldown/loot loop or controls are mushy." },
-      { range: "21-30", desc: "Grim, readable slice with a working generator/spender loop, evade, potions, and loot." }
+      { range: "11-20", desc: "Runs but missing the resource/cooldown/loot loop, controls are mushy, or the crypt is too dark to read." },
+      { range: "21-30", desc: "Grim, camera-readable slice with a working generator/spender loop, evade, potions, and loot." }
     ],
-    prompt: `Build a VERTICAL SLICE of a dark isometric action-RPG inspired by Diablo IV.
+    prompt: `Build a VERTICAL SLICE of a grim isometric action-RPG inspired by Diablo IV.
 
 This is NOT a full video game. Do not build an open world, campaign, towns, skill tree, inventory grid, itemization, multiplayer, or save system. Ship one short playable combat slice that proves the ARPG core loop end to end.
 
@@ -372,7 +372,7 @@ Stack (required):
 - Put your own game code inline in the same file. No build step, no npm, no bundler, no other libraries, no other CDNs, no network calls after load.
 
 Vertical-slice scope:
-- One gloomy crypt/cellar room: floor, pillars, a few props, fog.
+- One grim crypt/cellar room: floor, pillars, a few props, thin fog. Not a black void.
 - 2 to 3 enemy packs plus 1 elite/boss.
 - Core loop only: move, attack, spend resource, evade, potion, loot, win/lose, restart.
 
@@ -387,7 +387,9 @@ Required mechanics (each is graded):
 - XP bar that fills as you kill, a win condition (clear the room including the elite), a lose condition (health gone), and a restart.
 
 Art direction (graded in quality):
-- Dark, moody Sanctuary palette: desaturated stone, ember light, fog. Bright cheerful low-poly fails the vibe even if systems work.
+- Grim Sanctuary palette: desaturated stone, warm ember key light, thin fog. Bright cheerful low-poly fails the vibe even if systems work.
+- MUST stay readable on camera. Player, enemies, floor, loot, and HUD have to be clearly visible. Fog is atmosphere, not a blackout. Pitch-black or crushed-shadow rooms fail this band even if systems work.
+- Lighting floor (required): HemisphereLight or equivalent fill at intensity >= 0.85 PLUS a warm point/spot near the player. Do not light the scene with fog + near-black MeshBasicMaterial alone.
 
 Output ONLY the HTML, no explanation, no markdown fences.
 

@@ -395,7 +395,24 @@ const ARTIFACT_CSP="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'
 // Diagnostic hook (keep literally in sync with `hook` in tester.html injectSandbox).
 // On the standalone /play page it also renders a visible THREE \u2713/\u2717 status pill.
 const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
-function playableHtmlDocument(raw){
+// Playback-only lift for Diablo clones. The prompt used to say "dark/gloomy/fog"
+// with no lighting floor, so every model crushed the crypt. This does not change
+// stored artifacts or scores; it only makes existing runs camera-readable.
+const DIABLO_PLAY_EXPOSE=`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`;
+const DIABLO_RENDERER_PATCH=`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}["MeshBasicMaterial","MeshNormalMaterial","MeshDepthMaterial","LineBasicMaterial","LineDashedMaterial","PointsMaterial","SpriteMaterial"].forEach(function(n){var Orig=THREE[n];if(!Orig||Orig.__pgEm)return;function Mat(p){var m=new Orig(p);if(!m.emissive)m.emissive=new THREE.Color(0);if(m.emissiveIntensity==null)m.emissiveIntensity=0;return m}Mat.prototype=Orig.prototype;Mat.__pgEm=1;THREE[n]=Mat})})();<\/script>`;
+function sanitizeDiabloPlayback(html){
+  // Playback-only. Models emit illegal hex like 0x插 or 0x4a3category which
+  // SyntaxError the whole game script. Scores and stored artifacts stay intact.
+  return String(html||"").replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000");
+}
+function withDiabloPlayExpose(html){
+  html=sanitizeDiabloPlayback(html);
+  html=html.replace(/<head[^>]*>/i,match=>match+DIABLO_PLAY_EXPOSE);
+  if(/<script[^>]+three[^>]*><\/script>/i.test(html)) html=html.replace(/<script[^>]+three[^>]*><\/script>/i,m=>m+DIABLO_RENDERER_PATCH);
+  else html=html.replace(/<\/head>/i,DIABLO_RENDERER_PATCH+"</head>");
+  return html;
+}
+function playableHtmlDocument(raw, testId){
   let html=cleanHtmlArtifact(raw);
   if(!html){
     const error=new Error("This result has no HTML artifact to play");
@@ -407,6 +424,7 @@ function playableHtmlDocument(raw){
   if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+cspMeta+ARTIFACT_DIAG_HOOK);
   else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${cspMeta}${ARTIFACT_DIAG_HOOK}</head>`);
   else html=`<!DOCTYPE html><html><head>${cspMeta}${ARTIFACT_DIAG_HOOK}<meta charset="utf-8"></head><body>${html}</body></html>`;
+  if(testId==="diablo") html=withDiabloPlayExpose(html);
   if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,match=>match+banner);
   else html+=banner;
   return html;
@@ -753,36 +771,30 @@ function normalizeReasoningLevel(level){
   const value=String(level).trim().toLowerCase();
   return VALID_REASONING_LEVELS.has(value)?value:null;
 }
-function createPersistedJob(models,tests,runsPerBuild=1,reasoningOverride=undefined){
+function createPersistedJob(models,tests,reasoningOverride=undefined){
   const id=randomUUID(),created=Date.now(),items=[];
-  const buildK=Math.max(1,Math.min(Number(runsPerBuild)||1,5));
   // undefined = use each model's current setting. null/valid string = pin this job to that effort.
   const forcedReasoning=reasoningOverride===undefined?undefined:normalizeReasoningLevel(reasoningOverride);
   db.exec("BEGIN IMMEDIATE");
   try{
-    let total=0;
-    for(const test of tests) total += (test.category==="Build"?buildK:1);
-    total *= models.length;
+    const total=models.length*tests.length;
     db.prepare("INSERT INTO jobs(id,status,created,total,done,failed) VALUES(?,?,?,?,0,0)").run(id,"queued",created,total);
     let position=0;
     for(const model of models){
       const reasoningLevel=forcedReasoning!==undefined?forcedReasoning:(model.reasoning_level||null);
       const runModel={ ...model, reasoning_level:reasoningLevel };
       for(const test of tests){
-        const k=test.category==="Build"?buildK:1;
-        for(let runIndex=1; runIndex<=k; runIndex++){
-          const info=db.prepare(`INSERT INTO results(
-            model,test,score,corr,qual,date,notes,type,output,created,
-            test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total,reasoning_level
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-            model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
-            test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,runIndex,k,reasoningLevel
-          );
-          const resultId=Number(info.lastInsertRowid);
-          db.prepare("INSERT INTO job_items(job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,'queued')")
-            .run(id,resultId,model.id,test.id,position++);
-          items.push({ model:runModel,test,resultId,runIndex,runTotal:k,status:"queued",error:null,started:null,completed:null });
-        }
+        const info=db.prepare(`INSERT INTO results(
+          model,test,score,corr,qual,date,notes,type,output,created,
+          test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total,reasoning_level
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+          model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
+          test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,1,1,reasoningLevel
+        );
+        const resultId=Number(info.lastInsertRowid);
+        db.prepare("INSERT INTO job_items(job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,'queued')")
+          .run(id,resultId,model.id,test.id,position++);
+        items.push({ model:runModel,test,resultId,runIndex:1,runTotal:1,status:"queued",error:null,started:null,completed:null });
       }
     }
     db.exec("COMMIT");
@@ -908,7 +920,19 @@ async function streamSimpleCompletion(model, test, { maxTokens, messages, allowL
     if(event.usage) usage=event.usage;
   };
   for(;;){
-    const{done,value}=await reader.read();
+    let chunk;
+    try{
+      chunk=await reader.read();
+    }catch(error){
+      const msg=String(error?.message||error);
+      if(/terminated/i.test(msg) && !isAbortError(error)){
+        const dropped=new Error(`Provider stream terminated after ${output.length} chars / ${reasoningText.length} reasoning chars`);
+        dropped.retryableProvider=true;
+        throw dropped;
+      }
+      throw error;
+    }
+    const{done,value}=chunk;
     if(done) break;
     buffer+=decoder.decode(value,{stream:true});
     let newline;
@@ -1028,7 +1052,10 @@ function isRetryableProviderError(error){
   if(/Internal Server Error/i.test(msg)) return true;
   if(/Stream ended before a terminal/i.test(msg)) return true;
   if(/Empty stream with no terminal finish/i.test(msg)) return true;
-  if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up|UND_ERR|other side closed/i.test(msg)) return true;
+  // "terminated" is undici's TypeError when OpenRouter drops an XHIGH stream mid-think.
+  // Do not treat it as a user abort — AbortError / "cancelled by user" stay fatal via isAbortError.
+  if(/terminated|UND_ERR|other side closed/i.test(msg)) return true;
+  if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up/i.test(msg)) return true;
   if(/rate limit|\b429\b|temporar(?:y|ily)|unavailable|bad gateway|gateway timeout|cloudflare|overloaded/i.test(msg)) return true;
   return false;
 }
@@ -1770,7 +1797,7 @@ async function handleApi(req,res,url){
       const test=TEST_BY_ID[row.test_id];
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
-      const html=playableHtmlDocument(row.output);
+      const html=playableHtmlDocument(row.output,row.test_id);
       const body=Buffer.from(html,"utf8");
       res.writeHead(200,{
         "Content-Type":"text/html; charset=utf-8",
@@ -1818,13 +1845,12 @@ async function handleApi(req,res,url){
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : TESTS.map(test=>test.id);
       const tests=requested.map(id=>TEST_BY_ID[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
-      const buildRuns=Math.max(1,Math.min(Number(body.buildRuns)||1,5));
-      // Optional one-off thinking override for this job only (does not change model default).
+      // One run per test, always. buildRuns in the request body is ignored.
       const reasoningOverride=body.reasoningLevel===undefined?undefined:body.reasoningLevel;
       if(reasoningOverride!==undefined && reasoningOverride!==null && reasoningOverride!=="" && !normalizeReasoningLevel(reasoningOverride)){
         return sendJson(res,400,{ error:"Invalid reasoningLevel. Use none|minimal|low|medium|high|xhigh or empty for default." });
       }
-      const job=createPersistedJob(models,tests,buildRuns,reasoningOverride);
+      const job=createPersistedJob(models,tests,reasoningOverride);
       jobs.set(job.id,job);jobQueue.push(job);processQueue();
       return sendJson(res,202,publicJob(job));
     }

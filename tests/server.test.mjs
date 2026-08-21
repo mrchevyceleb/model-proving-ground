@@ -108,7 +108,7 @@ test.before(async()=>{
           }
           if(call===2){
             res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
-            res.write(`data: ${JSON.stringify({error:{message:"Stream ended before a terminal response event"}})}\n\n`);
+            res.write(`data: ${JSON.stringify({error:{message:"terminated"}})}\n\n`);
             res.end();
             return;
           }
@@ -531,26 +531,25 @@ test("POST /api/results stores agent-test manual results with a provided correct
   assert.equal(created.body.correctness,48);
 });
 
-test("build tests fan out to buildRuns; season catch-up queues only missing tests",async()=>{
+test("jobs queue one run per test even if a client asks for buildRuns:3; season catch-up queues only missing tests",async()=>{
   const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"openrouter",modelId:"test/multirun-model",displayName:"MultiRun"})});
   const job=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["halo"],buildRuns:3})});
-  assert.equal(job.body.total,3);
+  assert.equal(job.body.total,1);
   let database=new DatabaseSync(dbPath);
   const rows=database.prepare("SELECT run_index,run_total FROM results WHERE batch_id=? ORDER BY run_index").all(job.body.id);
   const priorCount=Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='halo'").get(model.body.id).count);
   database.close();
-  assert.equal(rows.length,3);
-  assert.deepEqual(rows.map(row=>row.run_index),[1,2,3]);
-  assert.equal(rows.every(row=>row.run_total===3),true);
+  assert.equal(rows.length,1);
+  assert.deepEqual(rows.map(row=>row.run_index),[1]);
+  assert.equal(rows[0].run_total,1);
   // Catch-up queues only the requested season-3 test. Existing Halo rows remain untouched.
-  const catchupJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["fake-bug"],buildRuns:1})});
+  const catchupJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["fake-bug"]})});
   assert.equal(catchupJob.body.total,1);
   assert.equal(catchupJob.body.items[0].testId,"fake-bug");
   database=new DatabaseSync(dbPath);
   assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='halo'").get(model.body.id).count),priorCount);
   assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='fake-bug'").get(model.body.id).count),1);
   database.close();
-  // Agent tests are low-variance and ignore buildRuns entirely.
   const agentJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["datatool"],buildRuns:3})});
   assert.equal(agentJob.body.total,1);
 });
