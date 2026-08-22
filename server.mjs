@@ -9,7 +9,7 @@ import { exec, spawn } from "child_process";
 import { createHash, randomUUID } from "crypto";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
+import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, THREE_JS_CDN, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
 import { finalizeAutoScore } from "./reasoning-grader.mjs";
 import { holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 import { initSupabaseSync } from "./supabase-sync.mjs";
@@ -45,6 +45,10 @@ const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_00
 // Retry the whole completion a few times before failing the test.
 const PROVIDER_RETRY_LIMIT = Math.max(0, Number(process.env.PG_PROVIDER_RETRIES || 2));
 const PROVIDER_RETRY_BASE_MS = Math.max(250, Number(process.env.PG_PROVIDER_RETRY_MS || 2_000));
+const VIDEO_PREFLIGHT_TESTS=new Set(["diablo","drone-nyc"]);
+const ARTIFACT_PREFLIGHT_ENABLED=process.env.PG_ARTIFACT_PREFLIGHT!=="0";
+const ARTIFACT_PREFLIGHT_TIMEOUT_MS=Math.max(10_000,Number(process.env.PG_ARTIFACT_PREFLIGHT_TIMEOUT_MS||45_000));
+const ARTIFACT_REPAIR_LIMIT=Math.max(0,Math.min(2,Number(process.env.PG_ARTIFACT_REPAIRS||2)));
 
 function loadKey(){
   if(process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY.trim();
@@ -391,7 +395,7 @@ function cleanHtmlArtifact(raw){
   return value.trim();
 }
 // Same policy as tester.html injectSandbox: Three.js CDN scripts only, no network APIs.
-const ARTIFACT_CSP="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'";
+const ARTIFACT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: ${THREE_JS_CDN}; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'self'`;
 // Diagnostic hook (keep literally in sync with `hook` in tester.html injectSandbox).
 // On the standalone /play page it also renders a visible THREE \u2713/\u2717 status pill.
 const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
@@ -399,20 +403,55 @@ const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.to
 // with no lighting floor, so every model crushed the crypt. This does not change
 // stored artifacts or scores; it only makes existing runs camera-readable.
 const DIABLO_PLAY_EXPOSE=`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`;
-const DIABLO_RENDERER_PATCH=`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}["MeshBasicMaterial","MeshNormalMaterial","MeshDepthMaterial","LineBasicMaterial","LineDashedMaterial","PointsMaterial","SpriteMaterial"].forEach(function(n){var Orig=THREE[n];if(!Orig||Orig.__pgEm)return;function Mat(p){var m=new Orig(p);if(!m.emissive)m.emissive=new THREE.Color(0);if(m.emissiveIntensity==null)m.emissiveIntensity=0;return m}Mat.prototype=Orig.prototype;Mat.__pgEm=1;THREE[n]=Mat})})();<\/script>`;
+const DIABLO_RENDERER_PATCH=`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}})();<\/script>`;
+function sanitizeThreePlayback(html){
+  // Playback-only syntax salvage for unambiguous model typos. Stored artifacts
+  // and scores stay untouched; this only saves already-paid browser playback.
+  return String(html||"")
+    .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*\s*:\s*\d+(?=\s*[,}])/g,"0x000000")
+    .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000")
+    .replace(/\bx\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,"x:$1,z:$2,")
+    // Generated taxi code added an undefined `c` immediately before adding the
+    // intended cab mesh. Collapse that duplicate add instead of crashing boot.
+    .replace(/\bg\.add\(b\s*,\s*c\)\s*;\s*g\.add\(b\s*,\s*cb\)\s*;/g,"g.add(b,cb);");
+}
 function sanitizeDiabloPlayback(html){
-  // Playback-only. Models emit illegal hex like 0x插 or 0x4a3category which
-  // SyntaxError the whole game script. Scores and stored artifacts stay intact.
-  return String(html||"").replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000");
+  return sanitizeThreePlayback(html)
+    // MeshBasicMaterial has color but no emissive. Preserve intended hit flashes
+    // without mutating Three.js material classes (which breaks shader uniforms).
+    .replace(/\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.emissive\.(getHex|setHex|lerp)\b/g,"($1.emissive||$1.color).$2");
+}
+const THREE_JS_TESTS=new Set(["halo","xcom","diablo","drone-nyc"]);
+// Playback-only. Three.js Object3D.position/rotation/scale are getter-only Vector3s.
+// Models often Object.assign(mesh,{position:vec}) which TypeErrors and blacks the scene.
+const THREE_OBJECT3D_ASSIGN_PATCH=`<script id="__pg_three_assign">(function(){if(Object.assign.__pg)return;var OA=Object.assign;function assign(t){if(t&&t.isObject3D){for(var i=1;i<arguments.length;i++){var src=arguments[i];if(!src)continue;var keys=Object.keys(src);for(var k=0;k<keys.length;k++){var key=keys[k],val=src[key],cur=t[key];if((key==="position"||key==="rotation"||key==="scale"||key==="quaternion"||key==="up")&&cur&&val&&typeof cur.copy==="function")cur.copy(val);else try{t[key]=val}catch(e){}}}return t}return OA.apply(this,arguments)}assign.__pg=1;Object.assign=assign;var OM=window.THREE&&THREE.Mesh;if(OM&&!OM.__pgSafe){function M(g,m){var valid=Array.isArray(m)?m.every(function(x){return x&&x.isMaterial}):m&&m.isMaterial;if(!valid)m=new THREE.MeshBasicMaterial({color:0x777777});return Reflect.construct(OM,[g,m],new.target||M)}Object.setPrototypeOf(M,OM);M.prototype=OM.prototype;M.__pgSafe=1;THREE.Mesh=M}})();<\/script>`;
+// Playback-only speed assist for archived slow drones. New preflight-passing
+// artifacts start at honest 1x; old/unverified artifacts start at 2.5x and expose
+// a visible toggle so recording can be fast without silently changing the score.
+function droneClockPatch(defaultSpeed=1){
+  const speed=defaultSpeed>1?2.5:1;
+  return `<script id="__pg_drone_speed">(function(){if(!window.THREE||!THREE.Clock||THREE.Clock.prototype.__pgSpeed)return;var gd=THREE.Clock.prototype.getDelta;window.__pgDroneSpeed=${speed};THREE.Clock.prototype.getDelta=function(){return Math.min(gd.call(this)*(Number(window.__pgDroneSpeed)||1),0.12)};THREE.Clock.prototype.__pgSpeed=1;window.__pgToggleDroneSpeed=function(btn){window.__pgDroneSpeed=window.__pgDroneSpeed>1?1:2.5;if(btn)btn.textContent='PLAYBACK '+window.__pgDroneSpeed+'×'}})();<\/script>`;
+}
+function playbackGuide(testId,droneSpeed=1){
+  const controls=testId==="diablo"
+    ? "WASD / click move · LMB basic · 1–4 skills · Space evade · Q potion"
+    : testId==="drone-nyc"
+      ? "Click scene · mouse look · WASD fly · E up · Q down · Shift boost · Esc release"
+      : "";
+  if(!controls)return "";
+  const speed=testId==="drone-nyc"?`<button onclick="__pgToggleDroneSpeed(this)" style="pointer-events:auto;margin-top:7px;border:1px solid rgba(255,255,255,.3);border-radius:6px;background:#151820;color:#bde8ff;padding:4px 7px;font:700 10px system-ui;cursor:pointer">PLAYBACK ${droneSpeed>1?"2.5":"1"}×</button>`:"";
+  return `<div id="__pg_controls" style="position:fixed;top:58px;right:12px;z-index:2147483646;max-width:330px;background:rgba(10,11,15,.82);color:#f2efe8;border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:8px 10px;font:11px/1.45 system-ui,sans-serif;box-shadow:0 5px 20px rgba(0,0,0,.35);pointer-events:none"><b style="display:block;color:#9fa8b8;font-size:9px;letter-spacing:.12em">PLAYBACK GUIDE · PROMPT CONTROLS</b>${controls}${speed}</div>`;
+}
+function insertAfterThreeScript(html,snippet){
+  if(/<script[^>]+three[^>]*><\/script>/i.test(html)) return html.replace(/<script[^>]+three[^>]*><\/script>/i,m=>m+snippet);
+  return html.replace(/<\/head>/i,snippet+"</head>");
 }
 function withDiabloPlayExpose(html){
   html=sanitizeDiabloPlayback(html);
   html=html.replace(/<head[^>]*>/i,match=>match+DIABLO_PLAY_EXPOSE);
-  if(/<script[^>]+three[^>]*><\/script>/i.test(html)) html=html.replace(/<script[^>]+three[^>]*><\/script>/i,m=>m+DIABLO_RENDERER_PATCH);
-  else html=html.replace(/<\/head>/i,DIABLO_RENDERER_PATCH+"</head>");
-  return html;
+  return insertAfterThreeScript(html,DIABLO_RENDERER_PATCH);
 }
-function playableHtmlDocument(raw, testId){
+function playableHtmlDocument(raw,testId,{droneSpeed=1}={}){
   let html=cleanHtmlArtifact(raw);
   if(!html){
     const error=new Error("This result has no HTML artifact to play");
@@ -424,10 +463,77 @@ function playableHtmlDocument(raw, testId){
   if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+cspMeta+ARTIFACT_DIAG_HOOK);
   else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${cspMeta}${ARTIFACT_DIAG_HOOK}</head>`);
   else html=`<!DOCTYPE html><html><head>${cspMeta}${ARTIFACT_DIAG_HOOK}<meta charset="utf-8"></head><body>${html}</body></html>`;
+  if(THREE_JS_TESTS.has(testId)){
+    html=sanitizeThreePlayback(html);
+    html=insertAfterThreeScript(html,THREE_OBJECT3D_ASSIGN_PATCH);
+  }
+  if(testId==="drone-nyc") html=insertAfterThreeScript(html,droneClockPatch(droneSpeed));
   if(testId==="diablo") html=withDiabloPlayExpose(html);
-  if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,match=>match+banner);
-  else html+=banner;
+  const playbackChrome=banner+playbackGuide(testId,droneSpeed);
+  if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,match=>match+playbackChrome);
+  else html+=playbackChrome;
   return html;
+}
+function standalonePlayerDocument(artifact,title="Generated benchmark artifact"){
+  const srcdoc=String(artifact||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="allow-scripts allow-pointer-lock" allow="fullscreen" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe></body></html>`;
+}
+
+const activeArtifactSmokeChildren=new Set();
+const artifactPreflightCache=new Map();
+const ARTIFACT_PREFLIGHT_CACHE_MS=10*60_000;
+function artifactPreflightSummary(report){
+  return (report?.failures||[]).map(item=>`${item.code}: ${item.detail}`).join(" | ").slice(0,1600);
+}
+async function runArtifactPreflight(output,testId,signal){
+  if(!ARTIFACT_PREFLIGHT_ENABLED||!VIDEO_PREFLIGHT_TESTS.has(testId))return{available:false,ok:true,skipped:true,failures:[]};
+  if(signal?.aborted){const error=new Error("Artifact preflight cancelled");error.name="AbortError";throw error}
+  const cleaned=cleanHtmlArtifact(output);
+  const cacheKey=`${testId}:${createHash("sha256").update(cleaned).digest("hex")}`;
+  const cached=artifactPreflightCache.get(cacheKey);
+  if(cached&&Date.now()-cached.at<ARTIFACT_PREFLIGHT_CACHE_MS)return cached.report;
+  if(cached)artifactPreflightCache.delete(cacheKey);
+  const directory=fs.mkdtempSync(path.join(tmpdir(),"model-proving-ground-smoke-"));
+  const input=path.join(directory,"artifact.html");
+  fs.writeFileSync(input,cleaned,"utf8");
+  return new Promise((resolve,reject)=>{
+    let child,stdout="",stderr="",settled=false,timer,stopping=false;
+    const finish=(report,error=null)=>{
+      if(settled)return;settled=true;clearTimeout(timer);
+      signal?.removeEventListener("abort",onAbort);if(child)activeArtifactSmokeChildren.delete(child);
+      try{fs.rmSync(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{}
+      if(error)reject(error);else{
+        if(report?.available){artifactPreflightCache.set(cacheKey,{at:Date.now(),report});if(artifactPreflightCache.size>100)artifactPreflightCache.delete(artifactPreflightCache.keys().next().value)}
+        resolve(report);
+      }
+    };
+    const stop=async(reason,aborted=false)=>{
+      if(settled||stopping)return;stopping=true;
+      if(child)await terminateProcessTree(child);
+      if(aborted){const error=new Error(reason);error.name="AbortError";finish(null,error);return}
+      finish({available:false,ok:false,infrastructureError:reason,failures:[{code:"preflight_unavailable",detail:reason}]});
+    };
+    const onAbort=()=>void stop("Artifact preflight cancelled",true);
+    try{
+      child=spawn(process.execPath,[path.join(__dirname,"scripts","artifact-smoke.mjs"),"--file",input,"--test",testId],{
+        cwd:__dirname,stdio:["ignore","pipe","pipe"],windowsHide:true,detached:process.platform!=="win32"
+      });
+    }catch(error){finish({available:false,ok:false,infrastructureError:error.message,failures:[{code:"preflight_unavailable",detail:error.message}]});return}
+    activeArtifactSmokeChildren.add(child);
+    signal?.addEventListener("abort",onAbort,{once:true});
+    if(signal?.aborted){onAbort();return}
+    child.stdout.on("data",chunk=>{stdout=(stdout+chunk.toString()).slice(-256_000)});
+    child.stderr.on("data",chunk=>{stderr=(stderr+chunk.toString()).slice(-32_000)});
+    child.on("error",error=>finish({available:false,ok:false,infrastructureError:error.message,failures:[{code:"preflight_unavailable",detail:error.message}]}));
+    child.on("close",()=>{
+      if(stopping)return;
+      const marker=stdout.match(/PG_ARTIFACT_SMOKE:(\{.*\})/s);
+      if(!marker){finish({available:false,ok:false,infrastructureError:(stderr||stdout||"Artifact preflight returned no result").slice(-1200),failures:[{code:"preflight_unavailable",detail:(stderr||"No smoke result").slice(-500)}]});return}
+      try{finish({available:true,...JSON.parse(marker[1])})}
+      catch(error){finish({available:false,ok:false,infrastructureError:error.message,failures:[{code:"preflight_unavailable",detail:error.message}]})}
+    });
+    timer=setTimeout(()=>void stop(`Artifact preflight timed out after ${Math.round(ARTIFACT_PREFLIGHT_TIMEOUT_MS/1000)}s`),ARTIFACT_PREFLIGHT_TIMEOUT_MS);
+  });
 }
 // Self-containment guard for STL export. The old version collected EVERY identifier and
 // matched bare words, so English prose like "bottom surface" / "I use" in a model text
@@ -868,7 +974,15 @@ function finalizeSimpleOutput(content, reasoningText, test, finishReason=null, a
   return { output:"", salvagedFromReasoning:false };
 }
 
-async function streamSimpleCompletion(model, test, { maxTokens, messages, allowLengthSalvage=true }, onProgress, started, parentSignal){
+function partialArtifactWorthKeeping(output,test,{continuation=false}={}){
+  const text=String(output||"").trim();
+  if(!text)return false;
+  if(continuation)return true;
+  if(test.outputType==="html")return/^(?:```(?:html)?\s*)?(?:<!doctype\s+html|<html\b)/i.test(text);
+  if(test.outputType==="openscad")return/^(?:```(?:openscad|scad)?\s*)?(?:\/\/|\/\*|\$|[A-Za-z_]\w*\s*=|module\s+|function\s+|union\s*\(|difference\s*\()/i.test(text);
+  return false;
+}
+async function streamSimpleCompletion(model,test,{maxTokens,messages,allowLengthSalvage=true,salvagePartialOnDrop=false},onProgress,started,parentSignal){
   const prov=providerFor(model.source);
   if(prov.id!=="lm-studio"&&!prov.key) throw new Error(`${prov.label} key is not configured`);
   const endpoint=`${prov.base}/chat/completions`;
@@ -924,8 +1038,23 @@ async function streamSimpleCompletion(model, test, { maxTokens, messages, allowL
     try{
       chunk=await reader.read();
     }catch(error){
-      const msg=String(error?.message||error);
-      if(/terminated/i.test(msg) && !isAbortError(error)){
+      if(!isAbortError(error) && isRetryableProviderError(error)){
+        // A final SSE frame may be complete but lack its newline. Malformed JSON is
+        // ignored by processLine; preserve any content parsed before the transport died.
+        if(buffer.trim()){try{processLine(buffer)}catch{}}
+        // Keep every plausible artifact prefix (and every continuation tail), not
+        // just large chunks, so a dropped stream never restarts paid build work.
+        if(test.category==="Build"&&partialArtifactWorthKeeping(output,test,{continuation:salvagePartialOnDrop})){
+          return{
+            output,
+            finishReason:finishReason||"stream_drop",
+            usage,
+            reasoningChars:reasoningText.length,
+            maxTokens,
+            salvagedFromReasoning:false,
+            recoveredStreamDrop:true
+          };
+        }
         const dropped=new Error(`Provider stream terminated after ${output.length} chars / ${reasoningText.length} reasoning chars`);
         dropped.retryableProvider=true;
         throw dropped;
@@ -1038,6 +1167,105 @@ function mergeUsage(a={}, b={}){
   return out;
 }
 
+function compactArtifactPreflight(report){
+  if(!report)return null;
+  const initial=report.metrics?.initial||{};
+  return{
+    available:report.available!==false,
+    ok:Boolean(report.ok),
+    failures:(report.failures||[]).slice(0,12),
+    errors:(report.errors||[]).slice(0,8),
+    metrics:{
+      renders:initial.renders??null,
+      canvases:Array.isArray(initial.canvases)?initial.canvases.length:null,
+      motion:report.metrics?.motion||null,
+      visual:report.metrics?.visual||null
+    }
+  };
+}
+function artifactPreflightScore(report){
+  if(!report?.available)return Number.POSITIVE_INFINITY;
+  const weights={runtime_error:20,preflight_crash:20,three_missing:15,canvas_missing:15,render_loop_missing:12,controls_missing:8,controls_inert:10,flight_too_slow_or_blocked:8,intro_gate:5,scene_too_dark:4,visual_unreadable:6};
+  return(report.failures||[]).reduce((sum,item)=>sum+(weights[item.code]||3),0);
+}
+async function makeVideoReady(model,test,last,baseMessages,onProgress,started,signal){
+  onProgress({phase:"browser preflight",chars:last.output.length,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started});
+  let report=await runArtifactPreflight(last.output,test.id,signal);
+  if(!report.available)return{last,videoReady:null,authoredPreflight:compactArtifactPreflight(report),artifactRepairPasses:0,preflightHistory:[]};
+  const history=[compactArtifactPreflight(report)];
+  let best={output:last.output,report,score:artifactPreflightScore(report)};
+  let artifactRepairPasses=0;
+  const artifactRepairErrors=[];
+  while(!report.ok&&artifactRepairPasses<ARTIFACT_REPAIR_LIMIT){
+    artifactRepairPasses+=1;
+    const failureText=artifactPreflightSummary(report)||"The browser artifact is not video-ready";
+    onProgress({
+      phase:`repairing browser artifact (${artifactRepairPasses}/${ARTIFACT_REPAIR_LIMIT})`,
+      chars:last.output.length,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started,
+      maxTokens:test.maxTokens,artifactRepairPasses,preflightFailures:report.failures?.length||0
+    });
+    const repairModel=model.reasoning_level?{...model,reasoning_level:"low"}:model;
+    let repair=null;
+    for(let repairAttempt=1;repairAttempt<=2&&!repair;repairAttempt++){
+      try{
+        repair=await streamSimpleCompletion(repairModel,test,{
+          maxTokens:test.maxTokens,
+          salvagePartialOnDrop:true,
+          allowLengthSalvage:false,
+          messages:[
+            ...baseMessages,
+            {role:"assistant",content:last.output},
+            {role:"user",content:`BROWSER PREFLIGHT FAILED. Repair the existing artifact; do not redesign or add scope. Failures: ${failureText}\n\nReturn ONLY one complete corrected HTML document. Preserve all working mechanics and visuals. Make the smallest reliable fixes, ensure controls are visible immediately, and ensure the result runs with no console errors.`}
+          ]
+        },onProgress,started,signal);
+      }catch(error){
+        if(isAbortError(error))throw error;
+        artifactRepairErrors.push(String(error?.message||error).slice(0,300));
+        if(!isRetryableProviderError(error)||repairAttempt>=2)break;
+        onProgress({phase:`retrying targeted artifact repair (${repairAttempt}/2)`,chars:last.output.length,elapsedMs:Date.now()-started,artifactRepairPasses});
+        await sleep(PROVIDER_RETRY_BASE_MS,signal);
+      }
+    }
+    if(!repair)break;
+    last={
+      ...last,
+      usage:mergeUsage(last.usage,repair.usage),
+      reasoningChars:(last.reasoningChars||0)+(repair.reasoningChars||0),
+      maxTokens:repair.maxTokens||last.maxTokens
+    };
+    if(!repair.output.trim())break;
+    const candidate={
+      ...last,
+      output:repair.output,
+      finishReason:repair.finishReason||last.finishReason,
+      salvagedFromReasoning:Boolean(last.salvagedFromReasoning||repair.salvagedFromReasoning)
+    };
+    onProgress({phase:`verifying artifact repair (${artifactRepairPasses}/${ARTIFACT_REPAIR_LIMIT})`,chars:candidate.output.length,elapsedMs:Date.now()-started,artifactRepairPasses});
+    report=await runArtifactPreflight(candidate.output,test.id,signal);
+    history.push(compactArtifactPreflight(report));
+    if(!report.available){report=best.report;break}
+    const score=artifactPreflightScore(report);
+    if(report.ok||score<best.score){last=candidate;best={output:candidate.output,report,score}}
+    else report=best.report;
+  }
+  if(!best.report.ok){
+    // Last resort for already-paid output: verify the same deterministic playback
+    // document the studio will open (syntax/material salvage + visible guide).
+    onProgress({phase:"verifying salvaged playback",chars:best.output.length,elapsedMs:Date.now()-started,artifactRepairPasses});
+    const playbackReport=await runArtifactPreflight(playableHtmlDocument(best.output,test.id,{droneSpeed:2.5}),test.id,signal);
+    history.push(compactArtifactPreflight(playbackReport));
+    return{
+      last:{...last,output:best.output},
+      videoReady:Boolean(playbackReport.available&&playbackReport.ok),
+      authoredPreflight:compactArtifactPreflight(best.report),
+      playbackPreflight:compactArtifactPreflight(playbackReport),
+      playbackSalvaged:Boolean(playbackReport.available&&playbackReport.ok),
+      artifactRepairPasses,artifactRepairErrors,preflightHistory:history
+    };
+  }
+  return{last,videoReady:true,authoredPreflight:compactArtifactPreflight(best.report),artifactRepairPasses,artifactRepairErrors,preflightHistory:history};
+}
+
 function isAbortError(error){
   if(!error) return false;
   if(error.name==="AbortError") return true;
@@ -1122,15 +1350,16 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
           break;
         }
 
-        // One continue pass for token-ceiling truncations mid-artifact. Still full thinking.
-        // Never "continue" a salvaged reasoning dump. It was never a submitted artifact, so
-        // replaying it as an assistant turn makes the model continue its own thinking instead
-        // of finishing a deliverable.
-        if(last.output.trim() && !last.salvagedFromReasoning && artifactLooksTruncated(last.output, test, last.finishReason)){
+        // Continue a truncated artifact at most twice, always preserving the paid
+        // prefix. A continuation can itself suffer a stream drop, so re-check the
+        // stitched file before deciding it is done. Never continue reasoning salvage.
+        let continuationPass=0;
+        while(continuationPass<2 && last.output.trim() && !last.salvagedFromReasoning && artifactLooksTruncated(last.output, test, last.finishReason)){
+          continuationPass+=1;
           continuedFromTruncation=true;
           const contMax=Math.min(Math.max(test.maxTokens, 32_768), 131_072);
           onProgress({
-            phase:"continuing truncated artifact",
+            phase:`continuing truncated artifact (${continuationPass}/2)`,
             chars:last.output.length,
             reasoningChars:last.reasoningChars||0,
             elapsedMs:Date.now()-started,
@@ -1140,6 +1369,7 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
           });
           const cont=await streamSimpleCompletion(model, test, {
             maxTokens:contMax,
+            salvagePartialOnDrop:true,
             // A continuation that burns its own budget on reasoning must not have that
             // thinking scraped and stitched onto a genuine artifact.
             allowLengthSalvage:false,
@@ -1150,7 +1380,7 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
             ]
           }, onProgress, started, controller.signal);
           last={
-            // Keep the original artifact when the continuation produced nothing usable.
+            // Keep the accumulated artifact when the continuation produced nothing usable.
             output:cont.output.trim() ? stitchContinuation(last.output, cont.output, test) : last.output,
             finishReason:cont.finishReason||last.finishReason,
             usage:mergeUsage(last.usage, cont.usage),
@@ -1158,8 +1388,14 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
             maxTokens:contMax,
             salvagedFromReasoning:Boolean(last.salvagedFromReasoning||cont.salvagedFromReasoning)
           };
+          if(!cont.output.trim())break;
         }
 
+        let video=null;
+        if(last.output.trim()&&VIDEO_PREFLIGHT_TESTS.has(test.id)){
+          video=await makeVideoReady(model,test,last,baseMessages,onProgress,started,controller.signal);
+          last=video.last;
+        }
         if(last.output.trim()){
           return{
             output:last.output,
@@ -1172,7 +1408,14 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
             salvagedFromReasoning:Boolean(last.salvagedFromReasoning),
             continuedFromTruncation,
             providerRetries:providerAttempt-1,
-            providerErrors:providerErrors.length?providerErrors.slice():undefined
+            providerErrors:providerErrors.length?providerErrors.slice():undefined,
+            videoReady:video?.videoReady,
+            artifactPreflight:video?.authoredPreflight||null,
+            playbackPreflight:video?.playbackPreflight||null,
+            playbackSalvaged:Boolean(video?.playbackSalvaged),
+            artifactRepairPasses:video?.artifactRepairPasses||0,
+            artifactRepairErrors:video?.artifactRepairErrors||undefined,
+            preflightHistory:video?.preflightHistory||undefined
           };
         }
 
@@ -1377,6 +1620,13 @@ async function processJob(job){
       if(result.continuedFromTruncation) runRubric.continuedFromTruncation=true;
       if(result.providerRetries) runRubric.providerRetries=result.providerRetries;
       if(result.providerErrors?.length) runRubric.providerErrors=result.providerErrors;
+      if(result.videoReady!=null) runRubric.videoReady=Boolean(result.videoReady);
+      if(result.artifactPreflight) runRubric.artifactPreflight=result.artifactPreflight;
+      if(result.playbackPreflight) runRubric.playbackPreflight=result.playbackPreflight;
+      if(result.playbackSalvaged) runRubric.playbackSalvaged=true;
+      if(result.artifactRepairPasses) runRubric.artifactRepairPasses=result.artifactRepairPasses;
+      if(result.artifactRepairErrors?.length) runRubric.artifactRepairErrors=result.artifactRepairErrors;
+      if(result.preflightHistory?.length) runRubric.preflightHistory=result.preflightHistory;
       updateResultStatus(item.resultId,{
         status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
         quality:autoScore?autoScore.quality:null,
@@ -1455,6 +1705,7 @@ async function handleApi(req,res,url){
         activeJobs:activeJobCount,
         jobConcurrency:JOB_CONCURRENCY,
         queuedJobs:jobQueue.length,
+        artifactPreflight:{enabled:ARTIFACT_PREFLIGHT_ENABLED,tests:[...VIDEO_PREFLIGHT_TESTS],repairLimit:ARTIFACT_REPAIR_LIMIT},
         version:BENCHMARK_VERSION,
         holdout: holdoutsActive() ? activeSeasonMeta() : null,
         dbPath:DB_PATH,
@@ -1478,6 +1729,15 @@ async function handleApi(req,res,url){
         blueprints[test.id] = bp;
       }
       return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints, holdout: holdoutsActive() ? activeSeasonMeta() : null });
+    }
+    if(req.method==="POST" && pathname==="/api/artifacts/preflight"){
+      const body=await readBody(req,5_000_000);
+      const testId=String(body.testId||"").trim();
+      if(!VIDEO_PREFLIGHT_TESTS.has(testId))return sendJson(res,400,{error:"Preflight supports Diablo Arena and Fifth Avenue Drone"});
+      const output=String(body.output||"");
+      if(!output.trim())return sendJson(res,400,{error:"Artifact output is required"});
+      const report=await runArtifactPreflight(output,testId);
+      return sendJson(res,200,report);
     }
     if(req.method==="GET" && pathname==="/api/catalog"){
       const models=await fetchCatalog();
@@ -1738,6 +1998,16 @@ async function handleApi(req,res,url){
       const notes=String(body.notes||"").slice(0,4000);
       const rubric={};
       if(body.agentMeta && typeof body.agentMeta==="object") rubric.agent=body.agentMeta;
+      if(VIDEO_PREFLIGHT_TESTS.has(test.id)){
+        // Never trust a client-supplied "ok" bit: the server re-runs Chromium on
+        // the exact submitted bytes. Client data is retained only as diagnostics.
+        const verified=await runArtifactPreflight(output,test.id);
+        rubric.artifactPreflight=compactArtifactPreflight(verified);
+        rubric.videoReady=verified.available===false?null:Boolean(verified.ok);
+        if(body.artifactPreflight&&typeof body.artifactPreflight==="object"&&!Array.isArray(body.artifactPreflight))rubric.clientArtifactPreflight=compactArtifactPreflight({available:true,...body.artifactPreflight});
+        const repairs=clampInt(body.artifactRepairPasses,0,ARTIFACT_REPAIR_LIMIT);
+        if(repairs)rubric.reportedArtifactRepairPasses=repairs;
+      }
       // Auto-grade agent tests on document/self-run submit so Pi entries score immediately.
       const wantAuto=body.autoScore!==false;
       const auto=wantAuto ? buildAutoScore(test,{
@@ -1790,14 +2060,18 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/play$/);
     if(match && req.method==="GET"){
-      // Full-tab play page for HTML artifacts. Modal iframes cannot reliably do
-      // pointer-lock FPS controls; this is the real judging surface.
+      // Full-tab player uses a trusted wrapper plus an opaque-origin sandboxed
+      // iframe. Pointer lock still works, but generated code cannot read studio
+      // localStorage/cookies or execute as the studio origin.
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const test=TEST_BY_ID[row.test_id];
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
-      const html=playableHtmlDocument(row.output,row.test_id);
+      const rubric=parseJson(row.rubric_json,{})||{};
+      const droneSpeed=row.test_id==="drone-nyc"&&rubric.artifactPreflight?.ok?1:2.5;
+      const artifact=playableHtmlDocument(row.output,row.test_id,{droneSpeed});
+      const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`);
       const body=Buffer.from(html,"utf8");
       res.writeHead(200,{
         "Content-Type":"text/html; charset=utf-8",
@@ -1955,6 +2229,7 @@ function shutdown(){
   try{ clearInterval(checkpointTimer); }catch{}
   abortAllJobResources();
   for(const child of activeOpenScadChildren)terminateProcessTree(child);
+  for(const child of activeArtifactSmokeChildren)terminateProcessTree(child);
   try{
     db.exec("BEGIN IMMEDIATE");
     db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL,completed=NULL WHERE status='running'").run();

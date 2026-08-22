@@ -84,6 +84,9 @@ test.before(async()=>{
         {id:"local/reasoner-content-in-reasoning",object:"model",owned_by:"lm-studio"},
         {id:"local/truncated-html",object:"model",owned_by:"lm-studio"},
         {id:"local/provider-flaky",object:"model",owned_by:"lm-studio"},
+        {id:"local/provider-partial",object:"model",owned_by:"lm-studio"},
+        {id:"local/video-repair",object:"model",owned_by:"lm-studio"},
+        {id:"local/video-cancel",object:"model",owned_by:"lm-studio"},
         {id:"local/provider-dead",object:"model",owned_by:"lm-studio"}
       ]});
       res.writeHead(200,{"Content-Type":"application/json"});res.end(body);return;
@@ -116,6 +119,38 @@ test.before(async()=>{
           const html="<!DOCTYPE html><html><body><h1>halo recovered</h1><script>console.log('ok')</script></body></html>";
           res.write(`data: ${JSON.stringify({choices:[{delta:{content:html}}]})}\n\n`);
           res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:3,completion_tokens:9,total_tokens:12}})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/provider-partial"){
+          res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+          if(call===1){
+            const partial="<!DOCTYPE html><html><body><h1>paid partial survives</h1><script>"+"/* streamed */".repeat(50);
+            res.write(`data: ${JSON.stringify({choices:[{delta:{content:partial}}]})}\n\n`);
+            res.write('data: {"choices":['); // deliberately truncated SSE/JSON tail
+            setTimeout(()=>res.destroy(),10);
+            return;
+          }
+          res.write(`data: ${JSON.stringify({choices:[{delta:{content:"console.log('continued')</script></body></html>"}}]})}\n\n`);
+          res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:3,completion_tokens:4,total_tokens:7}})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/video-cancel"){
+          res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+          const content=`<!DOCTYPE html><html><body><div>WASD move · Space evade · Q potion · 1 2 skills · ${Date.now()}</div><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script><script>const bad={x:-3.2,2.4};</script></body></html>`;
+          res.write(`data: ${JSON.stringify({choices:[{delta:{content}}]})}\n\n`);
+          res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}]})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/video-repair"){
+          res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+          const content=call===1
+            ?`<!DOCTYPE html><html><body><div>WASD move · Space evade · Q potion · 1 2 skills</div><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script><script>const bad={x:-3.2,2.4};</script></body></html>`
+            :`<!DOCTYPE html><html><body style="margin:0;background:#392820;color:white"><div>WASD move · LMB attack · Space evade · Q potion · 1 2 skills</div><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script><script>const scene=new THREE.Scene();scene.background=new THREE.Color(0x392820);const camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,100);camera.position.z=8;const renderer=new THREE.WebGLRenderer();renderer.setSize(innerWidth,innerHeight);document.body.appendChild(renderer.domElement);scene.add(new THREE.Mesh(new THREE.BoxGeometry(3,3,3),new THREE.MeshBasicMaterial({color:0xff7733})));addEventListener('keydown',()=>{});addEventListener('click',()=>{});function frame(){requestAnimationFrame(frame);renderer.render(scene,camera)}frame();</script></body></html>`;
+          res.write(`data: ${JSON.stringify({choices:[{delta:{content}}]})}\n\n`);
+          res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:4,completion_tokens:10,total_tokens:14}})}\n\n`);
           res.end("data: [DONE]\n\n");
           return;
         }
@@ -309,6 +344,10 @@ test("HTML artifacts can be opened as a full-tab browser player",async()=>{
   const database=new DatabaseSync(dbPath);
   const info=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
     VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Halo Arena","2026-07-10","html","```html\n<!DOCTYPE html><html><head><title>slice</title></head><body><h1>play me</h1><script src=\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js\"></script></body></html>\n```",Date.now(),"halo",model.id,"complete",0);
+  const diablo=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Diablo Arena","2026-07-10","html",`<!DOCTYPE html><html><head><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script></head><body><script>const bad=0x插;const p={x:-3.2,2.4,pack:3};x.material.emissive.getHex();</script></body></html>`,Date.now(),"diablo",model.id,"complete",0);
+  const drone=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored,rubric_json)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Fifth Avenue Drone","2026-07-10","html",`<!DOCTYPE html><html><head><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script></head><body><canvas></canvas><script>const m={emissive:0x664republic:0};g.add(b,c);g.add(b,cb);</script></body></html>`,Date.now(),"drone-nyc",model.id,"complete",0,JSON.stringify({artifactPreflight:{ok:true}}));
   const blocked=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
     VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Penguin Meltdown","2026-07-10","text","svg",Date.now(),"penguinsvg",model.id,"complete",0);
   database.close();
@@ -317,9 +356,30 @@ test("HTML artifacts can be opened as a full-tab browser player",async()=>{
   assert.equal(play.status,200,html);
   assert.match(play.headers.get("content-type")||"",/text\/html/i);
   assert.match(play.headers.get("content-security-policy")||"",/connect-src 'none'/);
+  assert.match(play.headers.get("content-security-policy")||"",/three@0\.160\.0\/build\/three\.min\.js/);
+  assert.match(html,/sandbox="allow-scripts allow-pointer-lock"/);
+  assert.doesNotMatch(html,/allow-same-origin/);
   assert.match(html,/play me/);
   assert.match(html,/cdn\.jsdelivr\.net/);
   assert.match(html,/Playing generated artifact|__pg_play_banner/);
+  assert.match(html,/__pg_three_assign/);
+  const diabloPlay=await fetch(`http://127.0.0.1:${port}/api/results/${diablo.lastInsertRowid}/play`);
+  const diabloHtml=await diabloPlay.text();
+  assert.equal(diabloPlay.status,200,diabloHtml);
+  assert.match(diabloHtml,/const bad=0x000000/);
+  assert.match(diabloHtml,/x:-3\.2,z:2\.4,pack:3/);
+  assert.match(diabloHtml,/\(x\.material\.emissive\|\|x\.material\.color\)\.getHex/);
+  assert.doesNotMatch(diabloHtml,/__pgEm/);
+  assert.match(diabloHtml,/PLAYBACK GUIDE · PROMPT CONTROLS/);
+  const dronePlay=await fetch(`http://127.0.0.1:${port}/api/results/${drone.lastInsertRowid}/play`);
+  const droneHtml=await dronePlay.text();
+  assert.equal(dronePlay.status,200,droneHtml);
+  assert.match(droneHtml,/__pg_drone_speed/);
+  assert.match(droneHtml,/__pgSafe/);
+  assert.match(droneHtml,/emissive:0x000000/);
+  assert.match(droneHtml,/g\.add\(b,cb\)/);
+  assert.match(droneHtml,/PLAYBACK 1×/);
+  assert.match(droneHtml,/Shift boost/);
   const wrong=await fetch(`http://127.0.0.1:${port}/api/results/${blocked.lastInsertRowid}/play`);
   assert.equal(wrong.status,400);
 });
@@ -561,6 +621,54 @@ test("config exposes holdout=null when no private season is active",async()=>{
   assert.equal(health.body.holdout,null);
 });
 
+test("video builds are browser-smoked and auto-repaired before completion",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/video-repair",displayName:"Local Video Repair"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/video-repair");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["diablo"]})});
+  let job=created.body;
+  const deadline=Date.now()+40_000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,100));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error);
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.equal(result.body.rubric.videoReady,true,JSON.stringify(result.body.rubric.artifactPreflight));
+  assert.equal(result.body.rubric.artifactRepairPasses,1);
+  assert.equal(result.body.rubric.artifactPreflight.ok,true);
+  assert.match(result.body.output,/new THREE\.WebGLRenderer/);
+  assert.equal(lmCallCounts.get("local/video-repair"),2);
+});
+
+test("cancelling during browser preflight cannot mark the artifact complete",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/video-cancel",displayName:"Local Video Cancel"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/video-cancel");
+  assert.ok(model);
+  lmCallCounts.clear();
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["diablo"]})});
+  let job=created.body;
+  const phaseDeadline=Date.now()+10_000;
+  while(Date.now()<phaseDeadline&&!String(job.current?.phase||"").includes("browser preflight")){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.match(String(job.current?.phase||""),/browser preflight/);
+  await request(`/api/jobs/${job.id}/cancel`,{method:"POST",body:"{}"});
+  const deadline=Date.now()+10_000;
+  while(Date.now()<deadline&&!['cancelled','complete','error'].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"cancelled");
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.equal(result.body.status,"cancelled");
+});
+
 test("simple tests auto-retry OpenRouter-style provider stream drops and 500s",async()=>{
   const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-flaky",displayName:"Local Provider Flaky"})});
   assert.ok([200,201].includes(createdModel.response.status));
@@ -582,6 +690,29 @@ test("simple tests auto-retry OpenRouter-style provider stream drops and 500s",a
   assert.match(result.body.output,/halo recovered/i);
   assert.equal(result.body.rubric.providerRetries,2);
   assert.equal(lmCallCounts.get("local/provider-flaky"),3);
+});
+
+test("a dropped stream keeps paid partial build bytes and continues instead of restarting",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-partial",displayName:"Local Provider Partial"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-partial");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  let job=created.body;
+  const deadline=Date.now()+15000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error);
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.match(result.body.output,/paid partial survives/);
+  assert.match(result.body.output,/continued/);
+  assert.equal(lmCallCounts.get("local/provider-partial"),2);
+  assert.equal(result.body.rubric.providerRetries||0,0);
+  assert.equal(result.body.rubric.continuedFromTruncation,true);
 });
 
 test("provider retries exhaust and still surface the failure",async()=>{

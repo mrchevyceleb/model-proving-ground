@@ -342,7 +342,7 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#d64550",
     measures: "isometric 3D systems, resource economy, cooldown management, evade timing, loot rarity, pack AI, grim readable art direction",
     description: "Build a grim, isometric ARPG combat slice with resource skills, cooldowns, evade, potions, and rarity loot — dark mood, still readable.",
-    maxTokens: 65536,
+    maxTokens: 32768,
     checks: [
       { label: "Runs and renders real 3D (Three.js)", points: 8 },
       { label: "No console errors", points: 7 },
@@ -373,10 +373,13 @@ Stack (required):
 
 Vertical-slice scope:
 - One grim crypt/cellar room: floor, pillars, a few props, thin fog. Not a black void.
-- 2 to 3 enemy packs plus 1 elite/boss.
+- 2 small enemy packs plus 1 elite/boss. Reuse one compact enemy mesh; do not overbuild assets.
 - Core loop only: move, attack, spend resource, evade, potion, loot, win/lose, restart.
+- Keep the implementation compact (target under 1,200 lines). Reliability and a complete playable loop beat extra decoration.
 
 Required mechanics (each is graded):
+- The scene, HUD, and controls must render IMMEDIATELY on page load. Do not hide the game behind a cinematic, intro modal, or start gate. A small dismissible help card is fine, but the arena and full HUD must already be visible.
+- Show a persistent on-screen control legend and persistent bottom skill bar from the first frame: WASD/click move, LMB/basic, 1-4 skills, Space evade, Q potion. Do not rely on prose in an intro screen as the only control documentation.
 - ISOMETRIC camera locked at a high angle above and behind the player. Click-to-move or WASD movement; no free-orbit camera.
 - RESOURCE ECONOMY like Diablo: a basic attack that GENERATES a class resource (fury/essence/mana style) and at least 2 skills that SPEND it. Show resource as an orb or bar.
 - A skill bar (slots 1-4) where each skill shows its cooldown sweeping as it recharges.
@@ -407,11 +410,11 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#6ec1e4",
     measures: "Three.js first-person flight, procedural city generation, atmosphere and fog, geographic realism, control feel",
     description: "Fly a first-person drone up a procedural Fifth Avenue from 42nd Street to Central Park with landmarks in real order.",
-    maxTokens: 65536,
+    maxTokens: 32768,
     checks: [
       { label: "Runs and renders real 3D (Three.js)", points: 8 },
       { label: "No console errors", points: 7 },
-      { label: "First-person drone flight (pointer-lock look + WASD/QE)", points: 12 },
+      { label: "Fast first-person flight (pointer-lock + WASD/QE + boost)", points: 12 },
       { label: "Fifth Avenue canyon with ~80m cross-street cadence", points: 8 },
       { label: "Six landmarks present, recognizable, and labeled", points: 15 },
       { label: "Landmarks in correct northbound street order", points: 8 },
@@ -420,8 +423,8 @@ ${BUILD_DELIVERY_RULE}`
     ],
     qualityBands: [
       { range: "0-10", desc: "Broken, won't run, no real 3D, or a free-orbit sandbox with no route." },
-      { range: "11-20", desc: "Flies but generic boxes: weak landmarks, wrong order, flat lighting, no depth." },
-      { range: "21-30", desc: "Believable Midtown canyon with hazy depth, correct landmark sequence, and smooth drone feel." }
+      { range: "11-20", desc: "Flies but feels slow or generic: weak landmarks, wrong order, flat lighting, or no depth." },
+      { range: "21-30", desc: "Believable Midtown canyon with hazy depth, correct landmarks, and a fast responsive flight worth watching." }
     ],
     prompt: `Build a VERTICAL SLICE of a first-person DRONE FLIGHT up Manhattan's Fifth Avenue, in Three.js.
 
@@ -431,6 +434,15 @@ Stack (required):
 - Load Three.js from this exact script tag and use the global THREE API:
   <script src="${THREE_JS_CDN}"></script>
 - Put your own code inline in the same file. No build step, no npm, no bundler, no other libraries, no other CDNs, no map tiles, no network calls after load. The city must be procedurally built from Three.js primitives.
+
+Reliability first:
+- This must be a USER-CONTROLLED flight, not an autonomous flythrough or cinematic.
+- Render the street, HUD, and controls immediately. A single click-to-capture-mouse button is allowed because pointer lock requires a gesture, but do not hide the city behind a cinematic or multi-step intro.
+- Keep a persistent control legend visible after launch: mouse look, WASD fly, E ascend, Q descend, Shift boost, Esc release.
+- Start the camera already facing NORTH up Fifth Avenue with a clear route arrow. W must move toward Central Park at launch; do not begin facing a wall or force the user to discover the route.
+- Keep the entire avenue flight corridor open from 42nd to 59th: no building, landmark, invisible collider, or cross-street prop may span the roadway or stop forward travel. Holding W must be able to reach Central Park without climbing over a blockage.
+- Make it fast enough to watch: normal forward flight should cruise around 25-30 m/s and holding Shift should boost to roughly 45-55 m/s, so the full 1.36 km route takes about 30-60 seconds rather than several minutes. Acceleration should feel immediate, not sluggish.
+- Keep geometry modest and reuse materials so the page starts quickly and flies smoothly. Target under 1,200 lines; one readable block rhythm beats thousands of decorative meshes.
 
 The route (real geography, graded):
 - You are flying NORTH up Fifth Avenue from 42nd Street to Central Park (59th Street).
@@ -447,7 +459,7 @@ The route (real geography, graded):
 
 Flight (required, each graded):
 - First-person camera AT DRONE HEIGHT (25-40m above street) with pointer-lock mouse look.
-- WASD to fly forward/back/strafe, Q/E or Shift/Space to move down/up. Smooth acceleration, not teleporting.
+- WASD to fly forward/back/strafe, E to ascend, Q to descend, and Shift to boost. Cruise at 25-30 m/s; boost at 45-55 m/s. Smooth but responsive acceleration, never a slow walking-speed camera.
 - Clamp altitude (stay between street level and ~120m). You may not fall through the world; gentle collision or slide is fine.
 - Haze/fog (THREE.Fog or FogExp2) so far blocks dissolve into atmosphere; lighting that reads as Manhattan dusk or golden hour, not pitch black.
 - A tiny HUD showing distance-to-Central-Park or current cross-street is a plus.

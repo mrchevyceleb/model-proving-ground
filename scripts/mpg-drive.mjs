@@ -312,7 +312,7 @@ async function callModel(item, { messages, maxTokens, reasoning }){
   let lastErr = null;
   let fellBack = false;
   let retryCount = 0;
-  let accUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+  let accUsage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:0 };
 
   for(let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++){
     // Circuit breaker: stop retrying if total deadline exceeded
@@ -357,6 +357,7 @@ async function callModel(item, { messages, maxTokens, reasoning }){
       accUsage.prompt_tokens += Number(data.usage.prompt_tokens || 0);
       accUsage.completion_tokens += Number(data.usage.completion_tokens || 0);
       accUsage.total_tokens += Number(data.usage.total_tokens || 0);
+      accUsage.cost += Number(data.usage.cost || 0);
     }
 
     // Native tool_calls: convert to text JSON lines so the text-protocol agent
@@ -400,12 +401,13 @@ async function callModel(item, { messages, maxTokens, reasoning }){
         prompt_tokens: Number(last.prompt_tokens || 0) || 0,
         completion_tokens: Number(last.completion_tokens || 0) || 0,
         total_tokens: Number(last.total_tokens || 0) || 0,
-        cost: last.cost ?? null,
+        cost: accUsage.cost || last.cost || null,
         retries: retryCount,
         fellBack,
         spent_prompt_tokens: accUsage.prompt_tokens,
         spent_completion_tokens: accUsage.completion_tokens,
-        spent_total_tokens: accUsage.total_tokens
+        spent_total_tokens: accUsage.total_tokens,
+        spent_cost: accUsage.cost
       };
       if(rt > 0){
         usageOut.reasoning_tokens = rt;
@@ -435,7 +437,7 @@ async function callModel(item, { messages, maxTokens, reasoning }){
   throw lastErr || new Error("empty chat content");
 }
 
-async function submit(modelId, testId, output, { durationMs=0, notes="", correctness=undefined, agentMeta=undefined, usage=undefined } = {}){
+async function submit(modelId,testId,output,{durationMs=0,notes="",correctness=undefined,agentMeta=undefined,usage=undefined,artifactPreflight=undefined,artifactRepairPasses=0}={}){
   const body = {
     modelId, testId, output, durationMs,
     notes: notes || "mpg-drive monitored · no-subagents",
@@ -444,6 +446,8 @@ async function submit(modelId, testId, output, { durationMs=0, notes="", correct
   if(correctness != null) body.correctness = correctness;
   if(agentMeta && typeof agentMeta==="object") body.agentMeta = agentMeta;
   if(usage && typeof usage==="object") body.usage = usage;
+  if(artifactPreflight&&typeof artifactPreflight==="object")body.artifactPreflight=artifactPreflight;
+  if(artifactRepairPasses)body.artifactRepairPasses=artifactRepairPasses;
   const result = await api("/api/results", { method:"POST", body });
   log("submitted", { testId, resultId:result.id, score:result.score, scored:result.scored, outChars:String(output||"").length });
   return result;
@@ -484,16 +488,66 @@ function runSandboxEval(mode, sourcePath, extraEnv={}){
   });
 }
 
-async function runSimple(item, roster, testId, blueprint, reasoning){
-  log("START simple", testId);
-  const { output, durationMs, usage, fellBack, retryCount } = await callModel(item, {
-    messages: blueprint.messages.map(m => ({ role:m.role, content:m.content })),
-    maxTokens: blueprint.params?.max_tokens || item.maxTokens || 65536,
-    reasoning
-  });
-  return submit(roster.id, testId, cleanArtifact(output, testId), {
-    durationMs, usage,
-    notes: `mpg-drive · ${item.provider}/${item.id} · reasoning=${reasoning||"none"}${fellBack?" [fell-back to no-reasoning]":""} · retries=${retryCount||0} · no-subagents · tokens=${usage?.total_tokens ?? usage?.output_tokens ?? "?"}`
+function mergeDriveUsage(left={},right={}){
+  const merged={...left,...right};
+  for(const key of ["prompt_tokens","completion_tokens","total_tokens","input_tokens","output_tokens","cost","spent_prompt_tokens","spent_completion_tokens","spent_total_tokens","spent_cost"]){
+    const a=Number(left?.[key]||0),b=Number(right?.[key]||0);
+    if(a||b)merged[key]=a+b;
+  }
+  const reasoning=Number(left?.reasoning_tokens||left?.completion_tokens_details?.reasoning_tokens||0)+Number(right?.reasoning_tokens||right?.completion_tokens_details?.reasoning_tokens||0);
+  if(reasoning){merged.reasoning_tokens=reasoning;merged.completion_tokens_details={reasoning_tokens:reasoning}}
+  return merged;
+}
+function smokeFailureText(report){
+  return(report?.failures||[]).map(item=>`${item.code}: ${item.detail}`).join(" | ").slice(0,1600)||"browser artifact is not video-ready";
+}
+function smokeScore(report){
+  if(report?.available===false)return Number.POSITIVE_INFINITY;
+  const weights={runtime_error:20,three_missing:15,canvas_missing:15,render_loop_missing:12,controls_missing:8,controls_inert:10,flight_too_slow_or_blocked:8,intro_gate:5,scene_too_dark:4,visual_unreadable:6};
+  return(report?.failures||[]).reduce((sum,item)=>sum+(weights[item.code]||3),0);
+}
+async function runSimple(item,roster,testId,blueprint,reasoning){
+  log("START simple",testId);
+  const messages=blueprint.messages.map(message=>({role:message.role,content:message.content}));
+  const maxTokens=blueprint.params?.max_tokens||item.maxTokens||65536;
+  let generated=await callModel(item,{messages,maxTokens,reasoning});
+  let artifact=cleanArtifact(generated.output,testId);
+  let durationMs=generated.durationMs,usage=generated.usage||{},fellBack=Boolean(generated.fellBack),retryCount=generated.retryCount||0;
+  let artifactPreflight=null,artifactRepairPasses=0;
+  if(testId==="diablo"||testId==="drone-nyc"){
+    artifactPreflight=await api("/api/artifacts/preflight",{method:"POST",body:{testId,output:artifact}});
+    let best={artifact,report:artifactPreflight,score:smokeScore(artifactPreflight)};
+    while(artifactPreflight.available!==false&&!artifactPreflight.ok&&artifactRepairPasses<2){
+      artifactRepairPasses+=1;
+      log("artifact-repair",{testId,pass:artifactRepairPasses,failures:artifactPreflight.failures});
+      let repaired;
+      try{repaired=await callModel(item,{
+        messages:[
+          ...messages,
+          {role:"assistant",content:best.artifact},
+          {role:"user",content:`BROWSER PREFLIGHT FAILED. Repair this artifact in place with the smallest reliable changes. Failures: ${smokeFailureText(artifactPreflight)}\n\nReturn ONLY one complete corrected HTML document. Preserve working visuals and mechanics. Controls must be visible immediately, runtime errors must be gone, and Fifth Avenue flight must average at least 30 m/s and clear 120 meters in four seconds with W + Shift, above any no-input camera motion.`}
+        ],
+        maxTokens,reasoning:reasoning?mapReasoning(item,"low"):null
+      })}catch(error){log("artifact-repair-failed",{testId,pass:artifactRepairPasses,error:error.message});break}
+      durationMs+=repaired.durationMs||0;
+      usage=mergeDriveUsage(usage,repaired.usage||{});
+      fellBack=fellBack||Boolean(repaired.fellBack);
+      retryCount+=repaired.retryCount||0;
+      const candidate=cleanArtifact(repaired.output,testId);
+      if(!candidate)break;
+      const candidateReport=await api("/api/artifacts/preflight",{method:"POST",body:{testId,output:candidate}});
+      if(candidateReport.available===false)break;
+      const candidateScore=smokeScore(candidateReport);
+      if(candidateReport.ok||candidateScore<best.score)best={artifact:candidate,report:candidateReport,score:candidateScore};
+      artifact=best.artifact;artifactPreflight=best.report;
+    }
+    artifact=best.artifact;artifactPreflight=best.report;
+    log("artifact-preflight",{testId,ok:artifactPreflight.ok,repairs:artifactRepairPasses,failures:artifactPreflight.failures});
+  }
+  usage={...usage,retries:retryCount,fellBack};
+  return submit(roster.id,testId,artifact,{
+    durationMs,usage,artifactPreflight,artifactRepairPasses,
+    notes:`mpg-drive · ${item.provider}/${item.id} · reasoning=${reasoning||"none"}${fellBack?" [fell-back to no-reasoning]":""} · retries=${retryCount||0} · artifact-repairs=${artifactRepairPasses} · video-ready=${artifactPreflight?.ok??"n/a"} · no-subagents · tokens=${usage?.total_tokens??usage?.output_tokens??"?"}`
   });
 }
 
