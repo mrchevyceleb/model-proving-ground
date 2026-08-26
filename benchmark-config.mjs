@@ -442,13 +442,13 @@ Reliability first:
 - Start the camera already facing NORTH up Fifth Avenue with a clear route arrow. W must move toward Central Park at launch; do not begin facing a wall or force the user to discover the route.
 - Keep the entire avenue flight corridor open from 42nd to 59th: no building, landmark, invisible collider, or cross-street prop may span the roadway or stop forward travel. Holding W must be able to reach Central Park without climbing over a blockage.
 - Make it fast enough to watch: normal forward flight should cruise around 25-30 m/s and holding Shift should boost to roughly 45-55 m/s, so the full 1.36 km route takes about 30-60 seconds rather than several minutes. Acceleration should feel immediate, not sluggish.
-- Keep geometry modest and reuse materials so the page starts quickly and flies smoothly. Target under 1,200 lines; one readable block rhythm beats thousands of decorative meshes.
 
 The route (real geography, graded):
 - You are flying NORTH up Fifth Avenue from 42nd Street to Central Park (59th Street).
 - That is 17 north-south blocks; use roughly 80 meters of block cadence and a ~30m avenue width. Buildings should be Midtown-tall (80-250m) with height variation, not identical boxes.
+- Realism is a goal.
 - Cross streets (43rd through 58th) cut the canyon at the ~80m cadence.
-- LANDMARKS in northbound order, each recognizable by silhouette and labeled in the 3D world (sprite/plane text is fine):
+- LANDMARKS in northbound order, each recognizable and labeled in the 3D world. Impress with verisimilitude!
   1. New York Public Library main branch (start, 42nd) - long low Beaux-Arts marble block with lion steps
   2. Rockefeller Center complex (~49th, west side) - plaza with setbacks and a tall slab
   3. St. Patrick's Cathedral (50th, east side) - gothic twin-spire mass
