@@ -274,14 +274,22 @@ async function chatOnce(messages){
   accumulateUsage(data.usage || {});
   return data;
 }
+// How the last chat() call died at the transport layer, so error rows can say
+// "after N retries" only when retries actually happened.
+const lastProviderCall={ retries:0, exhausted:false };
 async function chatOnceWithProviderRetry(messages){
   let lastError=null;
+  lastProviderCall.retries=0; lastProviderCall.exhausted=false;
   for(let attempt=0; attempt<=PROVIDER_STEP_RETRIES; attempt++){
     try{
       return await chatOnce(messages);
     }catch(error){
       lastError=error;
-      if(!isRetryableProviderError(error) || attempt>=PROVIDER_STEP_RETRIES) throw error;
+      lastProviderCall.retries=attempt;
+      if(!isRetryableProviderError(error) || attempt>=PROVIDER_STEP_RETRIES){
+        lastProviderCall.exhausted=isRetryableProviderError(error)&&attempt>=PROVIDER_STEP_RETRIES;
+        throw error;
+      }
       const wait=retryAfterMsFromError(error, attempt);
       console.log(`[retry] provider error (attempt ${attempt+1}/${PROVIDER_STEP_RETRIES}) · ${String(error.message||error).slice(0,180)} · waiting ${Math.round(wait/1000)}s`);
       await sleep(wait);
@@ -315,6 +323,8 @@ async function main(){
   // prompt viewer and this runner can never drift.
   const messages = buildPromptBlueprint(task).messages;
   let step = 0, finished = false, deathStep = null;
+  let deathCause = null;     // "api" = transport/provider failure, null = model behavior
+  let deathError = null;
   let idleStall = 0;       // consecutive turns with no tool calls
   let wroteOnce = false;   // has the model attempted any write_file yet?
   let liveSteps = 0;       // steps where the model actually responded
@@ -325,7 +335,10 @@ async function main(){
     try{
       const turn=await chat(messages);
       data=turn.data; msg=turn.message; emptyRetries=turn.emptyRetries||0;
-    }catch(e){ console.log("[step "+step+"] API error: "+e.message); deathStep = step; break; }
+    }catch(e){
+      console.log("[step "+step+"] API error: "+e.message);
+      deathStep = step; deathCause = "api"; deathError = String(e?.message ?? e ?? "Unknown error").slice(0,300); break;
+    }
 
     if(!msg){
       // After retries, still empty: nudge once instead of instantly dying so a single
@@ -381,11 +394,22 @@ async function main(){
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
 
-  if(deathStep && liveSteps===0){
+  if(deathStep && (liveSteps===0 || deathCause==="api")){
     // Dead key / wrong endpoint / hard outage: the model never answered once.
-    // Grading an untouched fixture would mint a fake baseline score, so fail loudly.
-    console.error("MODEL UNREACHABLE: every step failed before any model response; refusing to grade an empty session.");
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error:"No successful model response (all steps failed at the provider)",steps,deathStep,finished,usage}));
+    // Also refuse to grade a run the provider killed mid-loop. Anything that escapes
+    // chat() is transport/provider/harness-side (HTTP status, provider error body,
+    // network, timeout, or a runner bug) — never model behavior, so grading it would
+    // mint a fake score. True model-behavior deaths (idle stall, no-tool finish, step
+    // cap) do not throw and still grade partial artifacts below.
+    const unreachable = liveSteps===0;
+    const retriesNote = lastProviderCall.exhausted ? ` after ${lastProviderCall.retries} retries` : "";
+    const error = unreachable
+      ? "No successful model response (all steps failed at the provider)"
+      : `Provider API failure ended the run at step ${deathStep}${retriesNote}: ${deathError}`;
+    console.error(unreachable
+      ? "MODEL UNREACHABLE: every step failed before any model response; refusing to grade an empty session."
+      : "RUN KILLED BY PROVIDER: refusing to grade a rate-limit/outage death as a capability score.");
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error,steps,deathStep,finished,usage}));
     process.exit(1);
   }
 
