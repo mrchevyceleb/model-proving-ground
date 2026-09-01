@@ -83,6 +83,7 @@ test.before(async()=>{
         {id:"local/reasoner-budget",object:"model",owned_by:"lm-studio"},
         {id:"local/reasoner-content-in-reasoning",object:"model",owned_by:"lm-studio"},
         {id:"local/truncated-html",object:"model",owned_by:"lm-studio"},
+        {id:"local/resume-fragment",object:"model",owned_by:"lm-studio"},
         {id:"local/provider-flaky",object:"model",owned_by:"lm-studio"},
         {id:"local/provider-partial",object:"model",owned_by:"lm-studio"},
         {id:"local/video-repair",object:"model",owned_by:"lm-studio"},
@@ -171,6 +172,23 @@ test.before(async()=>{
           // Some models put the whole deliverable in the reasoning channel and leave content empty.
           res.write(`data: ${JSON.stringify({choices:[{delta:{reasoning:"Planning the stand...\n```openscad\ncube([20,20,20]);\n```\n"}}]})}\n\n`);
           res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:4,completion_tokens:12,total_tokens:16}})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/resume-fragment"){
+          // First call: truncated mid-file. Second call: a long (>800 char) resume that
+          // starts mid-file and ends </html> — the Fable failure shape. The stitcher
+          // must keep the paid prefix, not treat the resume as a full restart.
+          if(call===1){
+            const partial="<!DOCTYPE html><html><head><title>slice</title></head><body><h1>partial";
+            res.write("data: " + JSON.stringify({choices:[{delta:{content:partial}}]}) + "\n\n");
+            res.write("data: " + JSON.stringify({choices:[{delta:{},finish_reason:"length"}],usage:{prompt_tokens:5,completion_tokens:40,total_tokens:45}}) + "\n\n");
+            res.end("data: [DONE]\n\n");
+            return;
+          }
+          const resume="></head><body><h1>partial"+" keep going ".repeat(120)+"</h1><script>console.log('done')</script></body></html>";
+          res.write("data: " + JSON.stringify({choices:[{delta:{content:resume}}]}) + "\n\n");
+          res.write("data: " + JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:8,completion_tokens:900,total_tokens:908}}) + "\n\n");
           res.end("data: [DONE]\n\n");
           return;
         }
@@ -473,6 +491,35 @@ test("truncated HTML builds get one automatic continuation pass",async()=>{
   assert.match(result.body.output,/console\.log\('done'\)/);
   assert.equal(result.body.rubric.continuedFromTruncation,true);
   assert.equal(lmCallCounts.get("local/truncated-html"),2);
+});
+
+test("a long mid-file resume is stitched onto the prefix, never kept alone",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/resume-fragment",displayName:"Local Resume Fragment"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  await startServer({pauseQueue:false});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/resume-fragment");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+8000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request("/api/jobs/"+job.id)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error||"resume fragment job did not complete");
+  const result=await request("/api/results/"+job.items[0].resultId);
+  const output=result.body.output;
+  // The paid prefix must survive: exactly one document start, head still present.
+  assert.match(output,/^<!DOCTYPE html>/i);
+  assert.equal((output.match(/<!DOCTYPE/gi)||[]).length,1);
+  assert.equal((output.match(/<html/gi)||[]).length,1);
+  assert.match(output,/<title>slice<\/title>/);
+  assert.match(output,/<\/html>$/);
+  assert.match(output,/console\.log\('done'\)/);
+  assert.equal(result.body.rubric.continuedFromTruncation,true);
+  assert.equal(lmCallCounts.get("local/resume-fragment"),2);
 });
 
 test("simple tests salvage a deliverable from the reasoning channel when content is empty",async()=>{

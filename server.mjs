@@ -1125,7 +1125,10 @@ function stitchContinuation(partial, continuation, test){
   // If the model restarts and returns a complete artifact, prefer that complete file.
   if(test.outputType==="html"){
     const restarted=cleanHtmlArtifact(tail);
-    if(restarted && /<\/html>/i.test(restarted) && restarted.length>=Math.min(head.length,800)) return restarted;
+    // A genuine restart must actually begin a document; a resume-from-mid-file tail
+    // also ends with </html>, and preferring it would discard the paid prefix.
+    const startsDocument=/^<!doctype\s+html/i.test(restarted)||/^<html[\s>]/i.test(restarted);
+    if(restarted && startsDocument && /<\/html>/i.test(restarted) && restarted.length>=Math.min(head.length,800)) return restarted;
   }
   if(test.outputType==="openscad"){
     const restarted=cleanOpenScadOutput(tail);
