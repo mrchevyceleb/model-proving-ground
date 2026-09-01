@@ -186,7 +186,9 @@ test.before(async()=>{
             res.end("data: [DONE]\n\n");
             return;
           }
-          const resume="></head><body><h1>partial"+" keep going ".repeat(120)+"</h1><script>console.log('done')</script></body></html>";
+          // Resume repeats the cut context (as the nudge's last-1200-chars elicits),
+          // so the overlap stitch can join it cleanly to the truncated head.
+          const resume="</head><body><h1>partial"+" keep going ".repeat(120)+"</h1><script>console.log('done')</script></body></html>";
           res.write("data: " + JSON.stringify({choices:[{delta:{content:resume}}]}) + "\n\n");
           res.write("data: " + JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:8,completion_tokens:900,total_tokens:908}}) + "\n\n");
           res.end("data: [DONE]\n\n");
@@ -517,6 +519,10 @@ test("a long mid-file resume is stitched onto the prefix, never kept alone",asyn
   assert.equal((output.match(/<html/gi)||[]).length,1);
   assert.match(output,/<title>slice<\/title>/);
   assert.match(output,/<\/html>$/);
+  // Clean overlap join: the head tail is not duplicated and no stray boundary junk.
+  assert.match(output,/slice<\/title><\/head><body><h1>partial keep going/);
+  assert.equal((output.match(/<h1>/g)||[]).length,1);
+  assert.doesNotMatch(output,/partial\s+></);
   assert.match(output,/console\.log\('done'\)/);
   assert.equal(result.body.rubric.continuedFromTruncation,true);
   assert.equal(lmCallCounts.get("local/resume-fragment"),2);

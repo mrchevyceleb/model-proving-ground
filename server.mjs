@@ -1127,7 +1127,11 @@ function stitchContinuation(partial, continuation, test){
     const restarted=cleanHtmlArtifact(tail);
     // A genuine restart must actually begin a document; a resume-from-mid-file tail
     // also ends with </html>, and preferring it would discard the paid prefix.
-    const startsDocument=/^<!doctype\s+html/i.test(restarted)||/^<html[\s>]/i.test(restarted);
+    // cleanHtmlArtifact already slices to the first <!doctype/<html anywhere in the
+    // tail and trims a BOM, so this only rejects tails with no document start at all.
+    // <body starts stay excluded: a resume of a head-truncated build legitimately
+    // begins there and must fall through to the overlap stitch.
+    const startsDocument=/^<!doctype\s+html/i.test(restarted)||/^<html[\s>]/i.test(restarted)||/^<head[\s>]/i.test(restarted);
     if(restarted && startsDocument && /<\/html>/i.test(restarted) && restarted.length>=Math.min(head.length,800)) return restarted;
   }
   if(test.outputType==="openscad"){
