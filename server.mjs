@@ -30,9 +30,28 @@ const HOST_NAME = os.hostname() || "unknown-host";
 const DB_PATH = process.env.PG_DB_PATH ? path.resolve(process.env.PG_DB_PATH) : LOCAL_DB_PATH;
 // Cross-machine single-writer coordination is handled by the Supabase lock
 // There is no local file lock and no global writer lock; Supabase coordinates peers.
-// How many independent jobs may run at once. Items inside one job still run sequentially.
-// Override with PG_JOB_CONCURRENCY. Floor 1, cap 6 so we do not melt OpenRouter quotas.
-const JOB_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.PG_JOB_CONCURRENCY || 3)));
+function envClampedInt(name, fallback, {min, max}){
+  const raw = process.env[name];
+  if (raw == null || raw === "") return fallback;
+  const value = Number(raw);
+  // Garbage like "abc" or negative values fall back to the documented default instead of
+  // poisoning the runner with NaN (a NaN worker count silently runs zero tests).
+  if (!Number.isFinite(value) || value < 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+// How many independent jobs may run at once. Override with PG_JOB_CONCURRENCY.
+// Floor 1, cap 6 so we do not melt OpenRouter quotas.
+const JOB_CONCURRENCY = envClampedInt("PG_JOB_CONCURRENCY", 3, {min:1, max:6});
+// Launch-day speed: tests inside ONE job also run in parallel. Default fires the whole
+// battery at once; the per-request provider retry layer absorbs rate limits and drops.
+// Override with PG_TEST_CONCURRENCY (floor 1, cap 9 = battery size).
+const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 9, {min:1, max:9});
+// Whole-test auto-retry: when a test dies on a provider-class error (5xx, network drop,
+// overloaded backend, rate limit) the job re-runs that test itself instead of parking the
+// result as an error a human has to re-queue. Model-side failures (bad/empty output, our
+// own timeout aborts) are real results and are never auto-retried.
+const TEST_AUTO_RETRIES = envClampedInt("PG_TEST_AUTO_RETRIES", 2, {min:0, max:4});
+const TEST_AUTO_RETRY_MS = Math.max(5_000, envClampedInt("PG_TEST_AUTO_RETRY_MS", 60_000, {min:0, max:3_600_000}));
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
@@ -211,6 +230,30 @@ function serializeModel(row){
   if(!row) return row;
   const { tags_json, ...rest } = row;
   return { ...rest, tags:parseTagList(tags_json) };
+}
+
+// Allocate row ids that are unique across EVERY machine sharing the canonical
+// store. Local AUTOINCREMENT alone is per-database: two machines that both
+// pulled the same state hand the same next id to different rows, and the
+// id-keyed LWW sync then overwrites one side while orphaned rows (results,
+// job_items) stay attached to the wrong identity — silently re-attributing a
+// whole scored battery (this exact bug put GPT-6 Astra's scores on DeepSeek
+// V4.1 Flash). Allocating above the highest id the canonical store has ever
+// served makes that impossible outside a same-~20s simultaneous write window.
+// SQLite bumps sqlite_sequence past an explicit id, so plain inserts stay
+// safe too.
+function syncedIdAllocator(table, store){
+  // sqlite_sequence floors the local side: AUTOINCREMENT never decreases it,
+  // so even a hard purge that removes the current MAX(id) row cannot make a
+  // later allocation reuse an id that was already pushed to peers.
+  const seq = Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name=?").get(table)?.seq) || 0;
+  const localMax = Number(db.prepare(`SELECT COALESCE(MAX(id),0) AS value FROM ${table}`).get().value) || 0;
+  const remoteMax = sync?.enabled ? sync.remoteMaxId(store) : 0;
+  let next = Math.max(seq, localMax, remoteMax);
+  return ()=>++next;
+}
+function allocateModelId(){
+  return syncedIdAllocator("models","models")();
 }
 
 const RESULT_COLUMNS = {
@@ -394,8 +437,12 @@ function cleanHtmlArtifact(raw){
   if(start>=0&&end>start)value=value.slice(start,end+7);
   return value.trim();
 }
-// Same policy as tester.html injectSandbox: Three.js CDN scripts only, no network APIs.
-const ARTIFACT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: ${THREE_JS_CDN}; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'self'`;
+const THREE_JS_MODULE_CDN=THREE_JS_CDN.replace(/build\/three\.min\.js$/i,"build/three.module.js");
+// Artifact iframe only. Three.js CDN scripts, no network APIs.
+const ARTIFACT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: ${THREE_JS_CDN} ${THREE_JS_MODULE_CDN}; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'`;
+// Trusted /play shell. Must not inherit the artifact's connect-src 'none' or
+// Cursor/Edge tooling (ws://localhost:3777) and WebGL compositing go black.
+const PLAY_WRAPPER_CSP=`default-src 'none'; script-src 'unsafe-inline' blob: ${THREE_JS_CDN} ${THREE_JS_MODULE_CDN}; style-src 'unsafe-inline'; frame-src *; img-src data: blob:; worker-src blob:; connect-src *; base-uri 'none'`;
 // Diagnostic hook (keep literally in sync with `hook` in tester.html injectSandbox).
 // On the standalone /play page it also renders a visible THREE \u2713/\u2717 status pill.
 const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
@@ -403,23 +450,92 @@ const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.to
 // with no lighting floor, so every model crushed the crypt. This does not change
 // stored artifacts or scores; it only makes existing runs camera-readable.
 const DIABLO_PLAY_EXPOSE=`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`;
+const XCOM_PLAY_EXPOSE=`<style id="__pg_xcom_expose">html,body{background:#0c1822!important}#vignette,.vignette,[id*="vignette" i]{opacity:.4!important}#stage{z-index:0}#squadPanel,#firePanel,.panel{z-index:30!important;pointer-events:auto!important}#topbar,#sweep,#vignette,#scan,#turnTint,#popups,#log,#hint{pointer-events:none!important}</style>`;
+// Playback-only. Fullscreen canvas + setPointerCapture inside an opaque sandbox
+// swallows pointerup, so tile clicks and HUD die after the first press.
+const XCOM_INPUT_PATCH=`<script id="__pg_xcom_input">(function(){var p=Element.prototype;if(p.__pgCap)return;p.setPointerCapture=function(){};p.releasePointerCapture=function(){};p.__pgCap=1})();<\/script>`;
+function pinThreePlayback(html){
+  return String(html||"").replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/three@[^/]+/gi,"https://cdn.jsdelivr.net/npm/three@0.160.0");
+}
+function salvageXcomClicks(html){
+  // Playback-only. Qwen (and similar) raycast the soldier hitbox before amber
+  // tiles, so the obvious move squares around Hale eat clicks and do nothing.
+  // Left-drag also treated a 5px jitter as orbit, which skipped the pick.
+  // Worse: the Dijkstra parent map can contain a 2-node cycle, so walking it
+  // in pathTo spins forever and freezes the tab on the first tile click.
+  return String(html||"")
+    .replace(
+      /while\(k\)\{(var p=k\.split\(','\)\.map\(Number\);out\.unshift\(\{x:p\[0\],y:p\[1\]\}\);k=reach\.par\.get\(k\))\}/g,
+      "var _pgSeen={};while(k&&!_pgSeen[k]){_pgSeen[k]=1;$1}"
+    )
+    .replace(
+      /if\(uHits\.length\)return\{unit:uHits\[0\]\.object\.userData\.unit\};/g,
+      "var _pgU=null;for(var _pgi=0;_pgi<uHits.length;_pgi++){var _uu=uHits[_pgi].object.userData.unit;if(_uu&&_uu.team==='enemy'){_pgU=_uu;break}}if(_pgU)return{unit:_pgU};"
+    )
+    .replace(
+      /dom\.addEventListener\('pointerdown',function\(e\)\{down=\{x:e\.clientX,y:e\.clientY\};dragged=false;dom\.setPointerCapture\(e\.pointerId\)\}\);/g,
+      "dom.addEventListener('pointerdown',function(e){if(e.button===0){down=null;dragged=false;return}down={x:e.clientX,y:e.clientY};dragged=false});"
+    )
+    .replace(/Math\.abs\(dx\)\s*\+\s*Math\.abs\(dy\)\s*>\s*\d+/g,"Math.abs(dx)+Math.abs(dy)>24");
+}
 const DIABLO_RENDERER_PATCH=`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}})();<\/script>`;
+function escapeRegExp(value){
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+}
+function hoistEarlyDomLookups(html){
+  // Playback-only. Models often `var overlay=getElementById(...)` AFTER they
+  // already wired overlay.addEventListener / overlay.classList in the same
+  // script. `var` is undefined until that line, so boot throws and Click to
+  // Deploy never hides the start gate. Stored artifacts stay untouched.
+  // var-only on purpose: var is function-scoped and duplicate var declarations
+  // are legal, so this regex surgery cannot create the redeclaration or
+  // block-scoping hazards that moving let/const would. It only ever fires on
+  // scripts that already crash boot, so the fallback stays a dead artifact.
+  return String(html||"").replace(/<script(\b(?![^>]*\bsrc\b)[^>]*)>([\s\S]*?)<\/script>/gi,(full,attrs,body)=>{
+    const declRe=/\bvar\s+(?:[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\1\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*,\s*)*[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\2\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*;/g;
+    const found=[];
+    let match;
+    while((match=declRe.exec(body))){
+      const names=[...match[0].matchAll(/([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById/g)].map(item=>item[1]);
+      if(!names.length)continue;
+      const before=body.slice(0,match.index);
+      const useRe=new RegExp(`\\b(?:${names.map(escapeRegExp).join("|")})\\b`);
+      if(!useRe.test(before))continue;
+      found.push(match[0]);
+    }
+    if(!found.length)return full;
+    let next=body;
+    for(const decl of found) next=next.replace(decl,"");
+    const chunk=found.join("\n");
+    const boot=next.match(/function\s+boot\s*\(\s*\)\s*\{(?:\s*["']use strict["']\s*;)?/);
+    if(boot){
+      const at=boot.index+boot[0].length;
+      next=`${next.slice(0,at)}\n${chunk}\n${next.slice(at)}`;
+    }else{
+      next=next.replace(/^(\s*(?:["']use strict["']\s*;)?)/,`$1\n${chunk}\n`);
+    }
+    return `<script${attrs}>${next}</script>`;
+  });
+}
 function sanitizeThreePlayback(html){
   // Playback-only syntax salvage for unambiguous model typos. Stored artifacts
   // and scores stay untouched; this only saves already-paid browser playback.
-  return String(html||"")
+  return hoistEarlyDomLookups(String(html||"")
     .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*\s*:\s*\d+(?=\s*[,}])/g,"0x000000")
     .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000")
     .replace(/\bx\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,"x:$1,z:$2,")
     // Generated taxi code added an undefined `c` immediately before adding the
     // intended cab mesh. Collapse that duplicate add instead of crashing boot.
-    .replace(/\bg\.add\(b\s*,\s*c\)\s*;\s*g\.add\(b\s*,\s*cb\)\s*;/g,"g.add(b,cb);");
+    .replace(/\bg\.add\(b\s*,\s*c\)\s*;\s*g\.add\(b\s*,\s*cb\)\s*;/g,"g.add(b,cb);"));
 }
 function sanitizeDiabloPlayback(html){
   return sanitizeThreePlayback(html)
     // MeshBasicMaterial has color but no emissive. Preserve intended hit flashes
     // without mutating Three.js material classes (which breaks shader uniforms).
-    .replace(/\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.emissive\.(getHex|setHex|lerp)\b/g,"($1.emissive||$1.color).$2");
+    // The member chain includes bracket indexing: without it, `e.mats[k].m.emissive.setHex`
+    // matches from `m` and emits `e.mats[k].(m.emissive||m.color).setHex` — a `(` after a
+    // `.` is a SyntaxError that kills the whole game script and blanks the canvas.
+    .replace(/\b([A-Za-z_$][\w$]*(?:(?:\.[A-Za-z_$][\w$]*)|(?:\[[^\]\n]+\]))*)\.emissive\.(getHex|setHex|lerp)\b/g,"($1.emissive||$1.color).$2");
 }
 const THREE_JS_TESTS=new Set(["halo","xcom","diablo","drone-nyc"]);
 // Playback-only. Three.js Object3D.position/rotation/scale are getter-only Vector3s.
@@ -432,11 +548,20 @@ function droneClockPatch(defaultSpeed=1){
   const speed=defaultSpeed>1?2.5:1;
   return `<script id="__pg_drone_speed">(function(){if(!window.THREE||!THREE.Clock||THREE.Clock.prototype.__pgSpeed)return;var gd=THREE.Clock.prototype.getDelta;window.__pgDroneSpeed=${speed};THREE.Clock.prototype.getDelta=function(){return Math.min(gd.call(this)*(Number(window.__pgDroneSpeed)||1),0.12)};THREE.Clock.prototype.__pgSpeed=1;window.__pgToggleDroneSpeed=function(btn){window.__pgDroneSpeed=window.__pgDroneSpeed>1?1:2.5;if(btn)btn.textContent='PLAYBACK '+window.__pgDroneSpeed+'×'}})();<\/script>`;
 }
+// Playback-only. Heavy cities often clamp Clock.getDelta() to 0.05, which makes
+// honest 50 m/s boost look like ~25 m/s in slow headless Chrome and blocks filming.
+function liftDroneDtClamp(html){
+  return String(html||"")
+    .replace(/Math\.min\(\s*([A-Za-z_$][\w$]*\.getDelta\(\))\s*,\s*0\.0[2-9]\d*\s*\)/g,"$1")
+    .replace(/Math\.min\(\s*0\.0[2-9]\d*\s*,\s*([A-Za-z_$][\w$]*\.getDelta\(\))\s*\)/g,"$1");
+}
 function playbackGuide(testId,droneSpeed=1){
   const controls=testId==="diablo"
     ? "WASD / click move · LMB basic · 1–4 skills · Space evade · Q potion"
     : testId==="drone-nyc"
       ? "Click scene · mouse look · WASD fly · E up · Q down · Shift boost · Esc release"
+    : testId==="xcom"
+      ? "Left-click amber tiles to move · click hostiles to shoot · right-drag to orbit · Space end turn"
       : "";
   if(!controls)return "";
   const speed=testId==="drone-nyc"?`<button onclick="__pgToggleDroneSpeed(this)" style="pointer-events:auto;margin-top:7px;border:1px solid rgba(255,255,255,.3);border-radius:6px;background:#151820;color:#bde8ff;padding:4px 7px;font:700 10px system-ui;cursor:pointer">PLAYBACK ${droneSpeed>1?"2.5":"1"}×</button>`:"";
@@ -459,15 +584,28 @@ function playableHtmlDocument(raw,testId,{droneSpeed=1}={}){
     throw error;
   }
   const cspMeta=`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
-  const banner=`<div id="__pg_play_banner" style="position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;background:rgba(16,16,20,.92);color:#f2efe8;border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:8px 14px;font:12px/1.2 system-ui,sans-serif;pointer-events:none;opacity:.92">Playing generated artifact · click the page to capture mouse</div><script>setTimeout(function(){var b=document.getElementById('__pg_play_banner');if(b)b.remove()},4500)<\/script>`;
+  const bannerHint=testId==="xcom"?" · left-click amber tiles / hostiles · right-drag orbits"
+    :testId==="diablo"?" · click to move and attack"
+    :(testId==="halo"||testId==="drone-nyc")?" · click the page to capture mouse"
+    :"";
+  const banner=`<div id="__pg_play_banner" style="position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;background:rgba(16,16,20,.92);color:#f2efe8;border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:8px 14px;font:12px/1.2 system-ui,sans-serif;pointer-events:none;opacity:.92">Playing generated artifact${bannerHint}</div><script>setTimeout(function(){var b=document.getElementById('__pg_play_banner');if(b)b.remove()},4500)<\/script>`;
   if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+cspMeta+ARTIFACT_DIAG_HOOK);
   else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${cspMeta}${ARTIFACT_DIAG_HOOK}</head>`);
   else html=`<!DOCTYPE html><html><head>${cspMeta}${ARTIFACT_DIAG_HOOK}<meta charset="utf-8"></head><body>${html}</body></html>`;
   if(THREE_JS_TESTS.has(testId)){
+    html=pinThreePlayback(html);
     html=sanitizeThreePlayback(html);
     html=insertAfterThreeScript(html,THREE_OBJECT3D_ASSIGN_PATCH);
   }
-  if(testId==="drone-nyc") html=insertAfterThreeScript(html,droneClockPatch(droneSpeed));
+  if(testId==="xcom"){
+    html=salvageXcomClicks(html);
+    html=html.replace(/<head[^>]*>/i,match=>match+XCOM_PLAY_EXPOSE);
+    html=insertAfterThreeScript(html,XCOM_INPUT_PATCH);
+  }
+  if(testId==="drone-nyc"){
+    html=liftDroneDtClamp(html);
+    html=insertAfterThreeScript(html,droneClockPatch(droneSpeed));
+  }
   if(testId==="diablo") html=withDiabloPlayExpose(html);
   const playbackChrome=banner+playbackGuide(testId,droneSpeed);
   if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,match=>match+playbackChrome);
@@ -885,21 +1023,23 @@ function createPersistedJob(models,tests,reasoningOverride=undefined){
   try{
     const total=models.length*tests.length;
     db.prepare("INSERT INTO jobs(id,status,created,total,done,failed) VALUES(?,?,?,?,0,0)").run(id,"queued",created,total);
+    const nextResultId=syncedIdAllocator("results","results");
+    const nextJobItemId=syncedIdAllocator("job_items","job_items");
     let position=0;
     for(const model of models){
       const reasoningLevel=forcedReasoning!==undefined?forcedReasoning:(model.reasoning_level||null);
       const runModel={ ...model, reasoning_level:reasoningLevel };
       for(const test of tests){
         const info=db.prepare(`INSERT INTO results(
-          model,test,score,corr,qual,date,notes,type,output,created,
+          id,model,test,score,corr,qual,date,notes,type,output,created,
           test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total,reasoning_level
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-          model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+          nextResultId(),model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
           test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,1,1,reasoningLevel
         );
         const resultId=Number(info.lastInsertRowid);
-        db.prepare("INSERT INTO job_items(job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,'queued')")
-          .run(id,resultId,model.id,test.id,position++);
+        db.prepare("INSERT INTO job_items(id,job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,?,'queued')")
+          .run(nextJobItemId(),id,resultId,model.id,test.id,position++);
         items.push({ model:runModel,test,resultId,runIndex:1,runTotal:1,status:"queued",error:null,started:null,completed:null });
       }
     }
@@ -1589,86 +1729,126 @@ function requestJobCancellation(job){
     abortJobResources(job.id);
   }else finalizeCancellation(job);
 }
+async function runJobItem(job,item){
+  item.status="running";item.error=null;item.started=Date.now();item.completed=null;
+  const baseCurrent={model:item.model.display_name,test:item.test.name,testId:item.test.id};
+  job.current={...baseCurrent,phase:"starting",elapsedMs:0};
+  persistItem(job,item);persistJob(job);
+  updateResultStatus(item.resultId,{status:"running",started:item.started,completed:null,error:null});
+  let lastProgressWrite=0;
+  const onProgress=progress=>{
+    job.current={...baseCurrent,...progress};
+    if(Date.now()-lastProgressWrite>1000){persistJob(job);lastProgressWrite=Date.now();}
+  };
+  let autoRetries=0;
+  try{
+    let result;
+    while(true){
+      try{
+        result=item.test.tier==="agent"
+          ?await runAgentTest(item.model,item.test,onProgress,job.id)
+          :await runSimpleTest(item.model,item.test,onProgress,job.id);
+        break;
+      }catch(error){
+        // Whole-test auto-retry ONLY for provider-class failures (5xx, network drop,
+        // overloaded backend, rate limit). Model-side failures and our own timeout
+        // aborts are real results and must never be retried.
+        if(job.cancelRequested||shuttingDown)throw error;
+        if(!TEST_AUTO_RETRIES||autoRetries>=TEST_AUTO_RETRIES||!isRetryableProviderError(error))throw error;
+        autoRetries++;
+        onProgress({phase:"provider-retry",elapsedMs:Date.now()-item.started,autoRetry:autoRetries,providerError:String(error.message||error).slice(0,140)});
+        // Jittered backoff: parallel tests failing together must not retry in one
+        // synchronized wave (that is what overloaded the provider in the first place).
+        const deadline=Date.now()+TEST_AUTO_RETRY_MS*autoRetries*(0.75+Math.random()*0.5);
+        // Slice the backoff so Cancel and shutdown stay responsive mid-sleep.
+        while(Date.now()<deadline){
+          if(job.cancelRequested||shuttingDown)throw error;
+          await sleep(Math.min(500,deadline-Date.now()));
+        }
+        if(job.cancelRequested||shuttingDown)throw error;
+      }
+    }
+          // Agent tests are fully auto-scored (correctness + quality).
+          let correctness=Number.isFinite(result.correctness)?result.correctness:null;
+          const autoScore=buildAutoScore(item.test,{
+            correctness,
+            checks:null,
+            metadata:result.metadata||null
+          });
+          if(autoScore) correctness=autoScore.correctness;
+          item.status="complete";item.completed=Date.now();
+          // Wall duration when whole-test retries happened: the last attempt's own
+          // duration would hide the failed attempts + backoff and flatter the suite time.
+          const durationMs=autoRetries?(item.completed-item.started):result.durationMs;
+          const runRubric=result.metadata?{agent:{...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})}}:{};
+          if(autoScore) runRubric.autoQuality=autoScore.autoQuality;
+          if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
+          if(result.attempts>1) runRubric.attempts=result.attempts;
+          if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
+          if(result.salvagedFromReasoning) runRubric.salvagedFromReasoning=true;
+          if(result.continuedFromTruncation) runRubric.continuedFromTruncation=true;
+          if(result.providerRetries) runRubric.providerRetries=result.providerRetries;
+          if(autoRetries) runRubric.autoRetries=autoRetries;
+          if(result.providerErrors?.length) runRubric.providerErrors=result.providerErrors;
+          if(result.videoReady!=null) runRubric.videoReady=Boolean(result.videoReady);
+          if(result.artifactPreflight) runRubric.artifactPreflight=result.artifactPreflight;
+          if(result.playbackPreflight) runRubric.playbackPreflight=result.playbackPreflight;
+          if(result.playbackSalvaged) runRubric.playbackSalvaged=true;
+          if(result.artifactRepairPasses) runRubric.artifactRepairPasses=result.artifactRepairPasses;
+          if(result.artifactRepairErrors?.length) runRubric.artifactRepairErrors=result.artifactRepairErrors;
+          if(result.preflightHistory?.length) runRubric.preflightHistory=result.preflightHistory;
+          updateResultStatus(item.resultId,{
+            status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
+            quality:autoScore?autoScore.quality:null,
+            qual:autoScore?String(autoScore.quality):"",
+            score:autoScore?String(autoScore.score):"",
+            scored:autoScore?1:0,
+            duration_ms:durationMs,
+            finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
+            rubric_json:Object.keys(runRubric).length?JSON.stringify(runRubric):null,completed:item.completed,error:null
+          });
+        }catch(error){
+          item.completed=Date.now();
+          if(shuttingDown){
+            item.status="queued";item.error="Resuming after server restart";item.started=null;item.completed=null;
+            updateResultStatus(item.resultId,{status:"queued",error:null,started:null,completed:null});
+          }else{
+            item.error=job.cancelRequested?"Cancelled by user":error.message;
+            item.status=job.cancelRequested?"cancelled":"error";
+            const runMeta=error.runMeta||{};
+            const errRubric={};
+            if(runMeta.reasoningChars) errRubric.reasoningChars=runMeta.reasoningChars;
+            if(runMeta.attempts) errRubric.attempts=runMeta.attempts;
+            if(runMeta.maxTokens) errRubric.maxTokens=runMeta.maxTokens;
+            if(runMeta.providerAttempts) errRubric.providerAttempts=runMeta.providerAttempts;
+            if(runMeta.providerErrors?.length) errRubric.providerErrors=runMeta.providerErrors;
+            if(autoRetries) errRubric.autoRetries=autoRetries;
+            updateResultStatus(item.resultId,{
+              status:item.status,error:item.error,duration_ms:runMeta.durationMs||Date.now()-item.started,
+              finish_reason:runMeta.finishReason||null,usage_json:runMeta.usage?JSON.stringify(runMeta.usage):null,
+              rubric_json:Object.keys(errRubric).length?JSON.stringify(errRubric):null,completed:item.completed
+            });
+          }
+        }
+  persistItem(job,item);refreshJobCounts(job);persistJob(job);
+}
+// Tests inside one job run in parallel: TEST_CONCURRENCY workers pull the pending items
+// in battery order. Jobs themselves still run up to JOB_CONCURRENCY at a time. Cancel,
+// server shutdown, and crash-resume semantics are unchanged; each item keeps its own
+// result row and the job banner snapshot (job.current) always reflects one live test.
 async function processJob(job){
   if(job.cancelRequested||job.status==="cancelled"){finalizeCancellation(job);return;}
   job.status="running";job.started=job.started||Date.now();job.completed=null;job.error=null;
   refreshJobCounts(job);persistJob(job);
-  for(const item of job.items){
-    if(TERMINAL_ITEM_STATUSES.has(item.status))continue;
-    if(job.cancelRequested)break;
-    item.status="running";item.error=null;item.started=Date.now();item.completed=null;
-    job.current={model:item.model.display_name,test:item.test.name,testId:item.test.id,phase:"starting",elapsedMs:0};
-    persistItem(job,item);persistJob(job);
-    updateResultStatus(item.resultId,{status:"running",started:item.started,completed:null,error:null});
-    let lastProgressWrite=0;
-    try{
-      const onProgress=progress=>{
-        job.current={...job.current,...progress};
-        if(Date.now()-lastProgressWrite>1000){persistJob(job);lastProgressWrite=Date.now();}
-      };
-      const result=item.test.tier==="agent"
-        ?await runAgentTest(item.model,item.test,onProgress,job.id)
-        :await runSimpleTest(item.model,item.test,onProgress,job.id);
-      // Agent tests are fully auto-scored (correctness + quality).
-      let correctness=Number.isFinite(result.correctness)?result.correctness:null;
-      const autoScore=buildAutoScore(item.test,{
-        correctness,
-        checks:null,
-        metadata:result.metadata||null
-      });
-      if(autoScore) correctness=autoScore.correctness;
-      item.status="complete";item.completed=Date.now();
-      const runRubric=result.metadata?{agent:{...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})}}:{};
-      if(autoScore) runRubric.autoQuality=autoScore.autoQuality;
-      if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
-      if(result.attempts>1) runRubric.attempts=result.attempts;
-      if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
-      if(result.salvagedFromReasoning) runRubric.salvagedFromReasoning=true;
-      if(result.continuedFromTruncation) runRubric.continuedFromTruncation=true;
-      if(result.providerRetries) runRubric.providerRetries=result.providerRetries;
-      if(result.providerErrors?.length) runRubric.providerErrors=result.providerErrors;
-      if(result.videoReady!=null) runRubric.videoReady=Boolean(result.videoReady);
-      if(result.artifactPreflight) runRubric.artifactPreflight=result.artifactPreflight;
-      if(result.playbackPreflight) runRubric.playbackPreflight=result.playbackPreflight;
-      if(result.playbackSalvaged) runRubric.playbackSalvaged=true;
-      if(result.artifactRepairPasses) runRubric.artifactRepairPasses=result.artifactRepairPasses;
-      if(result.artifactRepairErrors?.length) runRubric.artifactRepairErrors=result.artifactRepairErrors;
-      if(result.preflightHistory?.length) runRubric.preflightHistory=result.preflightHistory;
-      updateResultStatus(item.resultId,{
-        status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
-        quality:autoScore?autoScore.quality:null,
-        qual:autoScore?String(autoScore.quality):"",
-        score:autoScore?String(autoScore.score):"",
-        scored:autoScore?1:0,
-        duration_ms:result.durationMs,
-        finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
-        rubric_json:Object.keys(runRubric).length?JSON.stringify(runRubric):null,completed:item.completed,error:null
-      });
-    }catch(error){
-      item.completed=Date.now();
-      if(shuttingDown){
-        item.status="queued";item.error="Resuming after server restart";item.started=null;item.completed=null;
-        updateResultStatus(item.resultId,{status:"queued",error:null,started:null,completed:null});
-      }else{
-        item.error=job.cancelRequested?"Cancelled by user":error.message;
-        item.status=job.cancelRequested?"cancelled":"error";
-        const runMeta=error.runMeta||{};
-        const errRubric={};
-        if(runMeta.reasoningChars) errRubric.reasoningChars=runMeta.reasoningChars;
-        if(runMeta.attempts) errRubric.attempts=runMeta.attempts;
-        if(runMeta.maxTokens) errRubric.maxTokens=runMeta.maxTokens;
-        if(runMeta.providerAttempts) errRubric.providerAttempts=runMeta.providerAttempts;
-        if(runMeta.providerErrors?.length) errRubric.providerErrors=runMeta.providerErrors;
-        updateResultStatus(item.resultId,{
-          status:item.status,error:item.error,duration_ms:runMeta.durationMs||Date.now()-item.started,
-          finish_reason:runMeta.finishReason||null,usage_json:runMeta.usage?JSON.stringify(runMeta.usage):null,
-          rubric_json:Object.keys(errRubric).length?JSON.stringify(errRubric):null,completed:item.completed
-        });
-      }
+  const pending=job.items.filter(item=>!TERMINAL_ITEM_STATUSES.has(item.status));
+  const width=Math.max(1,Math.min(TEST_CONCURRENCY,pending.length));
+  const worker=async()=>{
+    while(pending.length){
+      if(job.cancelRequested||shuttingDown)return;
+      await runJobItem(job,pending.shift());
     }
-    persistItem(job,item);refreshJobCounts(job);persistJob(job);
-    if(shuttingDown)break;
-  }
+  };
+  await Promise.all(Array.from({length:width},()=>worker()));
   if(shuttingDown){job.current=null;job.status="queued";job.started=null;persistJob(job);return;}
   if(job.cancelRequested){finalizeCancellation(job);return;}
   job.current=null;refreshJobCounts(job);
@@ -1710,7 +1890,7 @@ async function handleApi(req,res,url){
         keyConfigured:Boolean(OPENROUTER_KEY),
         queueRunning:activeJobCount>0,
         activeJobs:activeJobCount,
-        jobConcurrency:JOB_CONCURRENCY,
+        jobConcurrency:JOB_CONCURRENCY,testConcurrency:TEST_CONCURRENCY,
         queuedJobs:jobQueue.length,
         artifactPreflight:{enabled:ARTIFACT_PREFLIGHT_ENABLED,tests:[...VIDEO_PREFLIGHT_TESTS],repairLimit:ARTIFACT_REPAIR_LIMIT},
         version:BENCHMARK_VERSION,
@@ -1901,8 +2081,8 @@ async function handleApi(req,res,url){
           return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
         }
         const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-        const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?)")
-          .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
+        const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+          .run(allocateModelId(),modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
         return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
       }
       const modelId=String(body.modelId ?? body.openrouterId ?? "").trim();
@@ -1919,8 +2099,8 @@ async function handleApi(req,res,url){
         return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
       }
       const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-      const info=db.prepare("INSERT INTO models(openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?)")
-        .run(modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
+      const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .run(allocateModelId(),modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
       return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
     }
     let match=routeMatch(pathname,/^\/api\/models\/(\d+)$/);
@@ -2076,14 +2256,14 @@ async function handleApi(req,res,url){
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
       const rubric=parseJson(row.rubric_json,{})||{};
-      const droneSpeed=row.test_id==="drone-nyc"&&rubric.artifactPreflight?.ok?1:2.5;
+      const droneSpeed=row.test_id==="drone-nyc"&&(rubric.artifactPreflight?.ok||rubric.videoReady)?1:2.5;
       const artifact=playableHtmlDocument(row.output,row.test_id,{droneSpeed});
       const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`);
       const body=Buffer.from(html,"utf8");
       res.writeHead(200,{
         "Content-Type":"text/html; charset=utf-8",
         "Content-Length":body.length,
-        "Content-Security-Policy":ARTIFACT_CSP,
+        "Content-Security-Policy":PLAY_WRAPPER_CSP,
         "Cache-Control":"no-store",
         "X-Content-Type-Options":"nosniff",
         "Referrer-Policy":"no-referrer"

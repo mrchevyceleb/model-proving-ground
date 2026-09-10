@@ -1633,25 +1633,62 @@ function cleanOutput(raw,type){
   }
   return value;
 }
+function hoistEarlyDomLookups(html){
+  // Playback-only. Keep in sync with hoistEarlyDomLookups in server.mjs.
+  return String(html||"").replace(/<script(\b(?![^>]*\bsrc\b)[^>]*)>([\s\S]*?)<\/script>/gi,(full,attrs,body)=>{
+    const declRe=/\b(?:var|let|const)\s+(?:[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\1\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*,\s*)*[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\2\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*;/g;
+    const found=[];
+    let match;
+    while((match=declRe.exec(body))){
+      const names=[...match[0].matchAll(/([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById/g)].map(item=>item[1]);
+      if(!names.length)continue;
+      const before=body.slice(0,match.index);
+      const useRe=new RegExp(`\\b(?:${names.map(name=>name.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|")})\\b`);
+      if(!useRe.test(before))continue;
+      found.push(match[0]);
+    }
+    if(!found.length)return full;
+    let next=body;
+    for(const decl of found) next=next.replace(decl,"");
+    const chunk=found.join("\n");
+    const boot=next.match(/function\s+boot\s*\(\s*\)\s*\{(?:\s*["']use strict["']\s*;)?/);
+    if(boot){
+      const at=boot.index+boot[0].length;
+      next=`${next.slice(0,at)}\n${chunk}\n${next.slice(at)}`;
+    }else{
+      next=next.replace(/^(\s*(?:["']use strict["']\s*;)?)/,`$1\n${chunk}\n`);
+    }
+    return `<script${attrs}>${next}<\/script>`;
+  });
+}
 function injectSandbox(html,testId){
   // script-src allows only the pinned Three.js CDN used by Halo Arena / Tactical Grid.
   // connect-src stays 'none' so generated code still cannot fetch, XHR, or open sockets.
   // Keep this host in sync with THREE_JS_CDN in benchmark-config.mjs.
-  const csp=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
-  // Playback-only. Keep in sync with DIABLO_PLAY_EXPOSE in server.mjs.
-  const expose=testId==="diablo"?`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`:"";
+  const csp=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
+  // Playback-only. Keep in sync with DIABLO_PLAY_EXPOSE / XCOM_PLAY_EXPOSE in server.mjs.
+  const expose=testId==="diablo"?`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`:testId==="xcom"?`<style id="__pg_xcom_expose">html,body{background:#0c1822!important}#vignette,.vignette,[id*="vignette" i]{opacity:.4!important}#stage{z-index:0}#squadPanel,#firePanel,.panel{z-index:30!important;pointer-events:auto!important}#topbar,#sweep,#vignette,#scan,#turnTint,#popups,#log,#hint{pointer-events:none!important}</style>`:"";
   const threeJsTest=testId==="halo"||testId==="xcom"||testId==="diablo"||testId==="drone-nyc";
-  if(threeJsTest) html=String(html||"")
+  if(threeJsTest) html=hoistEarlyDomLookups(String(html||"").replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/three@[^/]+/gi,"https://cdn.jsdelivr.net/npm/three@0.160.0")
     .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*\s*:\s*\d+(?=\s*[,}])/g,"0x000000")
     .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000")
     .replace(/\bx\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,"x:$1,z:$2,")
-    .replace(/\bg\.add\(b\s*,\s*c\)\s*;\s*g\.add\(b\s*,\s*cb\)\s*;/g,"g.add(b,cb);");
+    .replace(/\bg\.add\(b\s*,\s*c\)\s*;\s*g\.add\(b\s*,\s*cb\)\s*;/g,"g.add(b,cb);"));
   if(testId==="diablo") html=String(html||"")
-    .replace(/\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.emissive\.(getHex|setHex|lerp)\b/g,"($1.emissive||$1.color).$2");
+    // Member chain must include bracket indexing: matching from `m` inside
+    // `e.mats[k].m.emissive.setHex` emits `e.mats[k].(m.emissive||m.color).…` —
+    // a `(` after `.` is a SyntaxError that kills the game script (blank canvas).
+    .replace(/\b([A-Za-z_$][\w$]*(?:(?:\.[A-Za-z_$][\w$]*)|(?:\[[^\]\n]+\]))*)\.emissive\.(getHex|setHex|lerp)\b/g,"($1.emissive||$1.color).$2");
+  if(testId==="xcom") html=String(html||"")
+    .replace(/while\(k\)\{(var p=k\.split\(','\)\.map\(Number\);out\.unshift\(\{x:p\[0\],y:p\[1\]\}\);k=reach\.par\.get\(k\))\}/g,"var _pgSeen={};while(k&&!_pgSeen[k]){_pgSeen[k]=1;$1}")
+    .replace(/if\(uHits\.length\)return\{unit:uHits\[0\]\.object\.userData\.unit\};/g,"var _pgU=null;for(var _pgi=0;_pgi<uHits.length;_pgi++){var _uu=uHits[_pgi].object.userData.unit;if(_uu&&_uu.team==='enemy'){_pgU=_uu;break}}if(_pgU)return{unit:_pgU};")
+    .replace(/dom\.addEventListener\('pointerdown',function\(e\)\{down=\{x:e\.clientX,y:e\.clientY\};dragged=false;dom\.setPointerCapture\(e\.pointerId\)\}\);/g,"dom.addEventListener('pointerdown',function(e){if(e.button===0){down=null;dragged=false;return}down={x:e.clientX,y:e.clientY};dragged=false});")
+    .replace(/Math\.abs\(dx\)\s*\+\s*Math\.abs\(dy\)\s*>\s*\d+/g,"Math.abs(dx)+Math.abs(dy)>24");
   const assignPatch=threeJsTest?`<script id="__pg_three_assign">(function(){if(Object.assign.__pg)return;var OA=Object.assign;function assign(t){if(t&&t.isObject3D){for(var i=1;i<arguments.length;i++){var src=arguments[i];if(!src)continue;var keys=Object.keys(src);for(var k=0;k<keys.length;k++){var key=keys[k],val=src[key],cur=t[key];if((key==="position"||key==="rotation"||key==="scale"||key==="quaternion"||key==="up")&&cur&&val&&typeof cur.copy==="function")cur.copy(val);else try{t[key]=val}catch(e){}}}return t}return OA.apply(this,arguments)}assign.__pg=1;Object.assign=assign;var OM=window.THREE&&THREE.Mesh;if(OM&&!OM.__pgSafe){function M(g,m){var valid=Array.isArray(m)?m.every(function(x){return x&&x.isMaterial}):m&&m.isMaterial;if(!valid)m=new THREE.MeshBasicMaterial({color:0x777777});return Reflect.construct(OM,[g,m],new.target||M)}Object.setPrototypeOf(M,OM);M.prototype=OM.prototype;M.__pgSafe=1;THREE.Mesh=M}})();<\/script>`:"";
   const rendererPatch=testId==="diablo"?`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}})();<\/script>`:"";
   const speedPatch=testId==="drone-nyc"?`<script id="__pg_drone_speed">(function(){if(!window.THREE||!THREE.Clock||THREE.Clock.prototype.__pgSpeed)return;var gd=THREE.Clock.prototype.getDelta;window.__pgDroneSpeed=1;THREE.Clock.prototype.getDelta=function(){return Math.min(gd.call(this)*(Number(window.__pgDroneSpeed)||1),0.12)};THREE.Clock.prototype.__pgSpeed=1;window.__pgToggleDroneSpeed=function(btn){window.__pgDroneSpeed=window.__pgDroneSpeed>1?1:2.5;if(btn)btn.textContent='PLAYBACK '+window.__pgDroneSpeed+'×'}})();<\/script>`:"";
-  const extraPatch=assignPatch+rendererPatch+speedPatch;
+  const inputPatch=testId==="xcom"?`<script id="__pg_xcom_input">(function(){var p=Element.prototype;if(p.__pgCap)return;p.setPointerCapture=function(){};p.releasePointerCapture=function(){};p.__pgCap=1})();<\/script>`:"";
+  const extraPatch=assignPatch+rendererPatch+speedPatch+inputPatch;
   const hook=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
   if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+csp+hook+expose);
   else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${csp}${hook}${expose}</head>`);
@@ -1660,7 +1697,7 @@ function injectSandbox(html,testId){
     if(/<script[^>]+three[^>]*><\/script>/i.test(html)) html=html.replace(/<script[^>]+three[^>]*><\/script>/i,m=>m+extraPatch);
     else html=html.replace(/<\/head>/i,extraPatch+"</head>");
   }
-  const controls=testId==="diablo"?"WASD / click move · LMB basic · 1–4 skills · Space evade · Q potion":testId==="drone-nyc"?"Click scene · mouse look · WASD fly · E up · Q down · Shift boost · Esc release":"";
+  const controls=testId==="diablo"?"WASD / click move · LMB basic · 1–4 skills · Space evade · Q potion":testId==="drone-nyc"?"Click scene · mouse look · WASD fly · E up · Q down · Shift boost · Esc release":testId==="xcom"?"Left-click amber tiles to move · click hostiles to shoot · right-drag to orbit · Space end turn":"";
   if(controls){
     const speed=testId==="drone-nyc"?`<button onclick="__pgToggleDroneSpeed(this)" style="pointer-events:auto;margin-top:7px;border:1px solid #667;border-radius:6px;background:#151820;color:#bde8ff;padding:4px 7px">PLAYBACK 1×</button>`:"";
     const guide=`<div id="__pg_controls" style="position:fixed;top:58px;right:12px;z-index:2147483646;max-width:330px;background:rgba(10,11,15,.82);color:#f2efe8;border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:8px 10px;font:11px/1.45 system-ui;pointer-events:none"><b style="display:block;color:#9fa8b8;font-size:9px;letter-spacing:.12em">PLAYBACK GUIDE · PROMPT CONTROLS</b>${controls}${speed}</div>`;

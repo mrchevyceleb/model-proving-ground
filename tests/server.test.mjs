@@ -59,10 +59,10 @@ async function waitForServer(){
   throw new Error("server did not start");
 }
 
-async function startServer({pauseQueue=true}={}){
+async function startServer({pauseQueue=true,env:extraEnv={}}={}){
   server=spawn(process.execPath,["--experimental-sqlite","server.mjs"],{
     cwd:path.resolve(import.meta.dirname,".."),
-    env:{...process.env,PG_PORT:String(port),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:pauseQueue?"1":"0",PG_LM_STUDIO_URL:`http://127.0.0.1:${lmPort}/v1`,OPENROUTER_API_KEY:"sk-or-test-local",PG_PROVIDER_RETRY_MS:"40",PG_PROVIDER_RETRIES:"2"},
+    env:{...process.env,PG_PORT:String(port),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:pauseQueue?"1":"0",PG_LM_STUDIO_URL:`http://127.0.0.1:${lmPort}/v1`,OPENROUTER_API_KEY:"sk-or-test-local",PG_PROVIDER_RETRY_MS:"40",PG_PROVIDER_RETRIES:"2",...extraEnv},
     stdio:["ignore","pipe","pipe"]
   });
   await waitForServer();
@@ -88,7 +88,9 @@ test.before(async()=>{
         {id:"local/provider-partial",object:"model",owned_by:"lm-studio"},
         {id:"local/video-repair",object:"model",owned_by:"lm-studio"},
         {id:"local/video-cancel",object:"model",owned_by:"lm-studio"},
-        {id:"local/provider-dead",object:"model",owned_by:"lm-studio"}
+        {id:"local/provider-dead",object:"model",owned_by:"lm-studio"},
+        {id:"local/provider-auto-retry",object:"model",owned_by:"lm-studio"},
+        {id:"local/provider-slow",object:"model",owned_by:"lm-studio"}
       ]});
       res.writeHead(200,{"Content-Type":"application/json"});res.end(body);return;
     }
@@ -158,6 +160,33 @@ test.before(async()=>{
         if(model==="local/provider-dead"){
           res.writeHead(500,{"Content-Type":"application/json"});
           res.end(JSON.stringify({error:{message:"Internal Server Error"}}));
+          return;
+        }
+        if(model==="local/provider-auto-retry"){
+          // Calls 1-3 die hard (exhaust request-level retries => whole-test failure).
+          // Call 4 recovers: only the whole-test auto-retry layer can reach it.
+          if(call<=3){
+            res.writeHead(503,{"Content-Type":"application/json"});
+            res.end(JSON.stringify({error:{message:"service overloaded"}}));
+            return;
+          }
+          res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+          const autoHtml="<!DOCTYPE html><html><body><h1>auto retry saved the run</h1><script>console.log('ok')</script></body></html>";
+          res.write(`data: ${JSON.stringify({choices:[{delta:{content:autoHtml}}]})}\n\n`);
+          res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:3,completion_tokens:9,total_tokens:12}})}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        if(model==="local/provider-slow"){
+          // Fixed 2.5s latency per call proves parallel execution inside one job:
+          // two tests overlap (wall < sum) only when the runner fans them out.
+          setTimeout(()=>{
+            res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+            const slowHtml="<!DOCTYPE html><html><body><h1>slow but parallel</h1><script>console.log('ok')</script></body></html>";
+            res.write(`data: ${JSON.stringify({choices:[{delta:{content:slowHtml}}]})}\n\n`);
+            res.write(`data: ${JSON.stringify({choices:[{delta:{},finish_reason:"stop"}],usage:{prompt_tokens:3,completion_tokens:9,total_tokens:12}})}\n\n`);
+            res.end("data: [DONE]\n\n");
+          },2500);
           return;
         }
         res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
@@ -368,6 +397,8 @@ test("HTML artifacts can be opened as a full-tab browser player",async()=>{
     VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Diablo Arena","2026-07-10","html",`<!DOCTYPE html><html><head><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script></head><body><script>const bad=0x插;const p={x:-3.2,2.4,pack:3};x.material.emissive.getHex();</script></body></html>`,Date.now(),"diablo",model.id,"complete",0);
   const drone=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored,rubric_json)
     VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Fifth Avenue Drone","2026-07-10","html",`<!DOCTYPE html><html><head><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script></head><body><canvas></canvas><script>const m={emissive:0x664republic:0};g.add(b,c);g.add(b,cb);</script></body></html>`,Date.now(),"drone-nyc",model.id,"complete",0,JSON.stringify({artifactPreflight:{ok:true}}));
+  const haloGate=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Halo Arena","2026-07-10","html",`<!DOCTYPE html><html><head><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script></head><body><div id="ovlPause"></div><script>function boot(){ "use strict";ovlPause.addEventListener('click',function(){});var ovlPause=document.getElementById('ovlPause');}if(window.THREE)boot();</script></body></html>`,Date.now(),"halo",model.id,"complete",0);
   const blocked=database.prepare(`INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored)
     VALUES(?,?,?,?,?,?,?,?,?,?)`).run("Cheap Model 2","Penguin Meltdown","2026-07-10","text","svg",Date.now(),"penguinsvg",model.id,"complete",0);
   database.close();
@@ -375,8 +406,14 @@ test("HTML artifacts can be opened as a full-tab browser player",async()=>{
   const html=await play.text();
   assert.equal(play.status,200,html);
   assert.match(play.headers.get("content-type")||"",/text\/html/i);
-  assert.match(play.headers.get("content-security-policy")||"",/connect-src 'none'/);
+  assert.match(play.headers.get("content-security-policy")||"",/frame-src/);
   assert.match(play.headers.get("content-security-policy")||"",/three@0\.160\.0\/build\/three\.min\.js/);
+  assert.match(play.headers.get("content-security-policy")||"",/connect-src \*/);
+  assert.doesNotMatch(play.headers.get("content-security-policy")||"",/connect-src 'none'/);
+  const playInner=html.match(/srcdoc="([\s\S]*?)"/)?.[1]||"";
+  const playDecoded=playInner.replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
+  assert.match(playDecoded,/connect-src 'none'/);
+  assert.match(playDecoded,/three@0\.160\.0\/build\/three\.min\.js/);
   assert.match(html,/sandbox="allow-scripts allow-pointer-lock"/);
   assert.doesNotMatch(html,/allow-same-origin/);
   assert.match(html,/play me/);
@@ -400,6 +437,15 @@ test("HTML artifacts can be opened as a full-tab browser player",async()=>{
   assert.match(droneHtml,/g\.add\(b,cb\)/);
   assert.match(droneHtml,/PLAYBACK 1×/);
   assert.match(droneHtml,/Shift boost/);
+  const haloGatePlay=await fetch(`http://127.0.0.1:${port}/api/results/${haloGate.lastInsertRowid}/play`);
+  const haloGateHtml=await haloGatePlay.text();
+  assert.equal(haloGatePlay.status,200,haloGateHtml);
+  const inner=haloGateHtml.match(/srcdoc="([\s\S]*?)"/)?.[1]||haloGateHtml;
+  const decoded=inner.replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
+  const bootAt=decoded.search(/function\s+boot\s*\(/);
+  const declAt=decoded.indexOf("var ovlPause=document.getElementById('ovlPause')");
+  const useAt=decoded.indexOf("ovlPause.addEventListener");
+  assert.ok(bootAt>=0&&declAt>bootAt&&declAt<useAt,`expected overlay lookup hoisted before first use; boot=${bootAt} decl=${declAt} use=${useAt}`);
   const wrong=await fetch(`http://127.0.0.1:${port}/api/results/${blocked.lastInsertRowid}/play`);
   assert.equal(wrong.status,400);
 });
@@ -773,7 +819,7 @@ test("provider retries exhaust and still surface the failure",async()=>{
   assert.ok([200,201].includes(createdModel.response.status));
   await stopServer();
   lmCallCounts.clear();
-  await startServer({pauseQueue:false});
+  await startServer({pauseQueue:false,env:{PG_TEST_AUTO_RETRIES:"0"}});
   const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-dead");
   const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
   assert.equal(created.response.status,202);
@@ -790,6 +836,83 @@ test("provider retries exhaust and still surface the failure",async()=>{
   assert.match(String(result.body.error||""),/provider retr/i);
   assert.equal(lmCallCounts.get("local/provider-dead"),3); // 1 + 2 retries
   assert.equal(result.body.rubric?.providerAttempts,3);
+});
+
+test("whole-test auto-retry recovers a provider that dies then heals",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-auto-retry",displayName:"Local Provider Auto Retry"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  await startServer({pauseQueue:false,env:{PG_TEST_AUTO_RETRIES:"1",PG_TEST_AUTO_RETRY_MS:"5000"}});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-auto-retry");
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+30000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request("/api/jobs/"+job.id)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error);
+  const result=await request("/api/results/"+job.items[0].resultId);
+  assert.match(result.body.output,/auto retry saved the run/i);
+  assert.equal(lmCallCounts.get("local/provider-auto-retry"),4); // 3 dead request attempts + 1 healed
+  assert.equal(result.body.rubric?.autoRetries,1);
+});
+
+test("tests inside one job run in parallel",async()=>{
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-slow",displayName:"Local Provider Slow"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  await stopServer();
+  lmCallCounts.clear();
+  await startServer({pauseQueue:false,env:{PG_TEST_CONCURRENCY:"4"}});
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-slow");
+  const started=Date.now();
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo","salespage"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+30000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request("/api/jobs/"+job.id)).body;
+  }
+  const elapsed=Date.now()-started;
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error);
+  // Two 2.5s fixtures: serial would be >=5s wall; the parallel pool lands well under.
+  assert.ok(elapsed<4500,"two 2.5s tests took "+elapsed+"ms - not parallel");
+});
+
+test("cancel during provider-retry backoff completes promptly",async()=>{
+  let model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-dead");
+  if(!model){
+    const created=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-dead",displayName:"Local Provider Dead"})});
+    assert.ok([200,201].includes(created.response.status));
+    model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-dead");
+  }
+  await stopServer();
+  lmCallCounts.clear();
+  await startServer({pauseQueue:false,env:{PG_TEST_AUTO_RETRIES:"3",PG_TEST_AUTO_RETRY_MS:"60000"}});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const retryDeadline=Date.now()+20000;
+  while(Date.now()<retryDeadline&&(!job.current||job.current.phase!=="provider-retry")){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request("/api/jobs/"+job.id)).body;
+  }
+  assert.equal(job.current&&job.current.phase,"provider-retry","never entered provider-retry backoff");
+  const cancelStarted=Date.now();
+  const cancelled=await request("/api/jobs/"+job.id+"/cancel",{method:"POST"});
+  assert.equal(cancelled.response.status,200);
+  const done=Date.now()+8000;
+  while(Date.now()<done&&job.status!=="cancelled"){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    job=(await request("/api/jobs/"+job.id)).body;
+  }
+  const cancelMs=Date.now()-cancelStarted;
+  assert.equal(job.status,"cancelled");
+  assert.equal(job.items[0].status,"cancelled");
+  assert.ok(cancelMs<8000,"cancel took "+cancelMs+"ms - backoff sleep is not responsive to cancellation");
 });
 
 test("a second server on the same DB refuses with a lock error",async()=>{

@@ -29,7 +29,7 @@ Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The lead
 ## Architecture
 
 - **`tester.html`**: complete no-build benchmark studio. It contains the model roster, workbench, artifact inspector, rubric scoring, comparison radar and output wall, leaderboard, and presentation mode.
-- **`server.mjs`**: local HTTP server, SQLite APIs, server-side OpenRouter proxy, and durable sequential AFK benchmark queue.
+- **`server.mjs`**: local HTTP server, SQLite APIs, server-side OpenRouter proxy, and a durable AFK benchmark queue. Jobs run up to `PG_JOB_CONCURRENCY` (default 3) at once and the tests inside each job run in parallel (`PG_TEST_CONCURRENCY`, default 9). Tests that die on provider-class errors (5xx, network drop, overloaded, rate limit) auto-retry at the whole-test level (`PG_TEST_AUTO_RETRIES`, default 2) so launch-day runs self-heal; model-side failures are never retried.
 - **`benchmark-config.mjs`**: source of truth for all nine tests.
 - **`agent-runner.mjs`**: file-tool loop for the two agent tests, with hidden fixture graders and machine-readable results.
 - **`sandbox-evaluator.mjs`**: memory-capped VM evaluator. Model-authored modules receive no process, filesystem, network, import, dynamic-code, or shell access.
