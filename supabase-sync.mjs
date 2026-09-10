@@ -107,7 +107,7 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
   const disabled = process.env.PG_SUPABASE_SYNC === "0" || process.env.PG_SUPABASE_SYNC === "false";
   const cfg = (!disabled && enabled) ? loadConfig(rootDir) : null;
   if(!cfg){
-    return { enabled:false, pull:async()=>({}), push:async()=>({}), start(){}, finalize:async()=>{}, status:()=>({ enabled:false }) };
+    return { enabled:false, pull:async()=>({}), push:async()=>({}), start(){}, finalize:async()=>{}, remoteMaxId(){ return 0; }, status:()=>({ enabled:false }) };
   }
 
   installSyncSchema(db);
@@ -147,6 +147,54 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     return text ? JSON.parse(text) : null;
   }
 
+  // Highest numeric remote row id per store, refreshed on every pull/push
+  // fetch. Callers use it to allocate new local ids ABOVE everything the
+  // canonical store has ever seen, so two machines can never hand the same
+  // id to two different models/results (the GPT-6 Astra / DeepSeek V4.1
+  // Flash collision class).
+  const remoteMaxIds = {};
+  function trackRemoteIds(store, rows){
+    let max = Number(remoteMaxIds[store]) || 0;
+    for(const r of rows){
+      const n = Number(r?.id);
+      if(Number.isFinite(n) && n > max) max = n;
+    }
+    remoteMaxIds[store] = max;
+  }
+
+  // Fresh id for a losing model row being re-homed out of an id collision.
+  // Floors on MAX(id), sqlite_sequence (never decreases even after deletes),
+  // and the highest id the canonical store has ever served (including
+  // tombstone envelopes, which pull still returns), so it can never collide
+  // with any id that has ever existed locally or remotely.
+  function allocateRehomeModelId(){
+    const localMax = Number(db.prepare("SELECT COALESCE(MAX(id),0) AS value FROM models").get().value) || 0;
+    const seq = Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='models'").get()?.seq) || 0;
+    return Math.max(localMax, seq, Number(remoteMaxIds.models) || 0) + 1;
+  }
+
+  // A remote models row just won LWW on an id our local table uses for a
+  // DIFFERENT model (two machines allocated the same autoincrement id). Keep
+  // BOTH identities: the local model moves to a fresh collision-proof id,
+  // its results/job_items follow it, clocks are bumped so the re-home itself
+  // pushes and wins LWW everywhere, and then the remote row applies cleanly
+  // onto the freed id. Without this, one model row is silently overwritten
+  // while its results stay attached to the id — re-attributing a whole
+  // scored battery to the wrong model.
+  function rehomeLocalModel(loserId){
+    const freshId = allocateRehomeModelId();
+    const now = Date.now();
+    db.prepare("UPDATE results SET model_id=? WHERE model_id=?").run(freshId, loserId);
+    db.prepare("UPDATE job_items SET model_id=? WHERE model_id=?").run(freshId, loserId);
+    db.prepare("UPDATE models SET id=? WHERE id=?").run(freshId, loserId);
+    const bump = db.prepare("INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES(?,?,?)");
+    bump.run("models", String(freshId), now);
+    for(const r of db.prepare("SELECT id FROM results WHERE model_id=?").all(freshId)) bump.run("results", String(r.id), now);
+    for(const r of db.prepare("SELECT id FROM job_items WHERE model_id=?").all(freshId)) bump.run("job_items", String(r.id), now);
+    console.warn(`[pg-sync] id collision: re-homed local model ${loserId} -> ${freshId} before applying remote row`);
+    return freshId;
+  }
+
   async function fetchAll(store, select = "*"){
     const out = [];
     for(let offset = 0; ; offset += PAGE){
@@ -184,6 +232,34 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     const tomb = db.prepare("SELECT deleted_at FROM sync_tombstone WHERE store=? AND id=?").get(store, id);
     const localVersion = Math.max(Number(clock?.mtime) || 0, Number(tomb?.deleted_at) || 0);
     if(ru > localVersion){
+      if(store === "models" && typeof data.openrouter_id === "string"){
+        // Cross-machine id collision guard, evaluated ONLY when the remote row
+        // actually wins LWW (a stale remote row must never trigger a re-home).
+        // Two machines allocated the same autoincrement id to different models;
+        // keep BOTH identities (see rehomeLocalModel) so scores are never
+        // silently re-attributed, then let the remote row apply on the freed id.
+        const local = db.prepare("SELECT openrouter_id FROM models WHERE id=?").get(data.id);
+        if(local && local.openrouter_id !== data.openrouter_id){
+          const msg = `sync collision: models id ${id} was '${local.openrouter_id}' locally, '${data.openrouter_id}' remotely; re-homing local copy`;
+          console.warn(`[pg-sync] ${msg}`);
+          state.lastError = msg;
+          rehomeLocalModel(data.id);
+        }
+      }
+      if(store === "results" && data.batch_id != null){
+        // Same collision class for result rows: same id, different batch = two
+        // machines wrote different benchmark runs to one id. LWW would silently
+        // destroy one machine's paid run, so keep ours and surface the clash in
+        // sync health instead. The losing run is visible in its job and can be
+        // re-run; re-running is cheaper than silently losing results.
+        const local = db.prepare("SELECT batch_id FROM results WHERE id=?").get(data.id);
+        if(local && local.batch_id !== data.batch_id){
+          const msg = `sync collision: results id ${id} belongs to batch ${local.batch_id} locally but ${data.batch_id} remotely; keeping local, re-run the losing test`;
+          console.warn(`[pg-sync] ${msg}`);
+          state.lastError = msg;
+          return false; // do not clobber; local row and clock stay authoritative here
+        }
+      }
       upsertLocal(store, data);
       db.prepare("DELETE FROM sync_tombstone WHERE store=? AND id=?").run(store, id);
       db.prepare("INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES(?,?,?)").run(store, id, ru);
@@ -226,6 +302,7 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     // 1. Network: fetch everything first, with no transaction held open.
     const remote = {};
     for(const store of STORES) remote[store] = await fetchAll(store, "id,data,updated_at");
+    for(const store of STORES) trackRemoteIds(store, remote[store]);
     // 2. Short local-only transaction to merge.
     setSilent(true);
     try{
@@ -265,7 +342,9 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     const remote = {};
     for(const store of STORES){
       const m = new Map();
-      for(const r of await fetchAll(store, "id,updated_at")) m.set(String(r.id), Date.parse(r.updated_at) || 0);
+      const rows = await fetchAll(store, "id,updated_at");
+      trackRemoteIds(store, rows);
+      for(const r of rows) m.set(String(r.id), Date.parse(r.updated_at) || 0);
       remote[store] = m;
     }
     // 2. Short transaction: decide what to push and snapshot its data.
@@ -403,6 +482,9 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     push,
     start,
     finalize,
+    // Highest row id the canonical store has ever served for a store.
+    // Safe to call before the first pull (returns 0).
+    remoteMaxId(store){ return Number(remoteMaxIds[store]) || 0; },
     status(){ return { ...state, pushEveryMs: PUSH_EVERY_MS }; }
   };
 }
