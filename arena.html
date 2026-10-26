@@ -155,6 +155,18 @@ select.run{background:var(--panel);border:1px solid var(--line);border-radius:10
 @keyframes blink{50%{opacity:0}}
 .card .tag{display:inline-block;margin-top:24px;font:11px var(--mono);letter-spacing:2px;color:var(--muted);text-transform:uppercase}
 
+/* prompts */
+.prompts{max-width:1300px;display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:14px}
+.prompts .phead{grid-column:1/-1;display:flex;align-items:end;gap:12px;margin-bottom:4px}
+.prompts .phead h2{margin:0;font:900 30px var(--sans);letter-spacing:-.5px}
+.prompts .phead span{color:var(--muted);font:12px var(--mono)}
+.pc{border:1px solid var(--line);background:var(--panel);border-radius:16px;padding:18px 20px;display:flex;flex-direction:column;gap:10px}
+.pc .num{font:800 11px var(--mono);letter-spacing:3px;color:var(--acid);text-transform:uppercase}
+.pc h3{margin:0;font:800 22px var(--sans)}
+.pc p{margin:0;font:15px/1.55 var(--mono);color:var(--ink);white-space:pre-wrap;flex:1}
+.pc .row{display:flex;gap:8px;align-items:center}
+.pc .row small{margin-left:auto;font:10px var(--mono);color:var(--muted);letter-spacing:1.5px;text-transform:uppercase}
+
 /* board */
 .board{padding:18px 22px 30px;max-width:1500px}
 .rank{display:grid;grid-template-columns:52px 260px 1fr 90px;align-items:center;gap:14px;padding:12px 16px;border:1px solid var(--line);background:var(--panel);border-radius:14px;margin-bottom:8px}
@@ -413,6 +425,7 @@ body.clean.mouse{cursor:auto}
       <button class="tab" data-view="model">Model</button>
       <button class="tab" data-view="compare">Compare <span id="cmpCount"></span></button>
       <button class="tab" data-view="board">Ranks</button>
+      <button class="tab" data-view="prompts">Prompts</button>
     </nav>
     <div class="spacer"></div>
     <button class="statpill" id="statPill" title="Jobs building across every run"><i></i><span>studio ready</span></button>
@@ -454,6 +467,7 @@ body.clean.mouse{cursor:auto}
     </section>
     <section class="view" id="view-model"><div class="pad" id="modelView"></div></section>
     <section class="view" id="view-compare"><div class="pad" id="compareView"></div></section>
+    <section class="view" id="view-prompts"><div class="pad prompts" id="promptsView"></div></section>
     <section class="view" id="view-board"><div class="board pad" id="board"></div></section>
     <section class="view" id="view-empty"><div class="empty"><div><h2>No arena runs yet</h2>Start one with <b>Run ▾ → New run</b>, or from any agent:<br><code>/arena opus 5.5, gpt sol, gemini pro, kimi, grok, glm</code></div></div></section>
   </main>
@@ -621,6 +635,7 @@ function render(){
   if(STATE.view==="model") renderModel();
   if(STATE.view==="compare") renderCompare();
   if(STATE.view==="board") renderBoard();
+  if(STATE.view==="prompts") renderPrompts();
   if(STATE.drawer) renderDrawer(false);
 }
 function renderStatus(){
@@ -796,13 +811,20 @@ function renderTheater(full){
   return ti;
 }
 function stepTest(d){const ts=tests();const i=ts.findIndex((t)=>t.id===STATE.test);STATE.test=ts[(i+d+ts.length)%ts.length]?.id;renderTheater(true);showCard()}
-function showCard(){
-  const ts=tests();const i=ts.findIndex((t)=>t.id===STATE.test);const t=ts[i];if(!t)return;
+// Every test's exact prompt, for showing people. Present = the full-screen card, held until Esc.
+function renderPrompts(){
+  const box=$("#promptsView");if(box.dataset.done)return;box.dataset.done="1";
+  const ts=STATE.config.tests;
+  box.innerHTML=`<div class="phead"><h2>The prompts</h2><span>${ts.length} tests · Matt's exact wording, sent unchanged to every model</span><div class="spacer"></div><button class="ghost" data-pcopyall>Copy all</button></div>`+
+    ts.map((t,i)=>`<div class="pc"><div class="num">Test ${String(i+1).padStart(2,"0")}</div><h3>${esc(t.title)}</h3><p>${esc(t.prompt)}</p><div class="row"><button class="ghost sm" data-present="${esc(t.id)}">Present</button><button class="ghost sm" data-pcopy="${esc(t.id)}">Copy</button><small>${esc(t.tag||"")}</small></div></div>`).join("");
+}
+function showCard(hold=false,list=tests()){
+  const ts=list;const i=ts.findIndex((t)=>t.id===STATE.test);const t=ts[i];if(!t)return;
   $("#cardNum").textContent=`Test ${String(i+1).padStart(2,"0")} of ${String(ts.length).padStart(2,"0")}`;
   $("#cardTitle").textContent=t.title;$("#cardTag").textContent=`${t.tag} · exact prompt`;
   const p=$("#cardPrompt");p.innerHTML="";const card=$("#card");card.classList.add("on");
   let k=0;clearInterval(showCard.iv);clearTimeout(showCard.to);
-  showCard.iv=setInterval(()=>{k+=Math.max(1,Math.round(t.prompt.length/90));p.innerHTML=`${esc(t.prompt.slice(0,k))}<span class="cur"></span>`;if(k>=t.prompt.length){clearInterval(showCard.iv);showCard.to=setTimeout(()=>card.classList.remove("on"),2600)}},28);
+  showCard.iv=setInterval(()=>{k+=Math.max(1,Math.round(t.prompt.length/90));p.innerHTML=`${esc(t.prompt.slice(0,k))}<span class="cur"></span>`;if(k>=t.prompt.length){clearInterval(showCard.iv);if(!hold)showCard.to=setTimeout(()=>card.classList.remove("on"),2600)}},28);
 }
 function focusPane(idx){
   const panes=$$("#stage .pane");panes.forEach((p)=>p.classList.remove("focus"));
@@ -1174,6 +1196,9 @@ document.addEventListener("click",(e)=>{
   const tile=e.target.closest(".tile[data-key]");if(tile){openDrawer(tile.dataset.key);return}
   const bt=e.target.closest("[data-board]");if(bt){STATE.boardMode=bt.dataset.board;renderBoard(true);return}
   const chip=e.target.closest(".chip[data-test]");if(chip){STATE.test=chip.dataset.test;renderTheater(true);showCard();return}
+  const pr=e.target.closest("[data-present]");if(pr){STATE.test=pr.dataset.present;showCard(true,STATE.config.tests);return}
+  const pcp=e.target.closest("[data-pcopy],[data-pcopyall]");if(pcp){const ts=STATE.config.tests;const txt=pcp.dataset.pcopy?ts.find((t)=>t.id===pcp.dataset.pcopy)?.prompt:ts.map((t,i)=>`${i+1}. ${t.title}\n${t.prompt}`).join("\n\n");navigator.clipboard.writeText(txt||"").then(()=>toast("Copied"),()=>toast("Copy failed"));return}
+  if(e.target.closest("#card.on")&&!e.target.closest("button")){clearInterval(showCard.iv);$("#card").classList.remove("on");return}
   const st=e.target.closest("[data-static]");if(st){const box=st.closest(".msg")?.parentElement,j=STATE.snap?.jobs.find((y)=>y.key===st.dataset.static),h=j&&(j.hero||{});if(box&&h.entry){box.innerHTML="";const f=document.createElement("iframe");f.setAttribute("sandbox","allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-modals allow-popups allow-downloads");f.className="fill";f.src=heroUrl(j,h.entry);box.appendChild(f)}return}
   const l=e.target.closest("[data-launch]");if(l){launch(l.dataset.launch,l.dataset.run||STATE.runId);return}
   if(e.target.id==="cardBtn"){showCard();return}
