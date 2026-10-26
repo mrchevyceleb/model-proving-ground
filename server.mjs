@@ -1,6 +1,8 @@
 // Stone Labs Proving Ground local benchmark server.
 // Node 22+ with --experimental-sqlite. No dependencies and no build step.
 import http from "http";
+import https from "https";
+import { Readable } from "stream";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -61,6 +63,9 @@ const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b"
 // Override with PG_SIMPLE_TIMEOUT_MS / PG_AGENT_TIMEOUT_MS (milliseconds) if needed.
 const SIMPLE_COMPLETION_TIMEOUT_MS = Number(process.env.PG_SIMPLE_TIMEOUT_MS || 90*60_000);
 const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_000);
+// Node fetch/undici defaults headersTimeout + bodyTimeout to 300_000ms (5 min).
+// That is NOT the studio architecture. Simple tests are 90 min. Thinking models
+// can sit silent before the first token, so match the architecture timeout.
 // Frontier XHIGH builds often die on OpenRouter stream-drop / 5xx with 0 output.
 // Retry the whole completion a few times before failing the test.
 const PROVIDER_RETRY_LIMIT = Math.max(0, Number(process.env.PG_PROVIDER_RETRIES || 2));
@@ -118,6 +123,49 @@ function loadZaiKey(){
 }
 const ZAI_KEY = loadZaiKey();
 
+// xAI native API (OpenAI-compatible). Grok benches skip OpenRouter.
+// Model ids on xAI are "grok-4.7", not OpenRouter's "x-ai/grok-4.7".
+const XAI_API_BASE = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(new RegExp("/+$"), "");
+function loadXaiKey(){
+  if(process.env.GROK_API_KEY) return process.env.GROK_API_KEY.trim();
+  if(process.env.XAI_API_KEY) return process.env.XAI_API_KEY.trim();
+  try{
+    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
+    return local.match(/xai-[A-Za-z0-9_.-]+/)?.[0] || "";
+  }catch{ return ""; }
+}
+const XAI_KEY = loadXaiKey();
+
+// StepFun native API (OpenAI-compatible). Step 5 Preview is not on OpenRouter.
+const STEPFUN_API_BASE = (process.env.STEPFUN_BASE_URL || "https://api.stepfun.ai/v1").replace(new RegExp("/+$"), "");
+function loadStepfunKey(){
+  if(process.env.STEPFUN_API_KEY) return process.env.STEPFUN_API_KEY.trim();
+  try{
+    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
+    return local.match(/STEPFUN_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
+  }catch{ return ""; }
+}
+const STEPFUN_KEY = loadStepfunKey();
+
+// Google Gemini API (OpenAI-compatible surface). Gemini 4 Argon is not on
+// OpenRouter; the roster's google-source specimens route natively here.
+const GOOGLE_API_BASE = (process.env.GOOGLE_API_BASE || "https://generativelanguage.googleapis.com/v1beta/openai").replace(new RegExp("/+$"), "");
+function loadGoogleKey(){
+  if(process.env.GOOGLE_API_KEY) return process.env.GOOGLE_API_KEY.trim();
+  try{
+    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
+    return local.match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
+  }catch{ return ""; }
+}
+const GOOGLE_KEY = loadGoogleKey();
+function providerModelId(model, prov){
+  const id = String(model.openrouter_id || "");
+  if(prov.id === "xai") return id.replace(/^x-ai\//, "");
+  if(prov.id === "stepfun") return id.replace(/^stepfun\//, "");
+  if(prov.id === "google") return id.replace(/^google\//, "");
+  return id;
+}
+
 // Table-driven provider resolver. Adding a non-OpenRouter source is one entry.
 //   label   - shown in error messages
 //   base    - API root (no trailing chat/completions)
@@ -129,6 +177,10 @@ function providerFor(source){
   if(s === "lm-studio") return { id:"lm-studio", label:"LM Studio", base:LM_STUDIO_API, key:"", usage:false, thinking:null };
   if(s === "qwen")      return { id:"qwen", label:"Qwen Token Plan", base:QWEN_API_BASE, key:QWEN_KEY, usage:true, thinking:"qwen" };
   if(s === "zai")       return { id:"zai", label:"Z.ai Coding Plan", base:ZAI_API_BASE, key:ZAI_KEY, usage:true, thinking:null };
+  if(s === "xai")       return { id:"xai", label:"xAI", base:XAI_API_BASE, key:XAI_KEY, usage:true, thinking:"xai" };
+  if(s === "stepfun")   return { id:"stepfun", label:"StepFun", base:STEPFUN_API_BASE, key:STEPFUN_KEY, usage:true, thinking:null };
+  // thinking:"xai" emits reasoning_effort with xhigh->high, which is exactly Google's dial (none|minimal|low|medium|high).
+  if(s === "google")    return { id:"google", label:"Google AI", base:GOOGLE_API_BASE, key:GOOGLE_KEY, usage:true, thinking:"xai" };
   return { id:"openrouter", label:"OpenRouter", base:OPENROUTER_API, key:OPENROUTER_KEY, usage:true, thinking:"openrouter" };
 }
 
@@ -838,12 +890,14 @@ const LIST_PRICE_PER_M = Object.freeze({
   // Google Gemini
   "google/gemini-3.6-flash": { prompt:1.50, completion:7.50 },
   "google/gemini-3.5-flash": { prompt:1.50, completion:9.00 },
+  "google/gemini-4-argon": { prompt:2.00, completion:10.00 },
   "google/gemini-3.5-flash-lite": { prompt:0.30, completion:2.50 },
   "google/gemini-3.1-pro-preview": { prompt:2.00, completion:12.00 },
   "google/gemini-3-flash-preview": { prompt:0.50, completion:3.00 },
   // xAI
   "x-ai/grok-4.5": { prompt:2.00, completion:6.00 },
   // Moonshot Kimi (platform.kimi.ai list)
+  "moonshotai/kimi-k3.1-pro": { prompt:2.00, completion:10.00 },
   "moonshotai/kimi-k3": { prompt:3.00, completion:15.00 },
   "moonshotai/kimi-k2.7-code": { prompt:0.95, completion:4.00 },
   // Z.ai / Zhipu first-party list
@@ -864,11 +918,14 @@ function listPriceKeyFor(id){
   if(raw.startsWith("manual/gemini-3.5-flash-lite")) return "google/gemini-3.5-flash-lite";
   if(raw.startsWith("manual/gemini-3.5-flash")) return "google/gemini-3.5-flash";
   if(raw.startsWith("manual/gemini-3.1-pro")) return "google/gemini-3.1-pro-preview";
+  if(raw==="kimi-k3.1-pro" || raw.startsWith("manual/kimi-k3.1-pro")) return "moonshotai/kimi-k3.1-pro";
   if(raw==="qwen3.8-max-preview" || raw.startsWith("qwen/qwen3.8-max")) return "qwen3.8-max-preview";
   return null;
 }
 function listPriceFor(id){
-  const key=listPriceKeyFor(id);
+  const raw=String(id||"").trim();
+  if(raw.endsWith(":free")) return { prompt:0, completion:0 };
+  const key=listPriceKeyFor(raw);
   return key ? LIST_PRICE_PER_M[key] : null;
 }
 async function fetchCatalog(){
@@ -1059,7 +1116,7 @@ function expandedCompletionBudget(testMaxTokens, usage={}, currentMaxTokens){
   const reasoningTok=Number(usage.completion_tokens_details?.reasoning_tokens||0);
   // Never lower thinking. Only grow the shared completion budget so full reasoning still has room to finish the answer.
   const needed=Math.max(currentMaxTokens*2, used+Math.max(testMaxTokens,16_000), reasoningTok+testMaxTokens);
-  return Math.min(Math.max(needed, currentMaxTokens+1), 131_072);
+  return Math.min(Math.max(needed, currentMaxTokens+1), 200_000);
 }
 
 function reasoningTokenCount(usage={}, reasoningChars=0){
@@ -1123,6 +1180,62 @@ function partialArtifactWorthKeeping(output,test,{continuation=false}={}){
   if(test.outputType==="openscad")return/^(?:```(?:openscad|scad)?\s*)?(?:\/\/|\/\*|\$|[A-Za-z_]\w*\s*=|module\s+|function\s+|union\s*\(|difference\s*\()/i.test(text);
   return false;
 }
+
+function providerHttpsPost(urlString, { headers, body, signal, timeoutMs=SIMPLE_COMPLETION_TIMEOUT_MS } = {}){
+  // Raw https instead of global fetch/undici. Node fetch defaults
+  // headersTimeout/bodyTimeout to 300_000ms (~5m). That is NOT studio
+  // architecture. Simple tests are 90 min; thinking models can sit silent
+  // before the first token.
+  const url = new URL(urlString);
+  const payload = typeof body === "string" ? body : JSON.stringify(body || {});
+  const hdrs = { ...(headers || {}), "Content-Length": Buffer.byteLength(payload) };
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      protocol: url.protocol,
+      hostname: url.hostname,
+      port: url.port || 443,
+      path: url.pathname + url.search,
+      method: "POST",
+      headers: hdrs,
+      timeout: 0,
+      servername: url.hostname
+    }, (res) => {
+      let webBody = null;
+      resolve({
+        ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
+        status: res.statusCode || 0,
+        headers: res.headers,
+        get body(){
+          if(!webBody) webBody = Readable.toWeb(res);
+          return webBody;
+        },
+        async text(){
+          if(webBody) throw new Error("body already consumed as stream");
+          const chunks=[];
+          for await (const c of res) chunks.push(Buffer.isBuffer(c)?c:Buffer.from(c));
+          return Buffer.concat(chunks).toString("utf8");
+        }
+      });
+    });
+    const killer = setTimeout(() => {
+      req.destroy(new Error(`Provider timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    const onAbort = () => {
+      clearTimeout(killer);
+      req.destroy(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    };
+    if (signal) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener("abort", onAbort, { once:true });
+    }
+    req.on("error", (err) => { clearTimeout(killer); if (signal) signal.removeEventListener("abort", onAbort); reject(err); });
+    req.on("close", () => { clearTimeout(killer); if (signal) signal.removeEventListener("abort", onAbort); });
+    req.setTimeout(0);
+    req.write(payload);
+    req.end();
+  });
+}
+
 async function streamSimpleCompletion(model,test,{maxTokens,messages,allowLengthSalvage=true,salvagePartialOnDrop=false},onProgress,started,parentSignal){
   const prov=providerFor(model.source);
   if(prov.id!=="lm-studio"&&!prov.key) throw new Error(`${prov.label} key is not configured`);
@@ -1131,7 +1244,7 @@ async function streamSimpleCompletion(model,test,{maxTokens,messages,allowLength
   const headers={ "Content-Type":"application/json" };
   if(prov.key) headers.Authorization=`Bearer ${prov.key}`;
   const body={
-    model:model.openrouter_id,
+    model:providerModelId(model, prov),
     messages,
     temperature:0,
     max_tokens:maxTokens,
@@ -1140,16 +1253,20 @@ async function streamSimpleCompletion(model,test,{maxTokens,messages,allowLength
   };
   if(reasoningLevel){
     if(prov.thinking==="openrouter") body.reasoning={effort:reasoningLevel};
+    else if(prov.thinking==="xai"){
+      const map={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"};
+      body.reasoning_effort=map[String(reasoningLevel).toLowerCase()]||"high";
+    }
     else if(prov.thinking==="qwen"){
       if(reasoningLevel==="none") throw new Error(`${prov.label} requires thinking enabled; choose minimal or higher`);
       body.enable_thinking=true;
     }
   }
-  const response=await fetch(endpoint,{
-    method:"POST",
+  const response=await providerHttpsPost(endpoint,{
     headers,
-    signal:AbortSignal.any([parentSignal,AbortSignal.timeout(SIMPLE_COMPLETION_TIMEOUT_MS)]),
-    body:JSON.stringify(body)
+    body:JSON.stringify(body),
+    signal:parentSignal,
+    timeoutMs:SIMPLE_COMPLETION_TIMEOUT_MS
   });
   if(!response.ok){
     const detail=(await response.text()).slice(0,1000);
@@ -1505,7 +1622,7 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
         while(continuationPass<2 && last.output.trim() && !last.salvagedFromReasoning && artifactLooksTruncated(last.output, test, last.finishReason)){
           continuationPass+=1;
           continuedFromTruncation=true;
-          const contMax=Math.min(Math.max(test.maxTokens, 32_768), 131_072);
+          const contMax=Math.min(Math.max(maxTokens*2, 131_072), 200_000);
           onProgress({
             phase:`continuing truncated artifact (${continuationPass}/2)`,
             chars:last.output.length,
@@ -1628,6 +1745,8 @@ function agentChildEnv(source){
   if(prov.id==="openrouter") env.OPENROUTER_API_KEY=OPENROUTER_KEY;
   else if(prov.id==="qwen"){ env.QWEN_API_KEY=QWEN_KEY; env.QWEN_BASE_URL=QWEN_API_BASE; }
   else if(prov.id==="zai"){ env.Z_AI_API_KEY=ZAI_KEY; env.ZAI_BASE_URL=ZAI_API_BASE; }
+  else if(prov.id==="xai"){ env.GROK_API_KEY=XAI_KEY; env.XAI_BASE_URL=XAI_API_BASE; }
+  else if(prov.id==="google"){ env.GOOGLE_API_KEY=GOOGLE_KEY; env.GOOGLE_API_BASE=GOOGLE_API_BASE; }
   return env;
 }
 function runAgentTest(model, test, onProgress, jobId=null){
@@ -1635,7 +1754,7 @@ function runAgentTest(model, test, onProgress, jobId=null){
     const started=Date.now();
     const prov=providerFor(model.source);
     const endpoint=`${prov.base}/chat/completions`;
-    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", model.openrouter_id, "--endpoint", endpoint, "--source", prov.id, "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[])];
+    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", providerModelId(model, prov), "--endpoint", endpoint, "--source", prov.id, "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[])];
     const child=spawn(process.execPath,args,{
       cwd:__dirname,
       env:agentChildEnv(model.source),
@@ -2061,7 +2180,7 @@ async function handleApi(req,res,url){
     }
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
-      const source=["lm-studio","manual","qwen"].includes(body.source)?body.source:"openrouter";
+      const source=["lm-studio","manual","qwen","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
       const VALID_REASONING=["none","minimal","low","medium","high","xhigh"];
       const reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       const hasTags=body.tags!==undefined;
@@ -2154,7 +2273,8 @@ async function handleApi(req,res,url){
       const model=getModel(modelId);
       if(!model) return sendJson(res,404,{ error:"Model not found" });
       const output=String(body.output||"");
-      if(!output.trim()) return sendJson(res,400,{ error:"Paste the model output to document" });
+      const scoreOnly=body.scoreOnly===true;
+      if(!output.trim() && !scoreOnly) return sendJson(res,400,{ error:"Paste the model output to document" });
       if(output.length>4_000_000) return sendJson(res,400,{ error:"Output is too large (4 MB max)" });
       const now=Date.now(),cost=Number(body.cost);
       const durationMs=clampInt(body.durationMs,0,Number.MAX_SAFE_INTEGER);
@@ -2219,8 +2339,8 @@ async function handleApi(req,res,url){
       const score=scored ? String(Number(correctness)+Number(quality)) : "";
       const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed,reasoning_level,correctness,quality,corr,qual,score,scored,rubric_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
-          model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,"complete",durationMs,
-          JSON.stringify(usage),notes,BENCHMARK_VERSION,"manual",now,now,model.reasoning_level||null,
+          model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,scoreOnly?"override":"complete",durationMs,
+          JSON.stringify(usage),notes,BENCHMARK_VERSION,scoreOnly?"override":"manual",now,now,model.reasoning_level||null,
           correctness,quality,correctness!=null?String(correctness):"",quality!=null?String(quality):"",score,scored,
           Object.keys(rubric).length?JSON.stringify(rubric):null
         );
@@ -2410,7 +2530,11 @@ server.listen(PORT,"127.0.0.1",()=>{
   console.log("  (close this window to stop the server)\n");
   if(jobQueue.length)console.log(`  Resuming ${jobQueue.length} durable benchmark job(s).\n`);
   processQueue();
-  if(process.platform==="win32"&&!process.env.PG_NO_OPEN)exec(`start "" "http://localhost:${actualPort}"`);
+  // Only open a browser from an interactive desktop. A server started over SSH or
+  // through WMI runs in Session 0, where Edge would launch hidden on the real
+  // profile and swallow every Edge window the user opens afterwards.
+  const interactiveDesktop=/^(Console|RDP-Tcp#\d+)$/i.test(process.env.SESSIONNAME||"")&&!process.env.SSH_CONNECTION&&!process.env.SSH_CLIENT;
+  if(process.platform==="win32"&&interactiveDesktop&&!process.env.PG_NO_OPEN)exec(`start "" "http://localhost:${actualPort}"`);
 });
 
 function shutdown(){

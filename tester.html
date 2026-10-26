@@ -250,6 +250,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .test-run{width:29px;height:29px;border-radius:9px;border:1px solid var(--line-bright);background:var(--panel-3);cursor:pointer;position:absolute;right:13px;bottom:13px;z-index:4;opacity:0;transform:translateY(5px);transition:.16s ease}
 .test-card:hover .test-run{opacity:1;transform:none}
 .test-prompt{position:absolute;left:13px;bottom:13px;z-index:4;border:1px solid var(--line-bright);background:var(--panel-3);border-radius:9px;padding:5px 9px;cursor:pointer;font:9px var(--mono);color:var(--muted);opacity:0;transform:translateY(5px);transition:.16s ease;display:flex;align-items:center;gap:5px}
+.test-score-override{position:absolute;left:92px;bottom:13px;z-index:4;border:1px solid var(--line-bright);background:var(--panel-3);border-radius:9px;padding:5px 9px;cursor:pointer;font:9px var(--mono);color:var(--muted);opacity:0;transform:translateY(5px);transition:.16s ease}
+.test-card:hover .test-score-override,.test-card:focus-within .test-score-override{opacity:1;transform:none}
+@media(hover:none){.test-score-override{opacity:1;transform:none}}
+.test-score-override:hover{color:#111018;background:var(--acid);border-color:var(--acid)}
 .test-card:hover .test-prompt{opacity:1;transform:none}
 .test-card:focus-within .test-prompt{opacity:1;transform:none}
 @media(hover:none){.test-prompt{opacity:1;transform:none}}
@@ -471,7 +475,8 @@ body.presenting .test-run{display:none}
 body.presenting .suite-bar{margin-top:18px}
 body.presenting .compare-header,body.presenting .leader-header{margin-top:0}
 body.presenting .compare-overview{grid-template-columns:420px 1fr}
-@media(max-width:1200px){.test-grid{grid-template-columns:repeat(3,minmax(190px,1fr))}.model-hero{grid-template-columns:1fr}.metric-stack{grid-template-columns:repeat(3,1fr)}.metric-card.wide{grid-column:auto}.compare-overview,.leader-grid{grid-template-columns:1fr}.method-card{position:static}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(340px,1fr))}}
+@media(max-width:1600px){.leader-grid{grid-template-columns:1fr}.method-card{position:static;margin-top:0}}
+@media(max-width:1200px){.test-grid{grid-template-columns:repeat(3,minmax(190px,1fr))}.model-hero{grid-template-columns:1fr}.metric-stack{grid-template-columns:repeat(3,1fr)}.metric-card.wide{grid-column:auto}.compare-overview{grid-template-columns:1fr}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(340px,1fr))}}
 @media(max-width:900px){:root{--sidebar:280px}.app-shell{display:block}.sidebar{position:fixed;left:0;transform:translateX(-102%);transition:.25s ease;box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:none}.mobile-menu{display:block}.topbar{padding:0 16px}.view{padding:20px 16px 40px}.test-grid{grid-template-columns:repeat(2,minmax(170px,1fr))}.inspector-body{grid-template-columns:1fr}.score-panel{border-left:0;border-top:1px solid var(--line);max-height:46vh}.inspector{height:96vh}.prompt-modal{height:96vh;width:100%}.artifact-panel{min-height:44vh}.compare-header,.leader-header{align-items:flex-start;flex-direction:column}.compare-header p,.leader-header p{text-align:left;margin:0}.modal-backdrop{padding:8px}.sidebar-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:19}body.sidebar-open .sidebar-scrim{display:block}}
 @media(max-width:590px){.status-pill span{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.view-heading h1{font-size:14px}.top-action span{display:none}.test-grid{grid-template-columns:1fr}.model-hero{display:block}.metric-stack{margin-top:10px;grid-template-columns:1fr 1fr}.metric-card.wide{grid-column:1/-1}.hero-copy h2{font-size:27px}.suite-bar .right{display:none}.catalog-row{grid-template-columns:1fr auto}.catalog-price{display:none}.compare-overview{display:block}.radar-card{margin-bottom:12px}.output-columns{grid-template-columns:repeat(var(--compare-count,2),minmax(300px,1fr))}.leader-grid{display:block}.method-card{margin-top:12px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
@@ -565,6 +570,18 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
     </div>
   </div>
 </div>
+<div class="modal-backdrop" id="scoreOverrideModal" role="dialog" aria-modal="true" aria-labelledby="scoreOverrideTitle">
+  <div class="modal">
+    <div class="modal-head"><div><span class="eyebrow">Emergency score</span><h2 id="scoreOverrideTitle">Set a score</h2><p id="scoreOverrideHint">Use this when the run failed or you scored it in another harness.</p></div><button class="close-btn" data-close="scoreOverrideModal" aria-label="Close">×</button></div>
+    <div class="manual-result-body">
+      <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Correctness</span><b><span id="scoreOverrideCorrectnessValue">0</span>/70</b></div><input class="quality-range" id="scoreOverrideCorrectness" type="range" min="0" max="70" step="1" value="0"></div>
+      <div class="quality-block"><div class="quality-head"><span>Quality</span><b><span id="scoreOverrideQualityValue">0</span>/30</b></div><input class="quality-range" id="scoreOverrideQuality" type="range" min="0" max="30" step="1" value="0"></div>
+      <div class="score-total"><span>TOTAL SCORE</span><b id="scoreOverrideTotal">0</b></div>
+      <label class="manual-field"><span>Notes (optional)</span><textarea id="scoreOverrideNotes" placeholder="Where this score came from. Another harness, a manual grade, a rescue run." rows="3"></textarea></label>
+      <button class="primary-btn" id="scoreOverrideSave">Save score</button>
+    </div>
+  </div>
+</div>
 <div class="modal-backdrop" id="inspectorModal" role="dialog" aria-modal="true" aria-labelledby="inspectorHeading">
   <div class="modal inspector" id="inspectorShell">
     <div class="inspector-head" id="inspectorHead"></div>
@@ -606,8 +623,8 @@ const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;"
 const formatMoney=value=>{
   if(value==null||!Number.isFinite(Number(value)))return"-";
   const n=Number(value);
-  if(n<=0)return"-";
-  if(n<.0001)return"<$0.0001";
+  if(n<0)return"-";
+  if(n>0&&n<.0001)return"<$0.0001";
   return"$"+n.toFixed(4);
 };
 const formatTokPerSec=value=>{
@@ -633,10 +650,12 @@ const LIST_PRICE_PER_M={
   "anthropic/claude-sonnet-5":{prompt:2.00,completion:10.00},
   "google/gemini-3.6-flash":{prompt:1.50,completion:7.50},
   "google/gemini-3.5-flash":{prompt:1.50,completion:9.00},
+  "google/gemini-4-argon":{prompt:2.00,completion:10.00},
   "google/gemini-3.5-flash-lite":{prompt:0.30,completion:2.50},
   "google/gemini-3.1-pro-preview":{prompt:2.00,completion:12.00},
   "google/gemini-3-flash-preview":{prompt:0.50,completion:3.00},
   "x-ai/grok-4.5":{prompt:2.00,completion:6.00},
+  "moonshotai/kimi-k3.1-pro":{prompt:2.00,completion:10.00},
   "moonshotai/kimi-k3":{prompt:3.00,completion:15.00},
   "moonshotai/kimi-k2.7-code":{prompt:0.95,completion:4.00},
   "z-ai/glm-5.2":{prompt:1.40,completion:4.40},
@@ -653,6 +672,7 @@ function listPriceKeyFor(id){
   if(raw.startsWith("manual/gemini-3.5-flash-lite"))return"google/gemini-3.5-flash-lite";
   if(raw.startsWith("manual/gemini-3.5-flash"))return"google/gemini-3.5-flash";
   if(raw.startsWith("manual/gemini-3.1-pro"))return"google/gemini-3.1-pro-preview";
+  if(raw==="kimi-k3.1-pro"||raw.startsWith("manual/kimi-k3.1-pro"))return"moonshotai/kimi-k3.1-pro";
   if(raw==="qwen3.8-max-preview"||raw.startsWith("qwen/qwen3.8-max"))return"qwen3.8-max-preview";
   return null;
 }
@@ -662,6 +682,7 @@ function listPriceKeyFor(id){
 // vendor list when we know the model card price.
 function pricingFor(model){
   if(model.source==="lm-studio")return null;
+  if(String(model.openrouter_id||"").endsWith(":free"))return{in:0,out:0,source:"openrouter"};
   const listKey=listPriceKeyFor(model.openrouter_id);
   if(listKey){
     const list=LIST_PRICE_PER_M[listKey];
@@ -693,10 +714,11 @@ function resultSpend(result,model){
   const u=result.usage||{};
   const billed=u.cost!=null?Number(u.cost):null;
   if(billed!=null&&Number.isFinite(billed)&&billed>0)return{cost:billed,estimated:false};
+  const rates=pricingFor(model||modelById(result.model_id));
+  if(rates?.in===0&&rates?.out===0)return{cost:0,estimated:false};
   const prompt=Number(u.prompt_tokens||0)||0;
   const completion=Number(u.completion_tokens||0)||0;
   if(prompt<=0&&completion<=0)return{cost:null,estimated:false};
-  const rates=pricingFor(model||modelById(result.model_id));
   if(!rates||rates.in==null||rates.out==null)return{cost:null,estimated:false};
   return{cost:(prompt*rates.in+completion*rates.out)/1e6,estimated:true};
 }
@@ -752,6 +774,7 @@ function resultRank(result){
   const hasOutput=Boolean(result.has_output||(result.output&&String(result.output).trim()));
   if(result.status==="complete")return 300+(isScoredResult(result)?20:0)+(hasOutput?10:0);
   if(result.status==="running"||result.status==="queued")return 200;
+  if(isScoredResult(result))return 320+(hasOutput?10:0);
   if(result.status==="error"||result.status==="interrupted")return hasOutput?120:40;
   if(result.status==="cancelled")return hasOutput?80:0;
   return hasOutput?60:10;
@@ -896,9 +919,12 @@ function compareModelsByLeaderSort(a,b,mode=state.leaderSort){
 // Empty complete rows and terminal failures do not count as reusable history.
 function isCoveredResult(result){
   if(!result)return false;
+  // An emergency score counts even when the run failed, was cancelled, or never
+  // produced a file. Otherwise a rescue grade can never complete the battery.
+  if(isScoredResult(result))return true;
   if(result.status==="running"||result.status==="queued")return true;
-  if(result.status!=="complete")return false;
-  return Boolean(result.has_output||isScoredResult(result)||Number.isFinite(Number(result.correctness)));
+  if(result.status!=="complete"&&result.status!=="override")return false;
+  return Boolean(result.has_output||Number.isFinite(Number(result.correctness)));
 }
 function hasPriorBatteryResults(modelId){
   return state.results.some(result=>Number(result.model_id)===Number(modelId)&&isCoveredResult(result));
@@ -963,6 +989,7 @@ function thinkingBadge(level,{compact=false}={}){
 function statusLabel(result){
   if(!result)return["not run",""];
   if(result.status==="running"||result.status==="queued")return[result.status,"running"];
+  if(isScoredResult(result)&&(result.status==="error"||result.status==="interrupted"||result.status==="cancelled"||result.status==="override"))return["score override","complete"];
   if(result.status==="error"||result.status==="interrupted")return["needs retry","error"];
   if(result.status==="cancelled")return["cancelled","error"];
   if(result.status==="complete"&&result.rubric?.videoReady===true&&!isScoredResult(result))return["video ready","complete"];
@@ -1356,7 +1383,8 @@ function renderWorkbench(){
   root.querySelector("[data-reasoning-model]")?.addEventListener("change",async event=>{const level=event.target.value;try{await api(`/api/models/${model.id}`,{method:"PATCH",body:JSON.stringify({reasoningLevel:level})});await refreshModels();render();toast(level?`Reasoning set to ${level}`:"Reasoning set to default")}catch(error){toast(error.message)}});
   root.querySelector("[data-cancel-job]")?.addEventListener("click",()=>cancelJob(activeJob.id));
   root.querySelectorAll("[data-filter]").forEach(button=>button.addEventListener("click",()=>{state.filter=button.dataset.filter;renderWorkbench()}));
-  root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run")&&!event.target.closest(".test-prompt"))openLatestResult(model.id,card.dataset.testId)}));
+  root.querySelectorAll(".test-card").forEach(card=>card.addEventListener("click",event=>{if(!event.target.closest(".test-run")&&!event.target.closest(".test-prompt")&&!event.target.closest(".test-score-override"))openLatestResult(model.id,card.dataset.testId)}));
+  root.querySelectorAll(".test-score-override").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();openScoreOverride(model.id,button.dataset.scoreTest)}));
   root.querySelectorAll(".test-run").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();if(model.source==="manual")openDocumentResult(button.dataset.runTest);else runBenchmarks([model.id],[button.dataset.runTest])}));
   root.querySelectorAll(".test-prompt").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();openPrompt(button.dataset.promptTest)}));
   root.querySelectorAll(".prior-runs").forEach(b=>b.addEventListener("click",event=>{event.stopPropagation();openNewestCoveredResult(model.id,b.dataset.priorTest)}));
@@ -1388,6 +1416,7 @@ function renderTestCard(model,test){
     ${usageHtml?`<div class="test-usage">${usageHtml}</div>`:""}
     <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span>${thinkingBadge(think,{compact:true})}<span class="test-score">${score}<small>/100</small></span>${runBadge}${priorBadge}</div>
     <button class="test-prompt" data-prompt-test="${test.id}" title="See the exact prompt this model gets">▤ prompt</button>
+    <button class="test-score-override" data-score-test="${test.id}" title="Set the score even if this test never ran or the run failed">★ score</button>
     <button class="test-run" data-run-test="${test.id}" title="Run only ${escapeHtml(test.name)}" ${result?.status==="running"||result?.status==="queued"?"disabled":""}>▶</button>
   </article>`;
 }
@@ -1613,6 +1642,57 @@ async function openResultInspector(result){
 async function openLatestResult(modelId,testId){
   const test=testById(testId);
   await openResultInspector((test&&eligibleResult(modelId,test))||latestResult(modelId,testId));
+}
+// Emergency score. A failed run, an empty run, or no run at all can still take
+// a correctness + quality score. Used when the battery had to be finished in
+// another harness. Does not invent an artifact.
+async function openScoreOverride(modelId,testId){
+  const test=testById(testId);
+  const model=modelById(modelId);
+  if(!test||!model){toast("Pick a model and a test first");return}
+  const existing=(eligibleResult(modelId,test)||latestResult(modelId,testId));
+  const baseCorrectness=Number.isFinite(Number(existing?.correctness))?Number(existing.correctness):0;
+  const baseQuality=Number.isFinite(Number(existing?.quality))?Number(existing.quality):0;
+  const notes=existing?.notes||"";
+  const status=existing?statusLabel(existing)[0]:"not run";
+  $("scoreOverrideTitle").textContent=test.name+" · "+model.display_name;
+  $("scoreOverrideHint").textContent=existing
+    ? "Current status: "+status+". Saving replaces the score on this test. It does not rerun anything."
+    : "No run exists yet. Saving records the score only. There will be no artifact to open.";
+  $("scoreOverrideCorrectness").value=baseCorrectness;
+  $("scoreOverrideQuality").value=baseQuality;
+  $("scoreOverrideNotes").value=notes;
+  const paint=()=>{
+    const correctness=Math.max(0,Math.min(70,Number($("scoreOverrideCorrectness").value)||0));
+    const quality=Math.max(0,Math.min(30,Number($("scoreOverrideQuality").value)||0));
+    $("scoreOverrideCorrectnessValue").textContent=correctness;
+    $("scoreOverrideQualityValue").textContent=quality;
+    $("scoreOverrideTotal").textContent=correctness+quality;
+  };
+  $("scoreOverrideCorrectness").oninput=paint;
+  $("scoreOverrideQuality").oninput=paint;
+  paint();
+  $("scoreOverrideSave").onclick=async()=>{
+    const btn=$("scoreOverrideSave");
+    if(btn.dataset.busy)return;
+    btn.dataset.busy="1";btn.disabled=true;
+    const correctness=Math.max(0,Math.min(70,Number($("scoreOverrideCorrectness").value)||0));
+    const quality=Math.max(0,Math.min(30,Number($("scoreOverrideQuality").value)||0));
+    const note=$("scoreOverrideNotes").value;
+    try{
+      if(existing){
+        await api("/api/results/"+existing.id,{method:"PATCH",body:JSON.stringify({correctness,quality,notes:note,rubric:{quality,scoreOverride:true}})});
+      }else{
+        await api("/api/results",{method:"POST",body:JSON.stringify({modelId,testId,output:"",scoreOnly:true,autoScore:false,correctness,quality,notes:note})});
+      }
+      await refreshResults();
+      render();
+      closeModal("scoreOverrideModal");
+      toast("Score override saved");
+    }catch(error){toast(error.message)}
+    finally{btn.dataset.busy="";btn.disabled=false;}
+  };
+  openModal("scoreOverrideModal");
 }
 async function openNewestCoveredResult(modelId,testId){
   const rows=resultsFor(modelId,testId)

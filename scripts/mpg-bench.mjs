@@ -101,7 +101,7 @@ async function ensureServer(flags={}){
     detached: true,
     stdio: ["ignore", fs.openSync(outLog, "a"), fs.openSync(errLog, "a")],
     windowsHide: true,
-    env: process.env
+    env: { ...process.env, PG_NO_OPEN: "1" }
   });
   child.unref();
   for(let i=0;i<30;i++){

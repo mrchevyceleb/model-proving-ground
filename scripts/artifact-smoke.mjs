@@ -25,7 +25,7 @@ const VIDEO_TESTS=new Set(["diablo","drone-nyc"]);
 const START_WORDS=/\b(start|enter|descend|begin|launch|play)\b/i;
 const html=fs.readFileSync(path.resolve(file),"utf8");
 const instrument=`<script id="__pg_smoke_instrument">(function(){
-  window.__pgSmoke={renders:0,lastCamera:null,lastScene:null,listeners:{}};
+  window.__pgSmoke={renders:0,simMs:0,lastRenderAt:0,lastCamera:null,lastScene:null,listeners:{}};
   var add=EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener=function(type,listener,options){
     window.__pgSmoke.listeners[type]=(window.__pgSmoke.listeners[type]||0)+1;
@@ -37,6 +37,12 @@ const instrument=`<script id="__pg_smoke_instrument">(function(){
     var renderer=new Original(Object.assign({},options||{},{preserveDrawingBuffer:true}));
     var render=renderer.render;
     renderer.render=function(scene,camera){
+      // Simulated clock: every frame advances at most 50 ms, the clamp nearly every
+      // generated game uses. Headless software rendering runs at ~8 fps, so wall
+      // clock understates how far a clamped sim actually flies; this mirrors it.
+      var now=performance.now();
+      if(window.__pgSmoke.lastRenderAt)window.__pgSmoke.simMs+=Math.min(now-window.__pgSmoke.lastRenderAt,50);
+      window.__pgSmoke.lastRenderAt=now;
       window.__pgSmoke.renders++;window.__pgSmoke.lastCamera=camera;window.__pgSmoke.lastScene=scene;
       return render.call(renderer,scene,camera);
     };
@@ -132,7 +138,8 @@ try{
   }
   if(testId==="drone-nyc"){
     const missing=[];
-    if(!/w\s*a\s*s\s*d/i.test(lower))missing.push("WASD");
+    // Accept both "WASD" and the split HUD notation "W/S · A/D" used by most builds.
+    if(!/w\s*a\s*s\s*d/i.test(lower)&&!(/w\s*\/\s*s/i.test(lower)&&/a\s*\/\s*d/i.test(lower)))missing.push("WASD");
     if(!/mouse|pointer|click/i.test(lower))missing.push("mouse look");
     if(!/\be\b.{0,20}(up|ascend)|(up|ascend).{0,20}\be\b/i.test(lower))missing.push("E ascend");
     if(!/\bq\b.{0,20}(down|descend)|(down|descend).{0,20}\bq\b/i.test(lower))missing.push("Q descend");
@@ -158,12 +165,12 @@ try{
       const camera=window.__pgSmoke?.lastCamera;
       if(!camera||!window.THREE)return null;
       window.__pgSmoke.controlCamera=camera;
-      return{position:camera.getWorldPosition(new THREE.Vector3()).toArray(),direction:camera.getWorldDirection(new THREE.Vector3()).toArray()};
+      return{position:camera.getWorldPosition(new THREE.Vector3()).toArray(),direction:camera.getWorldDirection(new THREE.Vector3()).toArray(),simMs:Number(window.__pgSmoke?.simMs||0)};
     });
     const ending=frame=>frame.evaluate(()=>{
       const camera=window.__pgSmoke?.lastCamera;
       if(!camera||!window.THREE)return null;
-      return{position:camera.getWorldPosition(new THREE.Vector3()).toArray(),cameraChanged:camera!==window.__pgSmoke.controlCamera};
+      return{position:camera.getWorldPosition(new THREE.Vector3()).toArray(),cameraChanged:camera!==window.__pgSmoke.controlCamera,simMs:Number(window.__pgSmoke?.simMs||0)};
     });
     const project=(start,end,direction,ms)=>{
       const delta=end.map((value,index)=>value-start[index]);
@@ -200,8 +207,13 @@ try{
     const keyedEnd=artifactFrame&&keyedStart?await ending(artifactFrame):null;
     if(!baselineStart||!baselineEnd||!keyedStart||!keyedEnd)addFailure("camera_missing","Drone camera disappeared during matched movement smoke");
     else{
-      const baseline=project(baselineStart.position,baselineEnd.position,baselineStart.direction,driveMs);
-      const keyed=project(keyedStart.position,keyedEnd.position,keyedStart.direction,driveMs);
+      // Prefer the simulated clock when the artifact clamps dt, so a slow headless
+      // frame rate never reads as a slow aircraft. Fall back to wall clock when the
+      // sim clock shows almost nothing rendered.
+      const baselineSimMs=baselineEnd.simMs-baselineStart.simMs;
+      const keyedSimMs=keyedEnd.simMs-keyedStart.simMs;
+      const baseline=project(baselineStart.position,baselineEnd.position,baselineStart.direction,baselineSimMs>=400?baselineSimMs:driveMs);
+      const keyed=project(keyedStart.position,keyedEnd.position,keyedStart.direction,keyedSimMs>=400?keyedSimMs:driveMs);
       const keyInfluenceMps=keyed.averageForwardMps-Math.max(0,baseline.averageForwardMps);
       const motion={...keyed,baseline,keyInfluenceMps,cameraChanged:Boolean(baselineEnd.cameraChanged||keyedEnd.cameraChanged)};
       result.metrics.motion=motion;
@@ -249,7 +261,17 @@ try{
   result.ok=result.failures.length===0;
   await context.close();
 }catch(error){
-  addFailure("preflight_crash",error?.stack||error?.message||error);
+  const detail=String(error?.stack||error?.message||error);
+  // A missing browser, a permission error or a Playwright install mismatch is a
+  // harness problem, not a bad artifact: report it as unavailable so the runner
+  // skips "repair" and never marks the row repair-needed on infrastructure.
+  const infrastructure=/Executable doesn't exist|browserType\.launch|Looks like Playwright|playwright install|ENOENT|EACCES/i.test(detail);
+  if(infrastructure){
+    result.available=false;
+    result.infrastructureError=detail.slice(0,1200);
+  }else{
+    addFailure("preflight_crash",detail);
+  }
   result.errors=[...new Set(errors),String(error?.message||error)].slice(0,12);
   result.ok=false;
 }finally{

@@ -11,7 +11,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -61,6 +61,7 @@ function providerKey(provider, cfg){
     "zai-assistant-mcp": ["ZAI_ASSISTANT_MCP_API_KEY", "Z_AI_API_KEY"],
     fireworks: ["FIREWORKS_API_KEY"],
     "fireworks-personal": ["FIREWORKS_PERSONAL_API_KEY", "FIREWORKS_API_KEY"],
+    moonshot: ["MOONSHOT_API_KEY"],
     xai: ["GROK_API_KEY"],
     "xai-personal": ["GROK_PERSONAL_API_KEY", "GROK_API_KEY"],
     vllm: ["VLLM_API_KEY"],
@@ -171,9 +172,11 @@ async function ensureStudio(){
   }catch{}
   // try start
   log("studio down; attempting start");
-  spawnSync(process.execPath, ["--experimental-sqlite", "server.mjs"], {
-    cwd: ROOT, detached: true, stdio: "ignore", windowsHide: true
-  });
+  // Start through launch-studio.ps1 so the studio loads its keys from secret-store (monkey-models/prd).
+  // A bare "node server.mjs" has no OpenRouter key and every OpenRouter run fails with "key not configured".
+  spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(ROOT, "launch-studio.ps1")], {
+    cwd: ROOT, detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, PG_NO_OPEN: "1" }
+  }).unref();
   for(let i=0;i<30;i++){
     await new Promise(r => setTimeout(r, 250));
     try{ const h = await api("/api/health"); if(h?.ok) return h; }catch{}
@@ -239,6 +242,34 @@ function extractResponseText(payload){
   return "";
 }
 
+// Moonshot thinks for minutes before answering; a non-streaming call sends no headers
+// until it finishes, so Node's 5 minute headers timeout kills it. Stream and reassemble.
+async function readChatSse(res){
+  const dec = new TextDecoder(); const reader = res.body.getReader();
+  let buf = "", content = "", reasoning = "", finish = null, usage = null;
+  const eat = (line) => {
+    if(!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if(!data || data === "[DONE]") return;
+    let j; try{ j = JSON.parse(data); }catch{ return; }
+    if(j.usage) usage = j.usage;
+    const c = j.choices?.[0]; if(!c) return;
+    if(c.delta?.content) content += c.delta.content;
+    if(c.delta?.reasoning_content) reasoning += c.delta.reasoning_content;
+    if(c.finish_reason) finish = c.finish_reason;
+  };
+  for(;;){
+    const { done, value } = await reader.read();
+    if(done) break;
+    buf += dec.decode(value, { stream:true });
+    let nl; while((nl = buf.indexOf("\n")) >= 0){ eat(buf.slice(0, nl).trim()); buf = buf.slice(nl + 1); }
+  }
+  if(buf.trim()) eat(buf.trim());
+  const message = { role:"assistant", content };
+  if(reasoning) message.reasoning_content = reasoning;
+  return JSON.stringify({ choices:[{ message, finish_reason: finish || "stop" }], usage: usage || {} });
+}
+
 async function callModel(item, { messages, maxTokens, reasoning }){
   const key = providerKey(item.provider, item);
   if(!key) die(`No API key for provider ${item.provider}. Set the env var from secret-store and retry.`);
@@ -260,7 +291,7 @@ async function callModel(item, { messages, maxTokens, reasoning }){
         content: [{ type: m.role === "assistant" ? "output_text" : "input_text", text: m.content }]
       })),
       max_output_tokens: maxTokens,
-      temperature: 0,
+      temperature: item.provider === "moonshot" ? 1 : 0,
       store: false
     };
     if(reasoning) body.reasoning = { effort: reasoning };
@@ -284,7 +315,7 @@ async function callModel(item, { messages, maxTokens, reasoning }){
     model: item.id,
     messages,
     max_tokens: maxTokens,
-    temperature: 0
+    temperature: item.provider === "moonshot" ? 1 : 0
   };
   if(reasoning){
     body.reasoning = { effort: reasoning };
@@ -307,8 +338,8 @@ async function callModel(item, { messages, maxTokens, reasoning }){
   // backoff rides through the transient upstream instability.
   const MAX_ATTEMPTS = 6;
   const BACKOFF_BASE = 3000;
-  const PER_ATTEMPT_TIMEOUT = 10 * 60_000;  // 10 min per attempt (was 90 min)
-  const TOTAL_DEADLINE = 15 * 60_000;       // 15 min total across all retries
+  const PER_ATTEMPT_TIMEOUT = Number(process.env.MPG_ATTEMPT_MIN || 10) * 60_000;  // 10 min per attempt (was 90 min)
+  const TOTAL_DEADLINE = Number(process.env.MPG_TOTAL_MIN || 15) * 60_000;       // 15 min total across all retries
   let lastErr = null;
   let fellBack = false;
   let retryCount = 0;
@@ -322,11 +353,13 @@ async function callModel(item, { messages, maxTokens, reasoning }){
     }
     let res, text;
     try{
+      const streaming = item.provider === "moonshot";
+      const sendBody = streaming ? { ...body, stream:true, stream_options:{ include_usage:true } } : body;
       res = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST", headers, body: JSON.stringify(body),
+        method: "POST", headers, body: JSON.stringify(sendBody),
         signal: AbortSignal.timeout(PER_ATTEMPT_TIMEOUT)
       });
-      text = await res.text();
+      text = (streaming && res.ok) ? await readChatSse(res) : await res.text();
     }catch(netErr){
       lastErr = new Error(`${item.provider} chat network error: ${netErr.message}`);
       retryCount++;

@@ -27,3 +27,13 @@ supabase/
 
 server.log
 server.err.log
+
+# Manual run scratch (canonical prompt copies, manual outputs)
+manual-runs/
+
+# Local scratch: one-off scripts, dumps, backups, screenshots, logs
+/_*
+*.bak-*
+/*.png
+/*.log
+/index

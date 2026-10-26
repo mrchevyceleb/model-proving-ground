@@ -92,7 +92,7 @@ export const TESTS = [
     description: "Build a Three.js 3D FPS vertical slice with combat, shields, radar, enemies, and win states.",
     // max_tokens is shared across reasoning + content on OpenRouter. Keep this high so
     // models can run at full thinking depth and still emit a large game file.
-    maxTokens: 65536,
+    maxTokens: 131072,
     checks: [
       { label: "Runs and renders real 3D (Three.js)", points: 8 },
       { label: "No console errors", points: 7 },
@@ -148,7 +148,7 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#42d7c8",
     measures: "Three.js scene setup, turn state, pathing, line-of-sight, cover, hit probability, enemy AI",
     description: "Build a Three.js vertical-slice tactics encounter with cover, movement, chance, and enemy turns.",
-    maxTokens: 65536,
+    maxTokens: 131072,
     checks: [
       { label: "Runs and renders real 3D (Three.js)", points: 8 },
       { label: "No console errors", points: 7 },
@@ -204,7 +204,7 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#ffb65c",
     measures: "spatial reasoning, character form, manifold geometry, printability, real-world fit",
     description: "Design a parametric, watertight TARDIS-shaped desk phone stand that should print cleanly without supports.",
-    maxTokens: 32768,
+    maxTokens: 131072,
     checks: [
       { label: "Renders without errors", points: 15 },
       { label: "Single manifold, watertight solid", points: 15 },
@@ -271,7 +271,7 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#f472b6",
     measures: "frontend design craft, layout hierarchy, interactive UI, custom SVG illustration, conversion UX",
     description: "Ship a self-contained modern sales landing page with custom SVGs and a live ROI calculator.",
-    maxTokens: 65536,
+    maxTokens: 131072,
     checks: [
       { label: "Renders cleanly with no console errors", points: 10 },
       { label: "Full sales structure (nav, hero, proof, features, CTA, footer)", points: 10 },
@@ -342,7 +342,7 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#d64550",
     measures: "isometric 3D systems, resource economy, cooldown management, evade timing, loot rarity, pack AI, grim readable art direction",
     description: "Build a grim, isometric ARPG combat slice with resource skills, cooldowns, evade, potions, and rarity loot — dark mood, still readable.",
-    maxTokens: 32768,
+    maxTokens: 131072,
     checks: [
       { label: "Runs and renders real 3D (Three.js)", points: 8 },
       { label: "No console errors", points: 7 },
@@ -410,7 +410,7 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#6ec1e4",
     measures: "Three.js first-person flight, procedural city generation, atmosphere and fog, geographic realism, control feel",
     description: "Fly a first-person drone up a procedural Fifth Avenue from 42nd Street to Central Park with landmarks in real order.",
-    maxTokens: 32768,
+    maxTokens: 131072,
     checks: [
       { label: "Runs and renders real 3D (Three.js)", points: 8 },
       { label: "No console errors", points: 7 },
@@ -480,7 +480,7 @@ ${BUILD_DELIVERY_RULE}`
     accent: "#7fd0e8",
     measures: "SVG authoring, CSS/SMIL animation, sequencing and timing, path craft, visual storytelling",
     description: "Animate a 12-second inline SVG story: a penguin strolls eating ice cream, the scoop drops, and it turns sad.",
-    maxTokens: 32768,
+    maxTokens: 131072,
     checks: [
       { label: "Renders cleanly; single HTML, inline SVG, no console errors", points: 10 },
       { label: "Phase A (0-4s): penguin walks with animated legs AND a moving background", points: 15 },

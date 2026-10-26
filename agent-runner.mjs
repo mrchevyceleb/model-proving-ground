@@ -55,12 +55,22 @@ const sourceArg = flag("source", null);
 // sends the Qwen bearer token to OpenRouter by accident.
 const QWEN_DEFAULT_API = (process.env.QWEN_BASE_URL || "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1").replace(new RegExp("/+$"), "") + "/chat/completions";
 const ZAI_DEFAULT_API = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/coding/paas/v4").replace(new RegExp("/+$"), "") + "/chat/completions";
-const API = endpointArg || (sourceArg === "qwen" ? QWEN_DEFAULT_API : (sourceArg === "zai" ? ZAI_DEFAULT_API : (process.env.PG_MODEL_ENDPOINT || OPENROUTER_API)));
+const XAI_DEFAULT_API = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(new RegExp("/+$"), "") + "/chat/completions";
+const GOOGLE_DEFAULT_API = (process.env.GOOGLE_API_BASE || "https://generativelanguage.googleapis.com/v1beta/openai").replace(new RegExp("/+$"), "") + "/chat/completions";
+const MOONSHOT_DEFAULT_API = (process.env.MOONSHOT_BASE_URL || "https://api.moonshot.ai/v1").replace(new RegExp("/+$"), "") + "/chat/completions";
+const API = endpointArg || (sourceArg === "qwen" ? QWEN_DEFAULT_API : (sourceArg === "zai" ? ZAI_DEFAULT_API : (sourceArg === "xai" ? XAI_DEFAULT_API : (sourceArg === "google" ? GOOGLE_DEFAULT_API : (sourceArg === "moonshot" ? MOONSHOT_DEFAULT_API : (process.env.PG_MODEL_ENDPOINT || OPENROUTER_API))))));
 const localEndpoint = argv.includes("--local") || /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
 const SOURCE = sourceArg || (localEndpoint ? "lm-studio" : "openrouter");
 const isQwenSource = SOURCE === "qwen";
 const isZaiSource = SOURCE === "zai";
+const isXaiSource = SOURCE === "xai";
+const isGoogleSource = SOURCE === "google";
+const isMoonshotSource = SOURCE === "moonshot";
+const moonshotMode = isMoonshotSource || isMoonshotEndpoint();
 const ZAI_KEY = process.env.Z_AI_API_KEY || process.env.ZAI_CODING_CN_API_KEY || "";
+const XAI_KEY = process.env.GROK_API_KEY || process.env.XAI_API_KEY || "";
+const GOOGLE_KEY = process.env.GOOGLE_API_KEY || (()=>{ try{ return fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1]||""; }catch{ return ""; } })();
+const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
 // bearer token, even when reached over a LAN or Docker hostname.
 const isNoAuth = SOURCE === "lm-studio" || localEndpoint;
@@ -71,9 +81,9 @@ if(!["fake-bug","datatool"].includes(task)){
   console.error("Usage: node agent-runner.mjs <fake-bug|datatool> --model <id> [--max-steps N]");
   process.exit(1);
 }
-const requiredKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : KEY);
+const requiredKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
 if(!isNoAuth && !requiredKey){
-  console.error("Set " + (isQwenSource ? "QWEN_API_KEY" : "OPENROUTER_API_KEY") + " in your environment first.");
+  console.error("Set " + (isQwenSource ? "QWEN_API_KEY" : (isZaiSource ? "Z_AI_API_KEY" : (isXaiSource ? "GROK_API_KEY" : (isGoogleSource ? "GOOGLE_API_KEY" : (moonshotMode ? "MOONSHOT_API_KEY" : "OPENROUTER_API_KEY"))))) + " in your environment first.");
   process.exit(1);
 }
 
@@ -176,6 +186,11 @@ function accumulateUsage(u={}){
   usage.completion_tokens += Number(u.completion_tokens || 0);
   usage.total_tokens += Number(u.total_tokens || 0);
   usage.cost += Number(u.cost || 0);
+  const reasoningTokens=Number(u.reasoning_tokens ?? u.completion_tokens_details?.reasoning_tokens ?? 0);
+  if(reasoningTokens>0){
+    usage.reasoning_tokens=Number(usage.reasoning_tokens||0)+reasoningTokens;
+    usage.completion_tokens_details={ reasoning_tokens:usage.reasoning_tokens };
+  }
 }
 
 // Gemini/OpenRouter sometimes returns content:null + tool_calls, or buries calls under
@@ -202,7 +217,8 @@ function normalizeAssistantMessage(raw){
       }
     }
   }
-  msg.tool_calls=calls;
+  if(calls.length)msg.tool_calls=calls;
+  else delete msg.tool_calls;
   return msg;
 }
 
@@ -224,7 +240,7 @@ function isRetryableProviderError(error){
   const msg=String(error?.message||error||"");
   if(/HTTP\s*5\d\d/i.test(msg)) return true;
   if(/HTTP\s*429|\b429\b|rate[- ]?limit|temporar(?:y|ily)|unavailable|overloaded|bad gateway|gateway timeout|cloudflare/i.test(msg)) return true;
-  if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up|UND_ERR|other side closed/i.test(msg)) return true;
+  if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up|UND_ERR|other side closed|terminated|timeout|aborted/i.test(msg)) return true;
   return false;
 }
 function retryAfterMsFromError(error, attempt){
@@ -242,6 +258,20 @@ function reasoningRequestFields(){
   // Z.ai Coding Plan: GLM hybrid-thinking models reason by default; an explicit
   // reasoning envelope is not part of the OpenAI-compatible surface and can 400.
   if(isZaiSource) return {};
+  // xAI: reasoning_effort is low|medium|high. No xhigh.
+  if(isXaiSource){
+    const map={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"};
+    return { reasoning_effort: map[String(REASONING_LEVEL).toLowerCase()] || "high" };
+  }
+  // Google Gemini OpenAI-compatible surface: reasoning_effort takes
+  // none|minimal|low|medium|high. xhigh maps to high (Argon's ceiling).
+  if(isGoogleSource){
+    // include_thoughts returns the thought text in content, which goes back in history
+    // so the model keeps its own plan across tool turns (OpenRouter parity: Gemini 3.1 Pro
+    // scored 8 on Q3 Close without it vs 100 via OpenRouter).
+    const lv={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"};
+    return { extra_body:{ google:{ thinking_config:{ thinking_level: lv[String(REASONING_LEVEL).toLowerCase()] || "high", include_thoughts:true } } } };
+  }
   // Qwen Token Plan (DashScope compatible-mode) toggles thinking with a boolean
   // and streams reasoning under delta.reasoning_content (already captured upstream).
   if(isQwenSource){
@@ -250,26 +280,81 @@ function reasoningRequestFields(){
   }
   // Moonshot direct API uses reasoning_effort (minimal|low|medium|high|max),
   // not OpenRouter's reasoning:{effort} envelope. Map xhigh -> max for max thinking.
-  if(isMoonshotEndpoint()){
+  if(moonshotMode){
     const map={none:"minimal",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"max",max:"max"};
     return { reasoning_effort: map[String(REASONING_LEVEL).toLowerCase()] || "max" };
   }
   return { reasoning:{ effort:REASONING_LEVEL } };
 }
+// Moonshot can think for longer than undici's five-minute headers timeout.
+// Stream the response and preserve native tool calls; dropping those calls used
+// to look like an empty answer and triggered an invalid no-reasoning fallback.
+async function readMoonshotChatSse(res){
+  const reader=res.body.getReader();
+  const decoder=new TextDecoder();
+  let buffer="",content="",reasoning="",finishReason=null,usage=null;
+  const toolCalls=new Map();
+  const consume=line=>{
+    if(!line.startsWith("data:"))return;
+    const payload=line.slice(5).trim();
+    if(!payload||payload==="[DONE]")return;
+    let chunk;
+    try{ chunk=JSON.parse(payload); }catch{ return; }
+    if(chunk.error)throw new Error("Provider error: "+JSON.stringify(chunk.error).slice(0,500));
+    if(chunk.usage)usage=chunk.usage;
+    const choice=chunk.choices?.[0];
+    if(choice?.usage)usage=choice.usage;
+    if(!choice)return;
+    const delta=choice.delta||{};
+    if(typeof delta.content==="string")content+=delta.content;
+    if(typeof delta.reasoning_content==="string")reasoning+=delta.reasoning_content;
+    for(const part of delta.tool_calls||[]){
+      const indexes=[...toolCalls.keys()];
+      const fallback=indexes.length?Math.max(...indexes):-1;
+      const index=Number.isInteger(part.index)?part.index:(part.id?fallback+1:Math.max(0,fallback));
+      const call=toolCalls.get(index)||{id:"",type:"function",function:{name:"",arguments:""}};
+      if(part.id)call.id=part.id;
+      if(part.type)call.type=part.type;
+      if(part.function?.name)call.function.name+=part.function.name;
+      if(part.function?.arguments)call.function.arguments+=part.function.arguments;
+      toolCalls.set(index,call);
+    }
+    if(choice.finish_reason)finishReason=choice.finish_reason;
+  };
+  while(true){
+    const {done,value}=await reader.read();
+    if(done)break;
+    buffer+=decoder.decode(value,{stream:true});
+    let newline;
+    while((newline=buffer.indexOf("\n"))>=0){
+      consume(buffer.slice(0,newline).trim());
+      buffer=buffer.slice(newline+1);
+    }
+  }
+  buffer+=decoder.decode();
+  if(buffer.trim())consume(buffer.trim());
+  if(!finishReason)throw new Error("network: stream ended without finish_reason");
+  const message={role:"assistant",content,tool_calls:[...toolCalls.entries()].sort((a,b)=>a[0]-b[0]).map(([,call])=>call)};
+  if(reasoning)message.reasoning_content=reasoning;
+  return {choices:[{message,finish_reason:finishReason}],usage:usage||{}};
+}
 async function chatOnce(messages){
   // Kimi K3 on Moonshot direct rejects temperature!=1 ("only 1 is allowed for this model").
   // Keep temperature 0 for every other provider so the battery stays deterministic there.
-  const temperature = isMoonshotEndpoint() ? 1 : 0;
-  const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : KEY);
+  // Google Gemini 3+ (incl. Argon): Google says keep temperature at the default 1.0;
+  // lower values cause looping in multi-step reasoning (Argon looped 40 steps at 0).
+  const temperature = (moonshotMode || isGoogleSource) ? 1 : 0;
+  const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
+  const streaming=moonshotMode;
   const res = await fetch(API, {
     method:"POST",
     headers:{ ...(activeKey&&!isNoAuth?{"Authorization":"Bearer "+activeKey}:{}), "Content-Type":"application/json" },
     // Per-step LLM call timeout. Frontier models may think for several minutes per tool turn.
     signal: AbortSignal.timeout(Number(process.env.PG_AGENT_STEP_TIMEOUT_MS || 15*60_000)),
-    body: JSON.stringify({ model, messages, tools:ACTIVE_TOOLS, tool_choice:"auto", temperature, ...reasoningRequestFields() })
+    body: JSON.stringify({ model, messages, tools:ACTIVE_TOOLS, tool_choice:"auto", temperature, ...reasoningRequestFields(), ...(streaming?{stream:true,stream_options:{include_usage:true}}:{}) })
   });
   if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()).slice(0,500));
-  const data = await res.json();
+  const data = streaming ? await readMoonshotChatSse(res) : await res.json();
   if(data?.error) throw new Error("Provider error: "+JSON.stringify(data.error).slice(0,500));
   accumulateUsage(data.usage || {});
   return data;
@@ -409,7 +494,7 @@ async function main(){
     console.error(unreachable
       ? "MODEL UNREACHABLE: every step failed before any model response; refusing to grade an empty session."
       : "RUN KILLED BY PROVIDER: refusing to grade a rate-limit/outage death as a capability score.");
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error,steps,deathStep,finished,usage}));
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error,steps:step,deathStep,finished,usage}));
     process.exit(1);
   }
 
