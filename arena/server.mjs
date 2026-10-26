@@ -12,7 +12,7 @@ import { spawn, spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 import { ARENA_TESTS, ARENA_SEASON } from "./tests.mjs";
 import { seasonEntries, readSeason, patchSeasonModel, setCompare, addTag, deleteTag, purgeModel, previewModels, startRun, addModels, deleteJob, deleteModel, deleteRun } from "./manage.mjs";
-import { ARENA_ROOT, listRuns, listJobs, runDir, jobDir, workDir, readJson, writeJson, isSafeId, parseJobKey, discoverArtifacts, retryJob, freePort, isAlive, seasonSlug, modelEffort } from "./core.mjs";
+import { ARENA_ROOT, listRuns, listJobs, runDir, jobDir, workDir, readJson, writeJson, isSafeId, parseJobKey, discoverArtifacts, retryJob, freePort, freePortFromDir, isAlive, seasonSlug, modelEffort } from "./core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ARTIFACT_PORT = Number(process.env.PG_ARENA_ARTIFACT_PORT || 8778);
@@ -165,6 +165,19 @@ async function launchJob(runId, key) {
   try { return await startLaunch(runId, key, entry); }
   catch (e) { entry.status = "error"; entry.error = e.message; throw e; }
 }
+// Dev servers like Vite ignore PORT and read their port from config. When the command
+// (or the npm script it runs) is one of them and names no port, pass one on the CLI.
+const DEV_SERVER = /\b(vite|next\s+(dev|start)|astro\s+(dev|preview)|nuxi?\s+dev|webpack(-dev-server|\s+serve))\b/;
+function withPortFlag(command, port, cwd) {
+  if (/--port\b|\bPORT\b/.test(command)) return command;
+  const m = command.match(/^\s*(npm|pnpm|yarn)\s+(?:run\s+)?([\w:.-]+)\s*$/);
+  if (m) {
+    const script = readJson(path.join(cwd, "package.json"))?.scripts?.[m[2]] || "";
+    if (!DEV_SERVER.test(script) || /--port\b|\$PORT|%PORT%/.test(script)) return command;
+    return `${command}${m[1] === "npm" ? " --" : ""} --port ${port}`;
+  }
+  return DEV_SERVER.test(command) ? `${command} --port ${port}` : command;
+}
 async function startLaunch(runId, key, entry) {
   const job = readJson(path.join(jobDir(runId, key), "job.json"));
   const art = readJson(path.join(jobDir(runId, key), "artifacts.json"));
@@ -175,12 +188,20 @@ async function startLaunch(runId, key, entry) {
   const port = Number(job.port) || 41000;
   // The job's own port is ours to reclaim (often the model's leftover test server).
   if (await portOpen(port)) freePort(port);
-  const ports = [...new Set([port, Number(hero.port) || null].filter(Boolean))];
-  for (const p of ports) if (await portOpen(p)) throw new Error(`Port ${p} is already in use. Stop the other app first.`);
+  // Models often hardcode a common port (5173, 3000) that another app holds. Run on the
+  // job's own port instead: PORT is set and a literal port in the command is rewritten.
+  // A model's own leftover server on its declared port is stopped; anyone else's is left
+  // alone, and that port is only watched if it is free.
+  const heroPort = Number(hero.port) || null;
+  if (heroPort && heroPort !== port && (await portOpen(heroPort))) freePortFromDir(heroPort, workDir(runId, key));
+  const heroBusy = heroPort && heroPort !== port && (await portOpen(heroPort));
+  const ports = heroPort && heroPort !== port && !heroBusy ? [port, heroPort] : [port];
   const env = { ...process.env, PORT: String(port) };
   for (const k of Object.keys(env)) if (/^(CLAUDE|LUMEN|PG_|OPENROUTER_API_KEY)/i.test(k)) delete env[k];
   // Commands are often written for bash ($PORT); the Windows shell will not expand that.
-  const command = hero.command.replace(/\$\{PORT\}|\$env:PORT|\$PORT\b|%PORT%/g, String(port));
+  let command = hero.command.replace(/\$\{PORT\}|\$env:PORT|\$PORT\b|%PORT%/g, String(port));
+  if (heroPort) command = command.replace(new RegExp(`((?:--port|-p|--listen|-l)[= ]["']?|:)${heroPort}\\b`, "g"), (_, pre) => `${pre}${port}`);
+  command = withPortFlag(command, port, workDir(runId, key));
   if (entry.status !== "starting") return entry; // stopped while we were probing ports
   const log = fs.openSync(path.join(jobDir(runId, key), "launch.log"), "a");
   const child = spawn(command, { cwd: workDir(runId, key), env, shell: true, windowsHide: true, stdio: ["ignore", log, log], detached: process.platform !== "win32" });
@@ -206,7 +227,7 @@ async function startLaunch(runId, key, entry) {
     }
     await new Promise((r) => setTimeout(r, 700));
   }
-  if (entry.status === "starting") { entry.status = "error"; entry.error = "No server came up within 90 s · see launch.log"; killTree(child.pid); }
+  if (entry.status === "starting") { entry.status = "error"; entry.error = heroBusy ? `The app wants port ${heroPort}, which another app is using · see launch.log` : "No server came up within 90 s · see launch.log"; killTree(child.pid); }
   else if (entry.status === "stopped") { killTree(child.pid); freePort(entry.port); }
   return entry;
 }

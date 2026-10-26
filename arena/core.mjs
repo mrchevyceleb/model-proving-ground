@@ -117,8 +117,7 @@ function reap(job, file) {
 
 // Each job owns one port (41000+). Models often leave their test server running
 // on it; free it when the job ends and before the viewer launches the app.
-export function freePort(port) {
-  if (!(port >= 41000 && port < 42000)) return 0;
+function listeners(port) {
   let pids = [];
   if (process.platform === "win32") {
     const out = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8", windowsHide: true }).stdout || "";
@@ -126,12 +125,33 @@ export function freePort(port) {
   } else {
     pids = (spawnSync("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"], { encoding: "utf8" }).stdout || "").split(/\s+/).map(Number);
   }
-  pids = [...new Set(pids)].filter((p) => p > 4 && p !== process.pid);
+  return [...new Set(pids)].filter((p) => p > 4 && p !== process.pid);
+}
+function killPids(pids) {
   for (const pid of pids) {
     if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
     else try { process.kill(pid, "SIGKILL"); } catch {}
   }
   return pids.length;
+}
+export function freePort(port) {
+  if (!(port >= 41000 && port < 42000)) return 0;
+  return killPids(listeners(port));
+}
+// Frees any port, but only from processes started inside `dir` (a model's own
+// leftover dev server). Anything else on the port is left alone.
+export function freePortFromDir(port, dir) {
+  const pids = listeners(port);
+  if (!pids.length) return 0;
+  const want = path.resolve(dir);
+  const owned = pids.filter((pid) => {
+    const cmd = process.platform === "win32"
+      ? spawnSync("powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: "utf8", windowsHide: true }).stdout || ""
+      : (() => { try { return fs.readlinkSync(`/proc/${pid}/cwd`); } catch { return ""; } })();
+    const norm = (s) => s.replace(/\\/g, "/").toLowerCase();
+    return norm(cmd).includes(norm(want));
+  });
+  return killPids(owned);
 }
 
 // Models sometimes clean up with `taskkill /IM node.exe` or `Stop-Process node`.

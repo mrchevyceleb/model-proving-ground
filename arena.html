@@ -747,7 +747,7 @@ function renderHero(j,box,{scaled=true,autoplay=true}={}){
   if(h.kind==="html"){frame(heroUrl(j,h.path));return}
   if(h.kind==="command"){
     if(j.launch?.status==="running"&&j.launch.url){frame(j.launch.url);return}
-    box.innerHTML=`<div class="msg"><div><b>${esc(h.title||"Needs its own server")}</b><code style="color:var(--acid)">${esc(h.command)}</code><br>${j.launch?.error?`<span style="color:var(--bad)">${esc(j.launch.error)}</span><br>`:""}${j.status==="queued"||live(j)?"<span class=\"kbd\">Launchable when the build finishes</span>":`<button class="ghost" data-launch="${esc(j.key)}" data-run="${esc(j.runId||"")}">${j.launch?.status==="starting"?"Starting…":"Launch app"}</button>`}</div></div>`;
+    box.innerHTML=`<div class="msg"><div><b>${esc(h.title||"Needs its own server")}</b><code style="color:var(--acid)">${esc(h.command)}</code><br>${j.launch?.error?`<span style="color:var(--bad)">${esc(j.launch.error)}</span><br>${/.html?$/i.test(h.entry||"")?`<button class="ghost" data-static="${esc(j.key)}">Open ${esc(h.entry)} instead</button> `:""}`:""}${j.status==="queued"||live(j)?"<span class=\"kbd\">Launchable when the build finishes</span>":`<button class="ghost" data-launch="${esc(j.key)}" data-run="${esc(j.runId||"")}">${j.launch?.status==="starting"?"Starting…":"Launch app"}</button>`}</div></div>`;
     return;
   }
   if(h.path){frame(heroUrl(j,h.path));return}
@@ -1174,6 +1174,7 @@ document.addEventListener("click",(e)=>{
   const tile=e.target.closest(".tile[data-key]");if(tile){openDrawer(tile.dataset.key);return}
   const bt=e.target.closest("[data-board]");if(bt){STATE.boardMode=bt.dataset.board;renderBoard(true);return}
   const chip=e.target.closest(".chip[data-test]");if(chip){STATE.test=chip.dataset.test;renderTheater(true);showCard();return}
+  const st=e.target.closest("[data-static]");if(st){const box=st.closest(".msg")?.parentElement,j=STATE.snap?.jobs.find((y)=>y.key===st.dataset.static),h=j&&(j.hero||{});if(box&&h.entry){box.innerHTML="";const f=document.createElement("iframe");f.setAttribute("sandbox","allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-modals allow-popups allow-downloads");f.className="fill";f.src=heroUrl(j,h.entry);box.appendChild(f)}return}
   const l=e.target.closest("[data-launch]");if(l){launch(l.dataset.launch,l.dataset.run||STATE.runId);return}
   if(e.target.id==="cardBtn"){showCard();return}
   if(e.target.id==="launchAll"){models().forEach((m)=>{const j=job(m.slug,STATE.test);if(j?.hero?.kind==="command"&&j.status!=="queued"&&!live(j)&&j.launch?.status!=="running")launch(j.key)});return}
