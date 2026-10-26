@@ -168,12 +168,17 @@ const nextPort = () => {
 };
 const keys = [];
 for (const m of models) {
-  if (run.models.some((x) => x.slug === m.slug)) { console.log(`  (skip ${m.display}: already in run)`); continue; }
-  run.models.push(m);
+  // Runs from before effort-in-slug store the bare slug with run.thinking as the effort.
+  const base = m.slug.slice(0, -(m.effort.length + 1));
+  if (isAdd && run.thinking === m.effort && run.models.some((x) => x.slug === base)) m.slug = base;
+  // A model already in the run only gets the tests it has no job for yet.
+  const existing = run.models.some((x) => x.slug === m.slug);
+  if (!existing) run.models.push(m);
   for (const t of testIds) {
-    if (isAdd && !run.tests.includes(t)) run.tests.push(t);
     const key = jobKey(m.slug, t);
     const dir = jobDir(id, key);
+    if (existing && fs.existsSync(path.join(dir, "job.json"))) { console.log(`  (skip ${m.display} · ${t}: already in run)`); continue; }
+    if (isAdd && !run.tests.includes(t)) run.tests.push(t);
     fs.mkdirSync(dir, { recursive: true });
     fs.mkdirSync(workDir(id, key), { recursive: true });
     writeJson(path.join(dir, "job.json"), {

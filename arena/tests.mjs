@@ -49,11 +49,11 @@ export const ARENA_TESTS = [
     prompt: "create and rig a 3d model of a polar bear in blender then animate it with still (an app installed on this computer) and make a 30 second video of it fighting in a real boss fight in a game. No dependencies do it all with code.",
   },
   {
-    id: "csv-studio",
-    title: "Live CSV",
-    tag: "Data · full stack",
+    id: "simcity",
+    title: "SimCity Remaster",
+    tag: "Port · 3D remaster",
     prefer: ["command", "html"],
-    prompt: "create a csv from scratch with 1,231 lines populated with fake customer data name, email, phone number, address, then a slick UI that's fully wired up to make direct changes in the csv in real time",
+    prompt: "re-create the original sim city from 1989 from the github source https://github.com/dheid/micropolis . then give it the full remaster treatment and make it 3D as if it's a game that launched next week! should be fully playable and fun. Impress me.",
   },
   {
     id: "new-language",
