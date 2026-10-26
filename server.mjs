@@ -13,6 +13,7 @@ import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, THREE_JS_CDN, publicBenchmarkConf
 import { finalizeAutoScore } from "./reasoning-grader.mjs";
 import { holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 import { initSupabaseSync } from "./supabase-sync.mjs";
+import { handleArena, startArtifactServer, stopAllLaunches } from "./arena/server.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
@@ -2345,6 +2346,7 @@ async function handleApi(req,res,url){
 
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
+  if(url.pathname==="/arena"||url.pathname==="/arena/"||url.pathname.startsWith("/api/arena/")) return void handleArena(req,res,url);
   if(url.pathname.startsWith("/api/")) return handleApi(req,res,url);
   if(req.method!=="GET" && req.method!=="HEAD") return sendText(res,405,"method not allowed");
   if(url.pathname!=="/" && url.pathname!=="/tester.html") return sendText(res,404,"404");
@@ -2396,6 +2398,7 @@ server.on("error", (err)=>{
   void bail(1);
 });
 
+startArtifactServer();
 server.listen(PORT,"127.0.0.1",()=>{
   const address=server.address();
   const actualPort=typeof address==="object" ? address.port : PORT;
@@ -2415,6 +2418,7 @@ function shutdown(){
   shuttingDown=true;
   try{ clearInterval(checkpointTimer); }catch{}
   abortAllJobResources();
+  stopAllLaunches();
   for(const child of activeOpenScadChildren)terminateProcessTree(child);
   for(const child of activeArtifactSmokeChildren)terminateProcessTree(child);
   try{

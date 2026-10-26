@@ -1,0 +1,338 @@
+// One Open Arena job: one model, one prompt, its own folder, its own harness.
+// Usage (spawned by core.startJob): node arena/job.mjs <runId> <model.test>
+//
+// Anthropic models run in Claude Code on the subscription; everything else runs
+// in Pi. The model gets the exact prompt and nothing else, with full tools in its
+// own working directory. When it stops, a short handoff turn asks it to write
+// PG_LAUNCH.json so the viewer knows what to open.
+import fs from "fs";
+import path from "path";
+import os from "os";
+import { spawn, spawnSync } from "child_process";
+import { ARENA_TEST_BY_ID, HANDOFF_PROMPT } from "./tests.mjs";
+import { jobDir, workDir, readJson, writeJson, discoverArtifacts, parseJobKey, isSafeId, freePort, claudeResultTotals } from "./core.mjs";
+import { resolvePiCommand, piProviderExtensions, openRouterFallback } from "./router.mjs";
+
+const [runId, key] = process.argv.slice(2);
+if (!isSafeId(runId) || !parseJobKey(key)) {
+  console.error("usage: node arena/job.mjs <runId> <model.test>");
+  process.exit(2);
+}
+const DIR = jobDir(runId, key);
+const WORK = workDir(runId, key);
+const JOB_FILE = path.join(DIR, "job.json");
+const job = readJson(JOB_FILE);
+if (!job) { console.error(`missing ${JOB_FILE}`); process.exit(2); }
+const test = ARENA_TEST_BY_ID[job.test];
+const run = readJson(path.join(DIR, "..", "..", "run.json")) || {};
+const TIMEOUT_MS = Math.max(5, Number(run.timeoutMin || 240)) * 60_000;
+const HANDOFF_TIMEOUT_MS = 10 * 60_000;
+const THINKING = (() => { const e = job.modelInfo?.effort || run.thinking || "xhigh"; return job.modelInfo?.harness === "pi" && e === "max" ? "xhigh" : e; })();
+
+fs.mkdirSync(WORK, { recursive: true });
+const rawOut = fs.createWriteStream(path.join(DIR, "raw.jsonl"), { flags: "a" });
+const evOut = fs.createWriteStream(path.join(DIR, "events.jsonl"), { flags: "a" });
+const errOut = fs.createWriteStream(path.join(DIR, "stderr.log"), { flags: "a" });
+
+const t0 = Date.now();
+Object.assign(job, {
+  status: "running", phase: "build", pid: process.pid, started: t0, ended: null, error: null,
+  tools: 0, turns: 0, tokensIn: 0, tokensOut: 0, cost: 0, streamChars: 0, activity: "starting", files: [], lastAction: "Starting", attempt: (job.attempt || 0) + 1,
+});
+let dirty = true;
+const save = () => { dirty = false; writeJson(JOB_FILE, job); };
+save();
+const saver = setInterval(() => { if (dirty) save(); }, 1500);
+
+// Show paths relative to the model's folder so the feed reads cleanly on screen.
+// Matches C:\pg-arena\..., C:/pg-arena/... and Git Bash's /c/pg-arena/...
+const WORK_RE = new RegExp(
+  "(?:[a-z]:|/[a-z])" + WORK.split(/[\\/]+/).slice(1).map((part) => "[\\\\/]+" + part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("") + "[\\\\/]*",
+  "gi",
+);
+function emit(k, s, extra = {}) {
+  const text = String(s ?? "").replace(WORK_RE, "./").replace(/\s+/g, " ").trim().slice(0, 280);
+  if (!text && k !== "status") return;
+  evOut.write(`${JSON.stringify({ t: Date.now() - t0, k, s: text, ...extra })}\n`);
+  if (k !== "think") job.lastAction = text.slice(0, 160);
+  dirty = true;
+}
+function noteFile(p) {
+  if (!p) return;
+  let rel = String(p);
+  try { if (path.isAbsolute(rel)) rel = path.relative(WORK, rel); } catch {}
+  rel = rel.replace(/\\/g, "/");
+  if (!job.files.includes(rel)) job.files.push(rel);
+}
+function toolSummary(name, input = {}) {
+  const n = String(name || "tool");
+  const lower = n.toLowerCase();
+  if (lower === "bash") return `$ ${String(input.command || "").split("\n")[0]}`;
+  if (["write", "edit", "multiedit", "notebookedit"].includes(lower)) return `${lower === "write" ? "write" : "edit"} ${input.path || input.file_path || input.notebook_path || ""}`;
+  if (lower === "read") return `read ${input.path || input.file_path || ""}`;
+  if (lower === "websearch") return `search "${input.query || ""}"`;
+  if (lower === "webfetch") return `fetch ${input.url || ""}`;
+  if (lower === "todowrite") return `plan · ${(input.todos || []).length} steps`;
+  if (lower === "glob" || lower === "grep") return `${lower} ${input.pattern || ""}`;
+  return `${n} ${JSON.stringify(input).slice(0, 120)}`;
+}
+function onTool(name, input) {
+  job.tools++;
+  const lower = String(name).toLowerCase();
+  if (["write", "edit", "multiedit", "notebookedit"].includes(lower)) noteFile(input?.path || input?.file_path || input?.notebook_path);
+  emit("tool", toolSummary(name, input), { tool: String(name) });
+}
+
+// Live typing meter: streamed characters and what the model is doing right now.
+function onDelta(kind, text, toolName) {
+  if (typeof text === "string") job.streamChars += text.length;
+  const activity = kind === "thinking" ? "thinking" : kind === "tool" ? `writing ${toolName || "tool call"}` : kind === "text" ? "talking" : job.activity;
+  if (activity !== job.activity) job.activity = activity;
+  dirty = true;
+}
+
+// ---------- harness stream parsers ----------
+const seenClaudeMsg = new Map();
+const claudeBase = { cost: 0, in: 0, out: 0 };
+const claudeSessions = new Map(); // session id -> running totals from its latest result
+let claudeSession = null;
+let finalResult = null;
+let claudeToolName = null;
+function parseClaude(ev) {
+  if (ev.type === "stream_event") {
+    const e = ev.event || {};
+    if (e.type === "content_block_start") {
+      const b = e.content_block || {};
+      if (b.type === "tool_use") { claudeToolName = b.name; onDelta("tool", "", b.name); }
+      else onDelta(b.type === "thinking" ? "thinking" : "text", "");
+    } else if (e.type === "content_block_delta") {
+      const d = e.delta || {};
+      if (d.type === "thinking_delta") onDelta("thinking", d.thinking);
+      else if (d.type === "text_delta") onDelta("text", d.text);
+      else if (d.type === "input_json_delta") onDelta("tool", d.partial_json, claudeToolName);
+    }
+    return;
+  }
+  if (ev.type === "system" && ev.subtype === "init") { claudeSession = ev.session_id; job.session = ev.session_id; emit("status", `Claude Code session ${ev.model || ""}`.trim()); return; }
+  if (ev.type === "assistant" && ev.message) {
+    const m = ev.message;
+    if (m.usage && m.id) seenClaudeMsg.set(m.id, m.usage);
+    for (const c of m.content || []) {
+      if (c.type === "text") emit("text", c.text);
+      else if (c.type === "thinking") emit("think", c.thinking);
+      else if (c.type === "tool_use") onTool(c.name, c.input);
+    }
+    job.tokensIn = claudeBase.in; job.tokensOut = claudeBase.out;
+    for (const u of seenClaudeMsg.values()) {
+      job.tokensIn += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      job.tokensOut += u.output_tokens || 0;
+    }
+    job.turns++;
+    return;
+  }
+  if (ev.type === "user" && ev.message) {
+    for (const c of ev.message.content || []) if (c.type === "tool_result" && c.is_error) emit("err", typeof c.content === "string" ? c.content : JSON.stringify(c.content));
+    return;
+  }
+  if (ev.type === "result") {
+    finalResult = ev;
+    // Each phase (build, handoff) reports its own totals; add them up.
+    // On a subscription the cost is the notional API price, not a charge.
+    // Result totals (modelUsage, total_cost_usd) run for the whole session, so a
+    // resumed phase repeats the earlier ones: keep the latest per session, then sum.
+    const t = claudeResultTotals(ev);
+    if (t && ev.session_id) claudeSessions.set(ev.session_id, t);
+    Object.assign(claudeBase, { cost: 0, in: 0, out: 0 });
+    for (const s of claudeSessions.values()) { claudeBase.cost += s.cost; claudeBase.in += s.tokensIn; claudeBase.out += s.tokensOut; }
+    seenClaudeMsg.clear();
+    job.cost = claudeBase.cost; job.tokensOut = claudeBase.out; job.tokensIn = claudeBase.in;
+    if (ev.is_error) emit("err", ev.result || ev.subtype);
+  }
+}
+function parsePi(ev) {
+  if (ev.type === "message_update") {
+    const a = ev.assistantMessageEvent || {};
+    if (a.type === "thinking_delta") onDelta("thinking", a.delta);
+    else if (a.type === "text_delta") onDelta("text", a.delta);
+    else if (a.type === "toolcall_start") onDelta("tool", "", a.toolName);
+    else if (a.type === "toolcall_delta") onDelta("tool", a.delta, job.activity.replace(/^writing /, ""));
+    return;
+  }
+  if (ev.type === "tool_execution_start") job.activity = `running ${ev.toolName}`;
+  if (ev.type === "session") { job.session = ev.id; return; }
+  if (ev.type === "tool_execution_start") return onTool(ev.toolName, ev.args || {});
+  if (ev.type === "tool_execution_end") job.activity = "thinking";
+  if (ev.type === "tool_execution_end" && ev.isError) {
+    const c = ev.result?.content?.[0]?.text;
+    return emit("err", c || `${ev.toolName} failed`);
+  }
+  if (ev.type === "message_end" && ev.message?.role === "assistant") {
+    const m = ev.message;
+    job.turns++;
+    for (const c of m.content || []) {
+      if (c.type === "text") emit("text", c.text);
+      else if (c.type === "thinking") emit("think", c.thinking);
+    }
+    if (m.usage) {
+      job.tokensIn += (m.usage.input || 0) + (m.usage.cacheRead || 0) + (m.usage.cacheWrite || 0);
+      job.tokensOut += m.usage.output || 0;
+      job.cost += m.usage.cost?.total || 0;
+    }
+    if (m.stopReason === "error" || m.errorMessage) { finalResult = { is_error: true, error: m.errorMessage || "provider error" }; emit("err", m.errorMessage || "provider error"); }
+    else if (m.stopReason === "stop" || m.stopReason === "end_turn") finalResult = { is_error: false };
+  }
+}
+
+// ---------- command lines ----------
+// The specimen gets a clean environment: none of the parent agent's session
+// variables, and an assigned PORT so parallel dev servers do not collide.
+function specimenEnv() {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(CLAUDE|LUMEN|ANTHROPIC|PG_|AI_AGENT|CODEX_|ORCA_)/i.test(k) || k === "CLAUDECODE") continue;
+    env[k] = v;
+  }
+  env.PORT = String(job.port || 4100);
+  return env;
+}
+function claudeExe() {
+  if (process.platform !== "win32") return "claude";
+  const local = path.join(os.homedir(), ".local", "bin", "claude.exe");
+  if (fs.existsSync(local)) return local;
+  const w = spawnSync("where", ["claude"], { encoding: "utf8" }).stdout?.split(/\r?\n/).find((l) => /\.exe$/i.test(l));
+  return w || "claude";
+}
+function buildCommand(prompt, resume) {
+  const m = job.modelInfo;
+  if (m.harness === "claude-code") {
+    const args = ["-p", prompt,
+      "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+      "--model", m.model, "--effort", THINKING === "max" ? "max" : THINKING,
+      "--dangerously-skip-permissions",
+      // Isolation: no Matt CLAUDE.md, settings, hooks, MCP, skills, or subagents
+      // (Claude Code's Explore agent would bring a second model into the run).
+      "--setting-sources", "project,local", "--strict-mcp-config", "--disable-slash-commands",
+      "--disallowedTools", "Agent,Task"];
+    if (resume) args.push("--resume", resume);
+    const env = specimenEnv();
+    env.CLAUDE_CONFIG_DIR = path.join(os.homedir(), ".claude");
+    return { cmd: claudeExe(), args, env, parse: parseClaude };
+  }
+  const pi = resolvePiCommand();
+  const args = [...pi.pre,
+    "-ne", ...piProviderExtensions().flatMap((e) => ["-e", e]),
+    "-nc", "-ns", "-np", "--no-mcp",
+    "-p", "--mode", "json",
+    "--session-dir", path.join(DIR, "session"),
+    "--provider", m.provider, "--model", m.model, "--thinking", THINKING];
+  if (resume) args.push("--continue");
+  args.push("--", prompt);
+  return { cmd: pi.cmd, args, env: specimenEnv(), parse: parsePi, shell: pi.shell };
+}
+
+let child = null;
+let stopReason = null;
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
+  else try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} }
+}
+
+function runPhase(prompt, { resume = null, timeoutMs }) {
+  return new Promise((resolve) => {
+    const { cmd, args, env, parse, shell } = buildCommand(prompt, resume);
+    finalResult = null;
+    child = spawn(cmd, args, { cwd: WORK, env, windowsHide: true, shell: !!shell, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    let buf = "";
+    const onLine = (raw) => {
+      const line = raw.trim();
+      if (!line) return;
+      let ev; try { ev = JSON.parse(line); } catch { rawOut.write(`${line}\n`); emit("text", line); return; }
+      // Token-level deltas only feed the live meter; the raw log keeps whole messages.
+      if (ev.type !== "message_update" && ev.type !== "stream_event") rawOut.write(`${line}\n`);
+      try { parse(ev); } catch (e) { errOut.write(`parse: ${e.message}\n`); }
+    };
+    child.stdout.on("data", (d) => {
+      buf += d.toString("utf8");
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) { onLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    });
+    child.stderr.on("data", (d) => errOut.write(d));
+    const timer = setTimeout(() => { stopReason = stopReason || "timeout"; killTree(child.pid); }, timeoutMs);
+    child.on("error", (e) => { errOut.write(`spawn: ${e.message}\n`); });
+    child.on("close", (code) => { clearTimeout(timer); child = null; onLine(buf); buf = ""; resolve(code); });
+  });
+}
+
+const cancelWatch = setInterval(() => {
+  // Also honoured between phases (provider backoff), not only while a harness is running.
+  if (stopReason !== "cancelled" && fs.existsSync(path.join(DIR, "cancel"))) { stopReason = "cancelled"; emit("status", "Cancelled by Matt"); if (child) killTree(child.pid); }
+}, 2000);
+
+function scanArtifacts() {
+  try {
+    const art = discoverArtifacts(WORK, test);
+    writeJson(path.join(DIR, "artifacts.json"), art);
+    job.hero = art.hero;
+    job.fileCount = art.files.length;
+  } catch (e) { errOut.write(`artifacts: ${e.message}\n`); }
+}
+const artifactTimer = setInterval(scanArtifacts, 30_000);
+
+(async () => {
+  emit("status", `Prompt sent to ${job.modelInfo.display} via ${job.modelInfo.via}`);
+  let code = await runPhase(job.prompt, { timeoutMs: TIMEOUT_MS });
+  // Provider trouble (rate limit, quota, outage, expired login) is not a model
+  // result. Wait, then resume the same session; a Pi plan that fails twice moves
+  // to the same model on OpenRouter. The model keeps its conversation and files.
+  const PROVIDER_ERR = /\b(429|5\d\d)\b|rate.?limit|quota|exhaust|overload|unavailable|usage limit|timed? ?out|ECONN|socket|network|fetch failed|oauth|unauthori[sz]ed|invalid api key/i;
+  for (let tryN = 1; tryN <= 3; tryN++) {
+    const err = String(finalResult?.error || finalResult?.result || "");
+    // Harness died without a final result: killed from outside or crashed.
+    const crashed = code !== 0 && !finalResult;
+    if (stopReason || !((finalResult?.is_error && PROVIDER_ERR.test(err)) || crashed)) break;
+    const left = TIMEOUT_MS - (Date.now() - t0);
+    if (left < 5 * 60_000) break;
+    if (tryN >= 2 && job.modelInfo.harness === "pi" && job.modelInfo.provider !== "openrouter") {
+      const fb = openRouterFallback(job.modelInfo);
+      if (fb) { job.fallbackFrom = `${job.modelInfo.provider}/${job.modelInfo.model}`; job.modelInfo = fb; }
+    }
+    emit("status", `Provider error (${err.slice(0, 90) || `exit ${code}`}) · resuming in ${tryN * 45}s via ${job.modelInfo.provider}`);
+    for (const until = Date.now() + tryN * 45_000; Date.now() < until && !stopReason; ) await new Promise((r) => setTimeout(r, 1000));
+    if (stopReason) break;
+    code = await runPhase(job.turns ? "Continue." : job.prompt, { resume: job.turns ? (claudeSession || "pi") : null, timeoutMs: TIMEOUT_MS - (Date.now() - t0) });
+  }
+  job.buildEnded = Date.now();
+  const buildFailed = !!finalResult?.is_error || (code !== 0 && !finalResult);
+  if (stopReason === "cancelled") job.status = "cancelled";
+  else if (stopReason === "timeout") { job.status = "timeout"; job.error = `Hit the ${Math.round(TIMEOUT_MS / 60000)} min wall clock`; }
+  else if (buildFailed) { job.status = "failed"; job.error = finalResult?.error || finalResult?.result || `harness exited ${code}`; }
+
+  // Handoff: ask how to view the work. Also run it after a timeout so a long
+  // build that produced something still tells the viewer where it is.
+  const canResume = job.modelInfo.harness === "claude-code" ? claudeSession : fs.existsSync(path.join(DIR, "session"));
+  if ((job.status === "running" || job.status === "timeout") && canResume && !fs.existsSync(path.join(WORK, "PG_LAUNCH.json"))) {
+    const priorStatus = job.status;
+    // Shown as active (not retryable) while the handoff runs; the build result is restored after.
+    job.phase = "handoff"; job.status = "handoff"; save();
+    emit("status", "Build finished · asking for launch instructions");
+    stopReason = null;
+    await runPhase(HANDOFF_PROMPT, { resume: claudeSession || "pi", timeoutMs: HANDOFF_TIMEOUT_MS });
+    job.status = stopReason === "cancelled" ? "cancelled" : priorStatus;
+  }
+  scanArtifacts();
+  // Leave nothing listening on this job's port.
+  try { freePort(job.port); } catch {}
+  if (job.status === "running" || job.status === "handoff") job.status = "done";
+  job.ended = Date.now();
+  job.phase = "finished";
+  emit("status", job.status === "done" ? `Done in ${Math.round((job.ended - t0) / 60000)} min · ${job.fileCount || 0} files` : `${job.status}${job.error ? `: ${job.error}` : ""}`);
+  clearInterval(saver); clearInterval(cancelWatch); clearInterval(artifactTimer);
+  save();
+  rawOut.end(); evOut.end(); errOut.end();
+  setTimeout(() => process.exit(0), 300);
+})().catch((e) => {
+  job.status = "failed"; job.error = e.message; job.ended = Date.now();
+  save();
+  process.exit(1);
+});
