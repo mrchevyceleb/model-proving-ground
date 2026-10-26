@@ -54,9 +54,7 @@ for /f "tokens=5" %%P in ('netstat -ano ^| findstr /R /C:":%PORT% .*LISTENING"')
 ping -n 2 127.0.0.1 >nul
 
 echo   Starting headless server (no terminal window)...
-set "PG_NO_OPEN=1"
-powershell -NoProfile -Command ^
-  "$env:PG_NO_OPEN='1'; $p = Start-Process -FilePath 'node' -ArgumentList @('--experimental-sqlite','server.mjs') -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -RedirectStandardOutput (Join-Path (Get-Location).Path '.runs\server.out.log') -RedirectStandardError (Join-Path (Get-Location).Path '.runs\server.err.log') -PassThru; if (-not $p) { exit 1 }; Set-Content -Path (Join-Path (Get-Location).Path '.runs\server.pid') -Value $p.Id; exit 0"
+start "" /min powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-studio.ps1"
 if errorlevel 1 (
   echo   Failed to launch node.
   pause
