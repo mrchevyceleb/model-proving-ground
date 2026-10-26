@@ -189,6 +189,7 @@ table.matrix td.na{color:var(--dim);font-weight:400;font-size:12px}
 /* drawer */
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(1040px,62vw);z-index:40;background:#100f17;border-left:1px solid var(--line-bright);box-shadow:-30px 0 80px rgba(0,0,0,.5);transform:translateX(102%);transition:transform .45s var(--ease);display:grid;grid-template-rows:auto auto 1fr auto}
 .drawer.on{transform:none}
+.drawer.full{width:100vw;border-left:0;box-shadow:none}
 .dh{display:flex;align-items:flex-start;gap:14px;padding:18px 20px 12px}
 .dh h3{margin:0;font-size:22px}
 .dh .sub{font:11px var(--mono);color:var(--muted);margin-top:5px}
@@ -480,6 +481,8 @@ body.clean.mouse{cursor:auto}
   <div class="dh">
     <div><h3 id="dTitle"></h3><div class="sub" id="dSub"></div></div>
     <div class="x" style="display:flex;gap:6px">
+      <button class="ghost" id="dFull" title="Full window (F)">⤢ Full</button>
+      <button class="ghost" id="dTab" title="Open the output in a new browser tab" hidden>↗ New tab</button>
       <button class="ghost" id="dLaunch" hidden>Launch app</button>
       <button class="ghost" id="dStop" hidden>Stop app</button>
       <button class="ghost danger" id="dCancel" hidden>Cancel</button>
@@ -739,6 +742,7 @@ function tickerLoop(){
 
 // ---------- hero renderer ----------
 const VW=1600,VH=900;
+const AUTO_LAUNCHED=new Set();
 function heroUrl(j,p){return `${j.origin}/${String(p).split("/").map(encodeURIComponent).join("/")}`}
 function renderHero(j,box,{scaled=true,autoplay=true}={}){
   box.innerHTML="";
@@ -762,6 +766,8 @@ function renderHero(j,box,{scaled=true,autoplay=true}={}){
   if(h.kind==="html"){frame(heroUrl(j,h.path));return}
   if(h.kind==="command"){
     if(j.launch?.status==="running"&&j.launch.url){frame(j.launch.url);return}
+    // Finished apps start on their own the first time they are shown, so recording never needs a click.
+    const lk=`${j.runId||STATE.runId}/${j.key}`;if(!j.launch&&j.status==="done"&&!AUTO_LAUNCHED.has(lk)){AUTO_LAUNCHED.add(lk);launch(j.key,j.runId||STATE.runId)}
     box.innerHTML=`<div class="msg"><div><b>${esc(h.title||"Needs its own server")}</b><code style="color:var(--acid)">${esc(h.command)}</code><br>${j.launch?.error?`<span style="color:var(--bad)">${esc(j.launch.error)}</span><br>${/.html?$/i.test(h.entry||"")?`<button class="ghost" data-static="${esc(j.key)}">Open ${esc(h.entry)} instead</button> `:""}`:""}${j.status==="queued"||live(j)?"<span class=\"kbd\">Launchable when the build finishes</span>":`<button class="ghost" data-launch="${esc(j.key)}" data-run="${esc(j.runId||"")}">${j.launch?.status==="starting"?"Starting…":"Launch app"}</button>`}</div></div>`;
     return;
   }
@@ -1137,7 +1143,10 @@ async function openJob(runId,key){
 
 // ---------- drawer ----------
 let feedNext=0,feedKey=null,feedGen=0,feedBusy=false;
-function openDrawer(key){STATE.drawer=key;STATE.dTab=STATE.dTab||"preview";feedNext=0;feedKey=null;$("#drawer").classList.add("on");$("#drawer").setAttribute("aria-hidden","false");renderDrawer(true)}
+function setDrawerFull(on){$("#drawer").classList.toggle("full",on);$("#dFull").textContent=on?"⤡ Panel":"⤢ Full";pref("drawerFull",on?"1":"")}
+// The drawer output as a standalone URL (launched app, or the file on its own origin).
+function outputUrl(j){const h=j?.hero;if(!h)return null;if(h.kind==="command")return j.launch?.status==="running"?j.launch.url:null;if(h.kind==="svg")return `${j.origin}/__pg/svg?path=${encodeURIComponent(h.path)}`;return heroUrl(j,h.path)}
+function openDrawer(key){setDrawerFull(pref("drawerFull")==="1");STATE.drawer=key;STATE.dTab=STATE.dTab||"preview";feedNext=0;feedKey=null;$("#drawer").classList.add("on");$("#drawer").setAttribute("aria-hidden","false");renderDrawer(true)}
 function closeDrawer(){STATE.drawer=null;$("#drawer").classList.remove("on");$("#drawer").setAttribute("aria-hidden","true");$("#dBody").innerHTML=""}
 async function renderDrawer(full){
   const j=STATE.snap?.jobs.find((x)=>x.key===STATE.drawer);if(!j)return;
@@ -1148,6 +1157,7 @@ async function renderDrawer(full){
   $("#dCancel").hidden=!live(j)&&j.status!=="queued";
   $("#dRetry").hidden=live(j)||j.status==="queued";
   $("#dDelete").hidden=live(j)||j.status==="queued";
+  $("#dTab").hidden=!outputUrl(j);
   $("#dLaunch").hidden=j.hero?.kind!=="command"||j.launch?.status==="running"||j.status==="queued"||live(j);
   $("#dStop").hidden=j.launch?.status!=="running";
   $$("#dTabs .tab").forEach((b)=>b.classList.toggle("on",b.dataset.d===STATE.dTab));
@@ -1312,6 +1322,8 @@ $("#dCancel").onclick=async()=>{if(!confirm("Cancel this job?"))return;await api
 $("#dDelete").onclick=async()=>{const k=STATE.drawer;if(!confirm(`Delete ${k}? Its folder and score move to the arena trash.`))return;try{await api(`/api/arena/runs/${STATE.runId}/jobs/${k}/delete`,{method:"POST"});closeDrawer();toast("Deleted");poll(true)}catch(e){toast(e.message)}};
 $("#dRetry").onclick=async()=>{if(!confirm("Re-run this job from a clean folder? The old attempt is kept on disk."))return;try{await api(`/api/arena/runs/${STATE.runId}/jobs/${STATE.drawer}/retry`,{method:"POST"});toast("Restarted");poll()}catch(e){toast(e.message)}};
 $("#dLaunch").onclick=()=>launch(STATE.drawer);
+$("#dFull").onclick=()=>setDrawerFull(!$("#drawer").classList.contains("full"));
+$("#dTab").onclick=()=>{const u=outputUrl(STATE.snap?.jobs.find((x)=>x.key===STATE.drawer));if(u)window.open(u,"_blank","noopener")};
 $("#dStop").onclick=async()=>{await api(`/api/arena/runs/${STATE.runId}/jobs/${STATE.drawer}/stop`,{method:"POST"});await poll();renderDrawer(true);if(STATE.view==="theater")renderTheater(true)};
 document.addEventListener("keydown",(e)=>{
   if(e.target.closest("input,textarea,select")&&e.key!=="Escape")return;
@@ -1324,6 +1336,7 @@ document.addEventListener("keydown",(e)=>{
   if(STATE.view==="board"&&(e.key==="r"||e.key==="R")){STATE.reveal?endReveal():startReveal();return}
   if(STATE.reveal&&(e.key===" "||e.key==="ArrowRight")){revealNext();e.preventDefault();return}
   if(e.key==="Escape"){if($("#card").classList.contains("on"))$("#card").classList.remove("on");else if(STATE.focus!=null)focusPane(null);else if(STATE.drawer)closeDrawer();return}
+  if(STATE.drawer&&(e.key==="f"||e.key==="F")&&!e.target.closest("input,textarea,select")){setDrawerFull(!$("#drawer").classList.contains("full"));return}
   if(STATE.view!=="theater")return;
   if(e.key==="ArrowRight"){stepTest(1);e.preventDefault()}
   if(e.key==="ArrowLeft"){stepTest(-1);e.preventDefault()}

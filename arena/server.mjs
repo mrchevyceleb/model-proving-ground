@@ -185,9 +185,11 @@ async function startLaunch(runId, key, entry) {
   if (!hero || hero.kind !== "command") throw new Error("This job has no start command");
   // The worker still owns the folder and the port until it finishes.
   if (["queued", "running", "handoff"].includes(job?.status)) throw new Error("Wait for the job to finish before launching it");
-  const port = Number(job.port) || 41000;
+  let port = Number(job.port) || 41000;
   // The job's own port is ours to reclaim (often the model's leftover test server).
   if (await portOpen(port)) freePort(port);
+  // Something we cannot stop (e.g. an elevated leftover) still holds it: use any free port.
+  if (await portOpen(port)) port = await new Promise((resolve) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)); }); });
   // Models often hardcode a common port (5173, 3000) that another app holds. Run on the
   // job's own port instead: PORT is set and a literal port in the command is rewritten.
   // A model's own leftover server on its declared port is stopped; anyone else's is left
@@ -208,6 +210,7 @@ async function startLaunch(runId, key, entry) {
   fs.closeSync(log);
   Object.assign(entry, { pid: child.pid, port });
   child.on("exit", (code) => {
+    entry.relay?.close();
     if (entry.status === "starting" || entry.status === "running") { entry.status = "error"; entry.error = `exited (${code}) · see launch.log`; entry.url = null; }
   });
   const deadline = Date.now() + 90_000;
@@ -219,7 +222,14 @@ async function startLaunch(runId, key, entry) {
         const root = await httpStatus(`http://127.0.0.1:${p}/`);
         const useEntry = entryPath && root === 404 && (await httpStatus(`http://127.0.0.1:${p}/${entryPath}`)) < 400;
         if (entry.status !== "starting") break;
-        entry.url = `http://127.0.0.1:${p}/${useEntry ? entryPath : ""}`;
+        // Apps that refuse to be framed are shown through a relay that drops that header.
+        let shown = p;
+        if (await framingBlocked(`http://127.0.0.1:${p}/${useEntry ? entryPath : ""}`)) {
+          entry.relay = await frameRelay(p);
+          shown = entry.relay.address().port;
+        }
+        if (entry.status !== "starting") { entry.relay?.close(); break; }
+        entry.url = `http://127.0.0.1:${shown}/${useEntry ? entryPath : ""}`;
         entry.port = p;
         entry.status = "running";
         return entry;
@@ -244,11 +254,63 @@ function stopJob(runId, key) {
   const entry = launches.get(`${runId}/${key}`);
   if (!entry) return;
   entry.status = "stopped";
+  entry.relay?.close();
   killTree(entry.pid);
   freePort(entry.port);
 }
 export function stopAllLaunches() {
-  for (const e of launches.values()) if (e.status === "running" || e.status === "starting") { e.status = "stopped"; killTree(e.pid); }
+  for (const e of launches.values()) if (e.status === "running" || e.status === "starting") { e.status = "stopped"; e.relay?.close(); killTree(e.pid); }
+}
+const framingBlocked = (url) => new Promise((resolve) => {
+  const req = http.get(url, (res) => {
+    res.resume();
+    resolve(Boolean(res.headers["x-frame-options"]) || /frame-ancestors/i.test(String(res.headers["content-security-policy"] || "")));
+  });
+  req.on("error", () => resolve(false));
+  req.setTimeout(4000, () => { req.destroy(); resolve(false); });
+});
+// Forwards everything to the app as if the browser were talking to it directly (Host and
+// Origin rewritten, WebSockets piped), minus X-Frame-Options and CSP frame-ancestors.
+async function frameRelay(target) {
+  const self = `127.0.0.1:${target}`;
+  const unframe = (headers) => {
+    const out = { ...headers };
+    delete out["x-frame-options"];
+    // Keep absolute redirects inside the relay.
+    if (out.location) out.location = String(out.location).replace(new RegExp(`^http://(127[.]0[.]0[.]1|localhost):${target}(?=/|$)`), `http://127.0.0.1:${server.address().port}`);
+    if (out["content-security-policy"]) out["content-security-policy"] = String(out["content-security-policy"]).split(";").filter((d) => !/^\s*frame-ancestors/i.test(d)).join(";");
+    return out;
+  };
+  // Rewriting Origin would let any website reach the app, so cross-site requests stop here.
+  // localhost and 127.0.0.1 count as different sites, so only refuse cross-site requests from non-loopback pages.
+  const loopback = /^http:\/\/(127\.0\.0\.1|([a-z0-9-]+\.)*localhost)(:\d+)?(\/|$)/i;
+  const crossSite = (req) => req.headers["sec-fetch-site"] === "cross-site" && !loopback.test(req.headers.origin || req.headers.referer || "");
+  const server = http.createServer((req, res) => {
+    if (crossSite(req)) { res.writeHead(403); res.end(); return; }
+    const headers = { ...req.headers, host: self };
+    if (headers.origin) headers.origin = `http://${self}`;
+    if (headers.referer) headers.referer = headers.referer.replace(/^https?:\/\/[^/]+/, `http://${self}`);
+    const up = http.request({ host: "127.0.0.1", port: target, method: req.method, path: req.url, headers }, (r) => { res.writeHead(r.statusCode, unframe(r.headers)); r.pipe(res); });
+    up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    req.pipe(up);
+  });
+  server.on("upgrade", (req, sock, head) => {
+    if (crossSite(req) || (req.headers.origin && !loopback.test(req.headers.origin))) { sock.destroy(); return; }
+    const up = net.connect(target, "127.0.0.1", () => {
+      const lines = [`${req.method} ${req.url} HTTP/1.1`];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const k = req.rawHeaders[i];
+        lines.push(`${k}: ${/^host$/i.test(k) ? self : /^origin$/i.test(k) ? `http://${self}` : req.rawHeaders[i + 1]}`);
+      }
+      up.write(`${lines.join("\r\n")}\r\n\r\n`);
+      if (head?.length) up.write(head);
+      sock.pipe(up).pipe(sock);
+    });
+    up.on("error", () => sock.destroy());
+    sock.on("error", () => up.destroy());
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return server;
 }
 
 // ---------- API ----------
