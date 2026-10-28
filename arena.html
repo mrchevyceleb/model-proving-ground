@@ -29,10 +29,10 @@ button{cursor:pointer}
   radial-gradient(circle at 10% 110%,rgba(66,215,200,.10),transparent 36%),
   radial-gradient(circle at 50% 50%,rgba(232,255,101,.03),transparent 60%)}
 .ambient::after{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px);background-size:44px 44px;mask-image:radial-gradient(circle at 50% 40%,#000 20%,transparent 75%)}
-.app{position:relative;z-index:1;height:100vh;display:grid;grid-template-rows:auto 1fr auto}
+.app{position:relative;z-index:1;height:100vh;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto}
 
 /* ---------- top bar ---------- */
-.top{position:relative;z-index:50;display:flex;align-items:center;gap:18px;padding:14px 22px;border-bottom:1px solid var(--line);background:rgba(12,11,18,.78);backdrop-filter:blur(16px)}
+.top{min-width:0;position:relative;z-index:50;display:flex;align-items:center;gap:18px;padding:14px 22px;border-bottom:1px solid var(--line);background:rgba(12,11,18,.78);backdrop-filter:blur(16px)}
 .brand{display:flex;align-items:center;gap:12px;min-width:0}
 .mark{width:40px;height:40px;border-radius:12px;background:var(--acid);color:#111018;display:grid;place-items:center;font-weight:900;font-size:22px;transform:rotate(-6deg);box-shadow:0 10px 30px rgba(232,255,101,.25);animation:breathe 5s var(--ease) infinite}
 @keyframes breathe{0%,100%{transform:rotate(-6deg) scale(1)}50%{transform:rotate(-2deg) scale(1.05)}}
@@ -115,8 +115,8 @@ select.run{background:var(--panel);border:1px solid var(--line);border-radius:10
 .tick-track span i{font-style:normal;color:var(--cyan)}
 
 /* theater */
-.theater{height:100%;display:grid;grid-template-rows:auto 1fr;min-height:0}
-.chips{display:flex;gap:6px;padding:12px 22px;overflow-x:auto;align-items:center}
+.theater{height:100%;display:grid;grid-template-rows:auto 1fr;min-height:0;min-width:0}
+.chips{display:flex;min-width:0;gap:6px;padding:12px 22px;overflow-x:auto;align-items:center}
 .chip{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:7px 13px;font-size:12.5px;white-space:nowrap;color:var(--muted);transition:.16s var(--ease)}
 .chip:hover{color:var(--ink);border-color:var(--line-bright)}
 .chip.on{background:var(--acid);color:#111018;border-color:var(--acid);font-weight:800}
@@ -216,10 +216,10 @@ table.matrix td.na{color:var(--dim);font-weight:400;font-size:12px}
 .df input[type=text]{flex:1.2;background:var(--panel-2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px}
 
 /* ---------- layout with roster sidebar ---------- */
-.main{min-height:0;display:grid;grid-template-columns:268px minmax(0,1fr)}
+.main{min-width:0;min-height:0;display:grid;grid-template-columns:268px minmax(0,1fr)}
 body.noside .main{grid-template-columns:minmax(0,1fr)}
 body.noside .side{display:none}
-.content{min-height:0;display:grid;position:relative}
+.content{min-height:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);position:relative}
 .side{min-height:0;overflow:auto;border-right:1px solid var(--line);background:rgba(16,15,23,.82);padding:14px 12px 20px;display:flex;flex-direction:column;gap:9px}
 .side-h{display:flex;align-items:center;gap:8px}
 .side-h b{font-size:13px;letter-spacing:1.4px;text-transform:uppercase}
@@ -405,11 +405,27 @@ tr.lrow.first .lrank{color:var(--acid)}
 /* clean recording mode */
 body.clean .top,body.clean .ticker,body.clean .chips,body.clean .pane .btns,body.clean .side,body.clean .rowhead .rm,body.clean .tcard .tbtn,body.clean .mact{display:none!important}
 body.clean .main{grid-template-columns:minmax(0,1fr)}
+body.clean .theater{grid-template-rows:minmax(0,1fr)}
 body.clean .app{grid-template-rows:minmax(0,1fr)}
 body.clean #revealBtn{display:none}
 body.clean .stage{padding-top:14px}
+body.clean .stage.solo{padding:0;gap:0}
+body.clean .stage.solo .pane{border:0;border-radius:0}
+body.clean .stage.solo .bar{display:none}
 body.clean{cursor:none}
 body.clean.mouse{cursor:auto}
+.record-global-exit{display:none;position:fixed;bottom:12px;right:12px;z-index:55}
+body.clean:not(.theater-active) .record-global-exit{display:block;opacity:0;transition:opacity .2s}
+body.clean:not(.theater-active) .record-global-exit:hover,body.clean:not(.theater-active) .record-global-exit:focus-visible{opacity:1}
+@media (hover:none){body.clean:not(.theater-active) .record-global-exit{opacity:.8}}
+.record-controls{display:none;position:fixed;z-index:55;bottom:0;left:50%;transform:translateX(-50%);padding:16px 12px 10px;gap:6px;opacity:0;transition:opacity .2s}
+body.clean #view-theater.on .record-controls{display:flex}
+.record-controls:hover{opacity:1}
+.record-controls:has(:focus-visible){opacity:1}
+@media (hover:none){.record-controls{animation:recordFade 4s forwards}.record-controls:focus-within{opacity:.8;animation:none}}
+@keyframes recordFade{0%,60%{opacity:.8}100%{opacity:0}}
+@media (max-width:700px){.main{grid-template-columns:minmax(0,1fr)} .main{position:relative} .side{display:none} body.mobile-side-open:not(.clean) .side{display:flex;position:absolute;z-index:45;background:#100f17;top:0;bottom:0;left:0;width:min(268px,90vw);box-shadow:0 10px 30px #000} .top{gap:8px;padding:8px;overflow:visible;flex-wrap:wrap} .tabs{flex:1 1 180px;min-width:0;overflow-x:auto} .top .brand,.top .spacer,.top #statPill,.top a{display:none} .top .run{max-width:45vw} .menu .dd{position:fixed;top:calc(100% + 4px);left:8px;right:8px;max-width:none} .top>*{flex-shrink:0} .chips{padding:8px;flex-wrap:nowrap} .chips select{flex-shrink:0} .stage{padding:4px 8px 8px}}
+
 .toast{position:fixed;left:50%;bottom:58px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#111;padding:9px 16px;border-radius:10px;font:700 13px var(--sans);opacity:0;transition:.3s var(--ease);z-index:90;pointer-events:none}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .help{position:fixed;right:16px;bottom:52px;z-index:30;font:11px/1.7 var(--mono);color:var(--dim);background:rgba(12,11,18,.85);border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:none}
@@ -466,6 +482,7 @@ body.clean.mouse{cursor:auto}
       <div class="theater">
         <div class="chips" id="chips"></div>
         <div class="stage" id="stage"></div>
+        <div class="record-controls" role="group" aria-label="Recording controls"><button class="ghost" id="recordPrev" aria-label="Previous test">← Previous</button><button class="ghost" id="recordNext" aria-label="Next test">Next →</button><button class="ghost" id="recordExit">Exit record mode (H)</button></div>
       </div>
     </section>
     <section class="view" id="view-model"><div class="pad" id="modelView"></div></section>
@@ -479,6 +496,7 @@ body.clean.mouse{cursor:auto}
   <footer class="ticker"><div class="tick-track" id="ticker"></div></footer>
 </div>
 
+<button class="ghost record-global-exit" id="recordGlobalExit">Exit record mode (H)</button>
 <aside class="drawer" id="drawer" aria-hidden="true">
   <div class="dh">
     <div><h3 id="dTitle"></h3><div class="sub" id="dSub"></div></div>
@@ -533,7 +551,7 @@ body.clean.mouse{cursor:auto}
     <div class="acts"><span class="kbd" id="rmNote">Every model × test starts at once. Subscription plans are checked first (up to a minute).</span><button class="ghost" data-close>Cancel</button><button class="btn" id="rmGo">Launch</button></div>
   </div>
 </div>
-<div class="help" id="help">Theater: ←/→ test · 1-9 focus · P prompt card · Space play/pause<br>Ranks: R reveal · Space/→ next place · Esc end<br>H record mode · Esc back · ? help</div>
+<div class="help" id="help">Theater: choose a model or view all · ←/→ test · 1-9 focus · P prompt card · Space play/pause<br>Ranks: R reveal · Space/→ next place · Esc end<br>H record mode · Esc back · ? help</div>
 
 <script>
 "use strict";
@@ -541,7 +559,7 @@ const $=(s,r=document)=>r.querySelector(s);
 const $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=(s)=>String(s??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const COLORS=["#e8ff65","#42d7c8","#8b7cff","#ff7890","#ffb65c","#72b7ff","#6bdc8b","#f4d35e","#c792ea","#ff9e64"];
-const STATE={config:null,runs:[],runId:null,snap:null,view:"live",test:null,focus:null,drawer:null,dTab:"preview",prevChars:{},rates:{},skew:0,clean:false,tickerSeen:new Set(),tickerItems:[]};
+const STATE={config:null,runs:[],runId:null,snap:null,view:"live",test:null,theaterModel:null,focus:null,drawer:null,dTab:"preview",prevChars:{},rates:{},skew:0,clean:false,tickerSeen:new Set(),tickerItems:[]};
 
 async function api(path,opts={}){
   const res=await fetch(path,{...opts,headers:{"content-type":"application/json",...(opts.method&&opts.method!=="GET"?{"x-arena":"1"}:{}),...(opts.headers||{})}});
@@ -579,6 +597,7 @@ async function boot(){
   STATE.view=h.get("view")||pref("view")||"live";
   STATE.test=h.get("test")||null;
   STATE.model=h.get("model")||pref("model")||null;
+  STATE.theaterModel=h.get("theaterModel")||null;
   if(pref("side")==="0")document.body.classList.add("noside");
   await loadField();
   await loadRuns(q.get("run")||h.get("run"));
@@ -611,7 +630,7 @@ async function checkNewRuns(){
     else await loadRuns(STATE.runId);
   }catch{}
 }
-function saveHash(){const p=new URLSearchParams({run:STATE.runId||"",view:STATE.view});if(STATE.test)p.set("test",STATE.test);if(STATE.model)p.set("model",STATE.model);pref("view",STATE.view);if(STATE.model)pref("model",STATE.model);history.replaceState(null,"",`/arena#${p}`)}
+function saveHash(){const p=new URLSearchParams({run:STATE.runId||"",view:STATE.view});if(STATE.test)p.set("test",STATE.test);if(STATE.model)p.set("model",STATE.model);if(STATE.theaterModel)p.set("theaterModel",STATE.theaterModel);pref("view",STATE.view);if(STATE.model)pref("model",STATE.model);history.replaceState(null,"",`/arena#${p}`)}
 
 async function poll(force){
   if(!STATE.runId)return;
@@ -653,9 +672,10 @@ function renderStatus(){
   p.classList.toggle("busy",n>0);$("span",p).textContent=n?`${n} job${n===1?"":"s"} building`:"studio ready";
 }
 function setView(v){
+  document.body.classList.remove("mobile-side-open");
   if(RUN_VIEWS.includes(v)&&!STATE.runId)v="empty";
   if(STATE.reveal&&v!=="board")endReveal();
-  STATE.view=v;
+  STATE.view=v;document.body.classList.toggle("theater-active",v==="theater");
   $$(".view").forEach((el)=>el.classList.toggle("on",el.id===`view-${v}`));
   $$(".top .tab").forEach((b)=>b.classList.toggle("on",b.dataset.view===v));
   if(v==="theater"){ if(!STATE.test) STATE.test=tests()[0]?.id; renderTheater(true); }
@@ -798,14 +818,18 @@ function renderTheater(full){
   const ts=tests();
   if(!STATE.test||!ts.some((t)=>t.id===STATE.test))STATE.test=ts[0]?.id;
   const ti=ts.findIndex((t)=>t.id===STATE.test);
-  $("#chips").innerHTML=ts.map((t,i)=>`<button class="chip${t.id===STATE.test?" on":""}" data-test="${esc(t.id)}">${i+1}. ${esc(t.title)}</button>`).join("")+`<span class="spacer"></span>${ts[ti]?.target?`<button class="ghost${showTarget(ts[ti])?" on":""}" id="targetBtn" title="Show the original next to the builds">◎ Target</button>`:""}<button class="ghost" id="cardBtn">Prompt card</button><button class="ghost" id="launchAll">Launch all apps</button>`;
-  const ms=models();
+  const allModels=models();
+  if(STATE.snap&&STATE.theaterModel&&!allModels.some((m)=>m.slug===STATE.theaterModel))STATE.theaterModel=null;
+  const chipsHtml=`<label class="kbd" for="theaterModel">Model filter</label><select class="ghost" id="theaterModel"><option value="">All models</option>${allModels.map((m)=>`<option value="${esc(m.slug)}"${STATE.theaterModel===m.slug?" selected":""}>${esc(nameOf(m))}</option>`).join("")}</select>`+ts.map((t,i)=>`<button class="chip${t.id===STATE.test?" on":""}" data-test="${esc(t.id)}">${i+1}. ${esc(t.title)}</button>`).join("")+`<span class="spacer"></span>${!STATE.theaterModel&&ts[ti]?.target?`<button class="ghost${showTarget(ts[ti])?" on":""}" id="targetBtn" title="Show the original next to the builds">◎ Target</button>`:""}<button class="ghost" id="cardBtn">Prompt card</button><button class="ghost" id="launchAll">${STATE.theaterModel?"Launch app":"Launch all apps"}</button>`;
+  if($("#chips").dataset.html!==chipsHtml && (full||document.activeElement?.id!=="theaterModel")){ $("#chips").innerHTML=chipsHtml; $("#chips").dataset.html=chipsHtml; }
+  const ms=STATE.theaterModel?allModels.filter((m)=>m.slug===STATE.theaterModel):allModels;
   const stage=$("#stage");
-  const tgt=showTarget(ts[ti]),off=tgt?1:0;
+  stage.classList.toggle("solo",!!STATE.theaterModel);
+  const tgt=!STATE.theaterModel&&showTarget(ts[ti]),off=tgt?1:0;
   const n=ms.length+off,cols=n<=1?1:n<=4?2:n<=6?3:4,rows=Math.ceil(n/cols);
   stage.style.gridTemplateColumns=`repeat(${cols},minmax(0,1fr))`;
   stage.style.gridTemplateRows=`repeat(${rows},minmax(0,1fr))`;
-  if(full||stage.dataset.test!==STATE.test+off||stage.children.length!==n){stage.innerHTML="";stage.dataset.test=STATE.test+off}
+  if(full||stage.dataset.test!==STATE.test+off+(STATE.theaterModel||"")||stage.children.length!==n){STATE.focus=null;stage.innerHTML="";stage.dataset.test=STATE.test+off+(STATE.theaterModel||"")}
   if(tgt&&!stage.children[0]){const p=document.createElement("div");p.className="pane target";p.innerHTML=`<div class="bar"><span class="sw"></span><b>Target · the original</b><span class="meta">what every model was asked to recreate</span><span class="sc"></span><div class="btns"><button data-act="focus">⤢</button></div></div><div class="viewport"></div>`;
     const src=`/api/arena/target/${encodeURIComponent(STATE.test)}`,vp=$(".viewport",p);
     if(/.(png|jpe?g|webp)$/i.test(ts[ti].target)){const im=document.createElement("img");im.src=src;vp.appendChild(im)}else{const v=document.createElement("video");v.src=src;v.muted=true;v.loop=true;v.autoplay=true;v.controls=true;v.playsInline=true;vp.appendChild(v)}
@@ -1216,7 +1240,10 @@ async function saveScore(clear){
 $$(".top .tab").forEach((b)=>b.onclick=()=>setView(b.dataset.view));
 $("#runSel").onchange=async(e)=>{STATE.runId=e.target.value;STATE.snap=null;STATE.tickerSeen.clear();STATE.prevChars={};await poll(true);setView(STATE.view==="empty"?"live":STATE.view)};
 $("#cleanBtn").onclick=()=>toggleClean();
-function toggleClean(){STATE.clean=!STATE.clean;document.body.classList.toggle("clean",STATE.clean);toast(STATE.clean?"Record mode · H to exit":"Record mode off")}
+$("#recordPrev").onclick=(e)=>{if(e.detail)e.target.blur();stepTest(-1)};$("#recordNext").onclick=(e)=>{if(e.detail)e.target.blur();stepTest(1)};$("#recordExit").onclick=()=>toggleClean();$("#recordGlobalExit").onclick=()=>toggleClean();
+let theaterPointer=false,theaterChosenByKeys=false;document.addEventListener("pointerdown",(e)=>{if(e.target.id==="theaterModel")theaterPointer=true});
+document.addEventListener("change",(e)=>{if(e.target.id==="theaterModel"){STATE.theaterModel=e.target.value||null;renderTheater(true);if(!theaterPointer){theaterChosenByKeys=true;$("#theaterModel").focus()}else theaterChosenByKeys=false;theaterPointer=false}});
+function toggleClean(){STATE.clean=!STATE.clean;document.body.classList.toggle("clean",STATE.clean);if(!STATE.clean)$("#cleanBtn").focus();toast(STATE.clean?"Record mode · H to exit · controls at bottom":"Record mode off")}
 let mouseT;document.addEventListener("mousemove",()=>{document.body.classList.add("mouse");clearTimeout(mouseT);mouseT=setTimeout(()=>document.body.classList.remove("mouse"),1500)});
 document.addEventListener("click",(e)=>{
   const tile=e.target.closest(".tile[data-key]");if(tile){openDrawer(tile.dataset.key);return}
@@ -1229,7 +1256,7 @@ document.addEventListener("click",(e)=>{
   const l=e.target.closest("[data-launch]");if(l){launch(l.dataset.launch,l.dataset.run||STATE.runId);return}
   if(e.target.id==="cardBtn"){showCard();return}
   if(e.target.id==="targetBtn"){pref("hideTarget",pref("hideTarget")==="1"?"0":"1");renderTheater(true);return}
-  if(e.target.id==="launchAll"){models().forEach((m)=>{const j=job(m.slug,STATE.test);if(j?.hero?.kind==="command"&&j.status!=="queued"&&!live(j)&&j.launch?.status!=="running")launch(j.key)});return}
+  if(e.target.id==="launchAll"){const jobs=models().filter((m)=>!STATE.theaterModel||m.slug===STATE.theaterModel).map((m)=>job(m.slug,STATE.test)).filter((j)=>j?.hero?.kind==="command"&&j.status!=="queued"&&!live(j)&&j.launch?.status!=="running");if(!jobs.length)toast("No apps need starting for this test");else jobs.forEach((j)=>launch(j.key));return}
   if(e.target.closest("#card")){$("#card").classList.remove("on");return}
   const act=e.target.closest("#stage .pane .btns button");
   if(act){const pane=act.closest(".pane");const idx=[...pane.parentNode.children].indexOf(pane);
@@ -1302,7 +1329,7 @@ document.addEventListener("click",async(e)=>{
       try{await api(`/api/arena/runs/${STATE.runId}/delete`,{method:"POST"});toast("Run deleted");closeDrawer();STATE.snap=null;await loadRuns();await loadField();renderRoster(true);setView(STATE.runId?STATE.view:"board")}catch(x){toast(x.message)}}
     return}
   if(t.closest("#addModelBtn")){openRunModal("new");return}
-  if(t.closest("#sideBtn")){const off=document.body.classList.toggle("noside");pref("side",off?"0":"1");return}
+  if(t.closest("#sideBtn")){if(matchMedia("(max-width:700px)").matches){document.body.classList.toggle("mobile-side-open");return}const off=document.body.classList.toggle("noside");pref("side",off?"0":"1");return}
   if(t.closest("#statPill")){setView("live");return}
   if(t.closest("[data-close]")||t.id==="runModal"){$("#runModal").classList.remove("on");return}
   if(t.id==="rmCheck"){checkNames();return}
@@ -1343,12 +1370,15 @@ $("#dFull").onclick=()=>setDrawerFull(!$("#drawer").classList.contains("full"));
 $("#dTab").onclick=()=>{const u=outputUrl(STATE.snap?.jobs.find((x)=>x.key===STATE.drawer));if(u)window.open(u,"_blank","noopener")};
 $("#dStop").onclick=async()=>{await api(`/api/arena/runs/${STATE.runId}/jobs/${STATE.drawer}/stop`,{method:"POST"});await poll();renderDrawer(true);if(STATE.view==="theater")renderTheater(true)};
 document.addEventListener("keydown",(e)=>{
+  if(e.target.id==="theaterModel"&&theaterChosenByKeys&&(e.key==="h"||e.key==="H")&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();theaterChosenByKeys=false;e.target.blur();toggleClean();return}
+  if(e.target.id==="theaterModel")theaterPointer=false;
   if(e.target.closest("input,textarea,select")&&e.key!=="Escape")return;
   if(e.key==="h"||e.key==="H"){toggleClean();return}
   if(e.key==="?"){$("#help").classList.toggle("on");return}
   if(e.key==="Escape"&&$("#runModal").classList.contains("on")){$("#runModal").classList.remove("on");return}
   if(e.key==="Escape"&&!$("#pop").hidden){closePop();return}
   if(e.key==="Escape"&&STATE.reveal){endReveal();return}
+  if(e.key==="Escape"&&document.body.classList.contains("mobile-side-open")){document.body.classList.remove("mobile-side-open");return}
   if(e.key==="Escape"&&$("#wall .pane.focus")){$$("#wall .pane.focus").forEach((p)=>p.classList.remove("focus"));return}
   if(STATE.view==="board"&&(e.key==="r"||e.key==="R")){STATE.reveal?endReveal():startReveal();return}
   if(STATE.reveal&&(e.key===" "||e.key==="ArrowRight")){revealNext();e.preventDefault();return}
