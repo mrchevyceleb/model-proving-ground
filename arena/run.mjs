@@ -23,6 +23,33 @@ import { RUNS_DIR, newRunId, runDir, jobDir, workDir, jobKey, writeJson, readJso
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
+const usage = `Usage: node arena/run.mjs --models "model, model" [--tests ids] [--thinking level] [--dry]
+       node arena/run.mjs --add <run> --models "model"
+       node arena/run.mjs --status [run] | --list [query] | --retry <run> <model.test>
+       node arena/run.mjs --continue <run> <model.test> | --studio | --help
+
+Starting a run requires an explicit --models list. No jobs run for --help.`;
+if (argv.includes("--help") || argv.includes("-h")) { console.log(usage); process.exit(0); }
+const arity = new Map(Object.entries({ "--models": 1, "--tests": 1, "--thinking": 1, "--title": 1, "--timeout": 1, "--add": 1, "--retry": 2, "--continue": 2, "--list": -1, "--status": -1, "--studio": 0, "--dry": 0, "--no-preflight": 0 }));
+const seen = new Set();
+for (let i = 0; i < argv.length; i++) {
+  const arg = argv[i];
+  if (!arity.has(arg)) { console.error(`Unknown argument: ${arg}\n${usage}`); process.exit(2); }
+  if (seen.has(arg)) { console.error(`Duplicate option: ${arg}`); process.exit(2); }
+  seen.add(arg);
+  const count = arity.get(arg);
+  if (count === -1) { if (argv[i + 1] && !argv[i + 1].startsWith("-")) i++; continue; }
+  for (let n = 0; n < count; n++) {
+    if (!argv[i + 1] || argv[i + 1].startsWith("--")) { console.error(`Missing value for ${arg}`); process.exit(2); }
+    i++;
+  }
+}
+if (["--list", "--status", "--retry", "--continue", "--studio", "--add"].filter((arg) => seen.has(arg)).length > 1) {
+  console.error("Choose only one Arena action."); process.exit(2);
+}
+for (const action of ["--retry", "--continue", "--studio"]) {
+  if (seen.has(action) && seen.size !== 1) { console.error(`${action} cannot be combined with other options.`); process.exit(2); }
+}
 const flag = (name) => argv.includes(`--${name}`);
 const opt = (name, fallback = null) => {
   const i = argv.indexOf(`--${name}`);
@@ -38,12 +65,6 @@ function parseModels(raw) {
     return { query, effort: effort ? effort.toLowerCase() : null, display: display || null };
   });
 }
-function defaultRoster() {
-  const file = path.join(__dirname, "roster.json");
-  const roster = readJson(file, []);
-  return roster.map((r) => (typeof r === "string" ? { query: r, display: null } : r));
-}
-
 if (flag("list")) {
   const q = opt("list");
   const c = candidates(q).slice(0, 8);
@@ -103,27 +124,32 @@ if (flag("studio")) { await ensureStudio(); process.exit(0); }
 
 // ---------- launch ----------
 const isAdd = flag("add");
-const modelSpecs = opt("models") ? parseModels(opt("models")) : defaultRoster();
-if (!modelSpecs.length) { console.error('No models. Pass --models "opus 5.5, gpt sol, ..." or fill arena/roster.json'); process.exit(2); }
+const addId = isAdd ? opt("add") : null;
+if (isAdd && !isSafeId(addId)) { console.error(`Bad run id "${addId}"`); process.exit(2); }
+const addRun = isAdd ? readJson(path.join(runDir(addId), "run.json")) : null;
+if (isAdd && !addRun) { console.error(`No run ${addId}`); process.exit(2); }
+const modelSpecs = parseModels(opt("models", ""));
+if (!modelSpecs.length) { console.error('No models specified. Pass --models "opus 5.5, gpt sol, ...".'); process.exit(2); }
 // Adding a model to a run gives it that run's tests unless told otherwise.
-const addTests = isAdd && isSafeId(opt("add")) ? readJson(path.join(runDir(opt("add")), "run.json"))?.tests : null;
-const addRun = isAdd && isSafeId(opt("add")) ? readJson(path.join(runDir(opt("add")), "run.json")) : null;
+const addTests = addRun?.tests;
 const defaultEffort = opt("thinking") || addRun?.thinking || "xhigh";
 if (!EFFORTS.includes(defaultEffort)) { console.error(`Unknown effort "${defaultEffort}". Use one of: ${EFFORTS.join(", ")}`); process.exit(2); }
 const testIds = opt("tests") ? opt("tests").split(",").map((s) => s.trim()).filter(Boolean) : addTests || ARENA_TESTS.map((t) => t.id);
 for (const t of testIds) if (!ARENA_TEST_BY_ID[t]) { console.error(`Unknown test "${t}". Tests: ${ARENA_TESTS.map((x) => x.id).join(", ")}`); process.exit(2); }
 
 const models = [];
+let resolutionFailed = false;
 for (const spec of modelSpecs) {
   try {
     const m = resolveModel(spec.query, spec.display);
     m.effort = spec.effort || defaultEffort;
     m.slug = `${m.slug}-${m.effort}`;
+    if (models.some((x) => x.provider === m.provider && x.model === m.model && x.effort === m.effort)) throw new Error("Model and effort listed more than once");
     if (models.some((x) => x.slug === m.slug)) m.slug = `${m.slug}-${models.length + 1}`;
     models.push(m);
-  } catch (e) { console.error(`  ✗ ${spec.query}: ${e.message}`); }
+  } catch (e) { resolutionFailed = true; console.error(`  ✗ ${spec.query}: ${e.message}`); }
 }
-if (!models.length) process.exit(2);
+if (resolutionFailed || !models.length) process.exit(2);
 if (!flag("no-preflight")) {
   // Pi plans can be expired or out of quota; check each once, fall back to OpenRouter.
   const subs = models.filter((m) => m.harness === "pi" && m.provider !== "openrouter");
@@ -136,6 +162,19 @@ if (!flag("no-preflight")) {
     console.log(`  ↪ ${m.display}: ${m.provider} failed (${ping.error}) → OpenRouter ${fb.model}`);
     Object.assign(m, fb);
   }));
+}
+for (let i = 0; i < models.length; i++) {
+  const m = models[i];
+  if (models.slice(0, i).some((x) => x.provider === m.provider && x.model === m.model && x.effort === m.effort)) {
+    console.error(`Model and effort listed more than once after routing: ${m.display}`); process.exit(2);
+  }
+  if (addRun) {
+    const base = m.slug.slice(0, -(m.effort.length + 1));
+    const existing = addRun.models.find((x) => x.slug === m.slug || (addRun.thinking === m.effort && x.slug === base));
+    if (existing && (existing.provider !== m.provider || existing.model !== m.model)) {
+      console.error(`The existing ${m.display} contender uses a different route; choose a distinct model name.`); process.exit(2);
+    }
+  }
 }
 console.log("\nContenders:");
 for (const m of models) console.log(`  ${m.display.padEnd(24)} ${m.via.padEnd(26)} ${m.effort.padEnd(7)} ${m.provider}/${m.model}`);

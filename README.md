@@ -6,7 +6,7 @@ The studio is intentionally lightweight. There is no framework, bundler, or buil
 
 ## Season 4 · Open Arena
 
-Harder and open-ended: eight agentic builds where each model gets Matt's exact prompt, full tools, and its own folder, and we see what it makes. Fire it from Claude Code with `/arena` (or `npm run arena -- --models "opus 5.5, gpt sol, glm"`), then watch and record at `http://127.0.0.1:8777/arena`.
+Harder and open-ended: eight agentic builds where each model gets Matt's exact prompt, full tools, and its own folder, and we see what it makes. Fire it from Claude Code with `/arena opus 5.5, gpt sol, glm` (or `npm run arena -- --models "opus 5.5, gpt sol, glm"`), then watch and record at `http://127.0.0.1:8777/arena`. Launches require an explicit model list.
 
 - **Live**: every model × test as a live tile (clock, current activity, tool calls, files, typing meter) with a crawling feed of actions.
 - **Theater**: one test at a time, every model's output side by side (web apps, videos, SVGs, or the model's own server via *Launch app*). Keys: ←/→ test, 1-9 full screen, P prompt card, H record mode (hides chrome and cursor), Space play/pause.
