@@ -8,7 +8,8 @@
 //   node arena/run.mjs --list "grok"              show how a name resolves
 //   node arena/run.mjs --dry --models "..."        resolve only, launch nothing
 //   node arena/run.mjs --status [runId]            print job states
-//   node arena/run.mjs --retry <runId> <model.test>
+//   node arena/run.mjs --retry <runId> <model.test>      fresh restart
+//   node arena/run.mjs --continue <runId> <model.test>   resume a cut-off session
 //   node arena/run.mjs --add <runId> --models "glm"   add models to an existing run
 //   node arena/run.mjs --studio                     start the studio if it is down
 import fs from "fs";
@@ -18,7 +19,7 @@ import { spawn } from "child_process";
 import http from "http";
 import { ARENA_TESTS, ARENA_TEST_BY_ID, ARENA_SEASON } from "./tests.mjs";
 import { resolveModel, candidates, pingPi, openRouterFallback } from "./router.mjs";
-import { RUNS_DIR, newRunId, runDir, jobDir, workDir, jobKey, writeJson, readJson, listJobs, listRuns, startJob, retryJob, isSafeId, parseJobKey, arenaNode, EFFORTS } from "./core.mjs";
+import { RUNS_DIR, newRunId, runDir, jobDir, workDir, jobKey, writeJson, readJson, listJobs, listRuns, startJob, retryJob, continueJob, isSafeId, parseJobKey, arenaNode, EFFORTS } from "./core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -65,6 +66,15 @@ if (flag("status")) {
   process.exit(0);
 }
 
+if (flag("continue")) {
+  const i = argv.indexOf("--continue");
+  const [id, key] = [argv[i + 1], argv[i + 2]];
+  if (!isSafeId(id) || !parseJobKey(key)) { console.error("usage: --continue <runId> <model.test>"); process.exit(2); }
+  continueJob(id, key);
+  console.log(`Continuing ${key} in ${id}`);
+  process.exit(0);
+}
+
 if (flag("retry")) {
   const i = argv.indexOf("--retry");
   const [id, key] = [argv[i + 1], argv[i + 2]];
@@ -107,9 +117,7 @@ const models = [];
 for (const spec of modelSpecs) {
   try {
     const m = resolveModel(spec.query, spec.display);
-    // Pi tops out at xhigh; label what actually runs.
-    const effort = spec.effort || defaultEffort;
-    m.effort = m.harness === "pi" && effort === "max" ? "xhigh" : effort;
+    m.effort = spec.effort || defaultEffort;
     m.slug = `${m.slug}-${m.effort}`;
     if (models.some((x) => x.slug === m.slug)) m.slug = `${m.slug}-${models.length + 1}`;
     models.push(m);
@@ -146,7 +154,7 @@ if (isAdd) {
   for (let n = 2; fs.existsSync(runDir(id)); n++) id = `${newRunId()}-${n}`;
   run = {
     id, season: ARENA_SEASON, title: opt("title") || ARENA_SEASON, created: Date.now(),
-    thinking: defaultEffort, timeoutMin: Number(opt("timeout", 240)),
+    thinking: defaultEffort, timeoutMin: Number(opt("timeout", 0)),
     tests: testIds, models: [],
   };
 }

@@ -8,9 +8,10 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { fileURLToPath } from "url";
 import { spawn, spawnSync } from "child_process";
 import { ARENA_TEST_BY_ID, HANDOFF_PROMPT } from "./tests.mjs";
-import { jobDir, workDir, readJson, writeJson, discoverArtifacts, parseJobKey, isSafeId, freePort, claudeResultTotals } from "./core.mjs";
+import { jobDir, workDir, readJson, writeJson, discoverArtifacts, parseJobKey, isSafeId, freePort, reapStrays, claudeResultTotals, ARENA_ROOT } from "./core.mjs";
 import { resolvePiCommand, piProviderExtensions, openRouterFallback } from "./router.mjs";
 
 const [runId, key] = process.argv.slice(2);
@@ -25,20 +26,38 @@ const job = readJson(JOB_FILE);
 if (!job) { console.error(`missing ${JOB_FILE}`); process.exit(2); }
 const test = ARENA_TEST_BY_ID[job.test];
 const run = readJson(path.join(DIR, "..", "..", "run.json")) || {};
-const TIMEOUT_MS = Math.max(5, Number(run.timeoutMin || 240)) * 60_000;
+// No wall clock unless the run asks for one: slow models get to finish. A job
+// only gets nudged when it stalls (no output and no file writes for STALL_MS).
+const TIMEOUT_MS = Number(run.timeoutMin) > 0 ? Math.max(5, Number(run.timeoutMin)) * 60_000 : Infinity;
+const STALL_MS = 60 * 60_000;
 const HANDOFF_TIMEOUT_MS = 10 * 60_000;
-const THINKING = (() => { const e = job.modelInfo?.effort || run.thinking || "xhigh"; return job.modelInfo?.harness === "pi" && e === "max" ? "xhigh" : e; })();
+const THINKING = job.modelInfo?.effort || run.thinking || "xhigh";
 
 fs.mkdirSync(WORK, { recursive: true });
+// Test assets (e.g. a reference video) go in before the prompt; a missing source is a setup error, not a model failure.
+for (const f of test?.files || []) {
+  const dst = path.join(WORK, f.to);
+  if (fs.existsSync(dst)) continue;
+  const src = path.join(ARENA_ROOT, f.from);
+  if (!fs.existsSync(src)) { Object.assign(job, { status: "error", error: `Test asset missing: ${src}`, ended: Date.now() }); writeJson(JOB_FILE, job); process.exit(1); }
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.copyFileSync(src, dst);
+}
 const rawOut = fs.createWriteStream(path.join(DIR, "raw.jsonl"), { flags: "a" });
 const evOut = fs.createWriteStream(path.join(DIR, "events.jsonl"), { flags: "a" });
 const errOut = fs.createWriteStream(path.join(DIR, "stderr.log"), { flags: "a" });
 
 const t0 = Date.now();
-Object.assign(job, {
-  status: "running", phase: "build", pid: process.pid, started: t0, ended: null, error: null,
-  tools: 0, turns: 0, tokensIn: 0, tokensOut: 0, cost: 0, streamChars: 0, activity: "starting", files: [], lastAction: "Starting", attempt: (job.attempt || 0) + 1,
-});
+// A continued job (cut off by a wall clock or a crash) picks its session back up
+// with the same "Continue." used after provider errors, and keeps its counters.
+const continuing = !!job.continueRequested;
+delete job.continueRequested;
+Object.assign(job, continuing
+  ? { status: "running", phase: "build", pid: process.pid, ended: null, error: null, activity: "resuming", lastAction: "Resuming", continued: (job.continued || 0) + 1 }
+  : {
+    status: "running", phase: "build", pid: process.pid, started: t0, ended: null, error: null,
+    tools: 0, turns: 0, tokensIn: 0, tokensOut: 0, cost: 0, streamChars: 0, activity: "starting", files: [], lastAction: "Starting", attempt: (job.attempt || 0) + 1,
+  });
 let dirty = true;
 const save = () => { dirty = false; writeJson(JOB_FILE, job); };
 save();
@@ -81,6 +100,27 @@ function onTool(name, input) {
   const lower = String(name).toLowerCase();
   if (["write", "edit", "multiedit", "notebookedit"].includes(lower)) noteFile(input?.path || input?.file_path || input?.notebook_path);
   emit("tool", toolSummary(name, input), { tool: String(name) });
+  checkWatch(lower, input);
+}
+// Cheat check: shell or web calls that reach the original being recreated. Writes
+// are skipped so a page that merely links the brand's site is not flagged.
+const WATCH = (test?.watch || []).map((d) => d.toLowerCase());
+const WATCH_SEARCH = test?.watchSearch ? new RegExp(test.watchSearch, "i") : null;
+const NET_CMD = /\b(curl|wget|invoke-webrequest|iwr|irm|invoke-restmethod|fetch|requests\.get|urllib|http\.get|playwright|puppeteer|chrome|msedge|git\s+clone)\b|https?:\/\//i;
+function checkWatch(tool, input) {
+  if (!WATCH.length && !WATCH_SEARCH) return;
+  const text = JSON.stringify(input || {});
+  // Harnesses name tools differently (WebSearch, x_search, web_fetch, exec_command…), so classify by name.
+  const isSearch = /search/.test(tool) && !/^(grep|glob|toolsearch)$/.test(tool);
+  const isFetch = /fetch|browse|web|url|http/.test(tool);
+  const isShell = /bash|shell|exec|command|terminal|powershell|cmd/.test(tool);
+  let hit = null;
+  if (isSearch) hit = (WATCH_SEARCH && WATCH_SEARCH.test(text) && "search") || WATCH.find((d) => text.toLowerCase().includes(d));
+  else if (isFetch || (isShell && NET_CMD.test(text))) hit = WATCH.find((d) => text.toLowerCase().includes(d));
+  if (!hit) return;
+  const s = toolSummary(tool, input).replace(WORK_RE, "./").slice(0, 200);
+  job.flags = [...(job.flags || []), { t: Date.now() - t0, hit, s }].slice(-20);
+  emit("flag", `🚩 ${hit}: ${s}`);
 }
 
 // Live typing meter: streamed characters and what the model is doing right now.
@@ -220,14 +260,17 @@ function buildCommand(prompt, resume) {
   }
   const pi = resolvePiCommand();
   const args = [...pi.pre,
-    "-ne", ...piProviderExtensions().flatMap((e) => ["-e", e]),
+    "-ne", ...[...piProviderExtensions(), path.join(path.dirname(fileURLToPath(import.meta.url)), "pi-image-budget.ts")].flatMap((e) => ["-e", e]),
     "-nc", "-ns", "-np", "--no-mcp",
     "-p", "--mode", "json",
     "--session-dir", path.join(DIR, "session"),
     "--provider", m.provider, "--model", m.model, "--thinking", THINKING];
   if (resume) args.push("--continue");
   args.push("--", prompt);
-  return { cmd: pi.cmd, args, env: specimenEnv(), parse: parsePi, shell: pi.shell };
+  const env = specimenEnv();
+  // Copilot rejects requests with more than 10 images or a large body; pi-image-budget.ts trims to fit.
+  if (m.provider === "github-copilot") { env.PG_MAX_IMAGES = "10"; env.PG_IMAGE_MB = "2"; }
+  return { cmd: pi.cmd, args, env, parse: parsePi, shell: pi.shell };
 }
 
 let child = null;
@@ -236,6 +279,25 @@ function killTree(pid) {
   if (!pid) return;
   if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
   else try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} }
+}
+
+let lastActive = Date.now();
+let stalled = false;
+// Newest file write in the work folder (renders and builds write files even when
+// the harness prints nothing). Skips dependency folders to keep the walk cheap.
+function newestWrite(dir, depth = 0) {
+  let t = 0;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const e of entries) {
+    if (e.name === "node_modules" || e.name === ".git" || e.name === "__pycache__") continue;
+    const p = path.join(dir, e.name);
+    try {
+      if (e.isDirectory()) { if (depth < 6) t = Math.max(t, newestWrite(p, depth + 1)); }
+      else t = Math.max(t, fs.statSync(p).mtimeMs);
+    } catch {}
+  }
+  return t;
 }
 
 function runPhase(prompt, { resume = null, timeoutMs }) {
@@ -253,14 +315,22 @@ function runPhase(prompt, { resume = null, timeoutMs }) {
       try { parse(ev); } catch (e) { errOut.write(`parse: ${e.message}\n`); }
     };
     child.stdout.on("data", (d) => {
+      lastActive = Date.now();
       buf += d.toString("utf8");
       let i;
       while ((i = buf.indexOf("\n")) >= 0) { onLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
     });
-    child.stderr.on("data", (d) => errOut.write(d));
-    const timer = setTimeout(() => { stopReason = stopReason || "timeout"; killTree(child.pid); }, timeoutMs);
+    child.stderr.on("data", (d) => { lastActive = Date.now(); errOut.write(d); });
+    const timer = Number.isFinite(timeoutMs) ? setTimeout(() => { stopReason = stopReason || "timeout"; killTree(child.pid); }, timeoutMs) : null;
+    lastActive = Date.now();
+    const stallTimer = setInterval(() => {
+      if (!child || Date.now() - Math.max(lastActive, newestWrite(WORK)) < STALL_MS) return;
+      stalled = true;
+      emit("status", `No output or file changes for ${STALL_MS / 60000} min · treating the session as hung`);
+      killTree(child.pid);
+    }, 5 * 60_000);
     child.on("error", (e) => { errOut.write(`spawn: ${e.message}\n`); });
-    child.on("close", (code) => { clearTimeout(timer); child = null; onLine(buf); buf = ""; resolve(code); });
+    child.on("close", (code) => { clearTimeout(timer); clearInterval(stallTimer); child = null; onLine(buf); buf = ""; resolve(code); });
   });
 }
 
@@ -280,27 +350,34 @@ function scanArtifacts() {
 const artifactTimer = setInterval(scanArtifacts, 30_000);
 
 (async () => {
-  emit("status", `Prompt sent to ${job.modelInfo.display} via ${job.modelInfo.via}`);
-  let code = await runPhase(job.prompt, { timeoutMs: TIMEOUT_MS });
+  if (continuing) claudeSession = job.session || null;
+  emit("status", continuing ? `Continuing the session via ${job.modelInfo.via}` : `Prompt sent to ${job.modelInfo.display} via ${job.modelInfo.via}`);
+  let code = await runPhase(continuing ? "Continue." : job.prompt, { resume: continuing ? (claudeSession || "pi") : null, timeoutMs: TIMEOUT_MS });
   // Provider trouble (rate limit, quota, outage, expired login) is not a model
-  // result. Wait, then resume the same session; a Pi plan that fails twice moves
-  // to the same model on OpenRouter. The model keeps its conversation and files.
-  const PROVIDER_ERR = /\b(429|5\d\d)\b|rate.?limit|quota|exhaust|overload|unavailable|usage limit|timed? ?out|ECONN|socket|network|fetch failed|oauth|unauthori[sz]ed|invalid api key/i;
+  // result. Wait, then resume the same session; a Pi plan that is dead (quota,
+  // login) moves to the same model on OpenRouter. Passing timeouts stay put.
+  // The model keeps its conversation and files.
+  const PROVIDER_ERR = /\b(429|5\d\d)\b|rate.?limit|quota|exhaust|overload|unavailable|usage limit|timed? ?out|ECONN|socket|network|fetch failed|operation was aborted|\b413\b|entity too large|stream ended without|oauth|unauthori[sz]ed|invalid api key/i;
+  const PLAN_DEAD = /\b429\b|rate.?limit|quota|exhaust|usage limit|oauth|unauthori[sz]ed|invalid api key/i;
   for (let tryN = 1; tryN <= 3; tryN++) {
     const err = String(finalResult?.error || finalResult?.result || "");
     // Harness died without a final result: killed from outside or crashed.
     const crashed = code !== 0 && !finalResult;
-    if (stopReason || !((finalResult?.is_error && PROVIDER_ERR.test(err)) || crashed)) break;
+    const wasStalled = stalled;
+    stalled = false;
+    if (stopReason || !((finalResult?.is_error && PROVIDER_ERR.test(err)) || crashed || wasStalled)) break;
     const left = TIMEOUT_MS - (Date.now() - t0);
     if (left < 5 * 60_000) break;
-    if (tryN >= 2 && job.modelInfo.harness === "pi" && job.modelInfo.provider !== "openrouter") {
+    if (tryN >= 2 && PLAN_DEAD.test(err) && job.modelInfo.harness === "pi" && job.modelInfo.provider !== "openrouter") {
       const fb = openRouterFallback(job.modelInfo);
       if (fb) { job.fallbackFrom = `${job.modelInfo.provider}/${job.modelInfo.model}`; job.modelInfo = fb; }
     }
-    emit("status", `Provider error (${err.slice(0, 90) || `exit ${code}`}) · resuming in ${tryN * 45}s via ${job.modelInfo.provider}`);
+    emit("status", `${wasStalled ? "Stalled" : `Provider error (${err.slice(0, 90) || `exit ${code}`})`} · resuming in ${tryN * 45}s via ${job.modelInfo.provider}`);
     for (const until = Date.now() + tryN * 45_000; Date.now() < until && !stopReason; ) await new Promise((r) => setTimeout(r, 1000));
     if (stopReason) break;
-    code = await runPhase(job.turns ? "Continue." : job.prompt, { resume: job.turns ? (claudeSession || "pi") : null, timeoutMs: TIMEOUT_MS - (Date.now() - t0) });
+    // A stall can happen inside the first turn; its session is still worth resuming.
+    const resumable = job.turns || continuing || (wasStalled && (claudeSession || fs.existsSync(path.join(DIR, "session"))));
+    code = await runPhase(resumable ? "Continue." : job.prompt, { resume: resumable ? (claudeSession || "pi") : null, timeoutMs: TIMEOUT_MS - (Date.now() - t0) });
   }
   job.buildEnded = Date.now();
   const buildFailed = !!finalResult?.is_error || (code !== 0 && !finalResult);
@@ -321,8 +398,9 @@ const artifactTimer = setInterval(scanArtifacts, 30_000);
     job.status = stopReason === "cancelled" ? "cancelled" : priorStatus;
   }
   scanArtifacts();
-  // Leave nothing listening on this job's port.
+  // Leave nothing listening on this job's port, and nothing the model started still running.
   try { freePort(job.port); } catch {}
+  try { reapStrays((id) => id !== `${runId}/${key}`); } catch {}
   if (job.status === "running" || job.status === "handoff") job.status = "done";
   job.ended = Date.now();
   job.phase = "finished";

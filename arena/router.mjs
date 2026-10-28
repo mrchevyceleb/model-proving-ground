@@ -24,6 +24,8 @@ const VIA_LABEL = {
   "xai-oauth": "Pi · SuperGrok",
   "zai": "Pi · GLM coding plan",
   "xiaomi-token-plan-sgp": "Pi · MiMo plan",
+  "github-copilot": "Pi · Copilot plan",
+  "google": "Pi · Gemini API",
   "openrouter": "Pi · OpenRouter",
 };
 const ANTHROPIC_HINT = /\b(claude|opus|sonnet|haiku|fable|anthropic)\b/i;
@@ -35,6 +37,7 @@ export function piProviderExtensions() {
   return [
     "auto-provider-models.ts",
     "google-codeassist/index.ts",
+    "gemini-thinking-level.ts",
     "kimi-code-oauth.ts",
     "pi-grok/index.ts",
     "zz-zai-coding-plan-login.ts",

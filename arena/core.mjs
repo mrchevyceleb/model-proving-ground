@@ -154,6 +154,51 @@ export function freePortFromDir(port, dir) {
   return killPids(owned);
 }
 
+// Every process whose command line points into the work tree, tagged with the
+// "<run>/<key>" folder it belongs to (models leave dev servers and watchers behind).
+const SERVER_EXE = /^(node|python[\d.]*w?|py|deno|bun|cmd|esbuild|ruby|php|java|uvicorn|http-server|serve)(\.exe)?$/i;
+function workProcesses() {
+  const out = process.platform === "win32"
+    ? spawnSync("powershell", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | ? { $_.CommandLine -like '*${WORK_DIR.replace(/'/g, "''")}*' } | % { "$($_.ProcessId)\`t$($_.Name)\`t$($_.CommandLine)" }`], { encoding: "utf8", windowsHide: true, timeout: 30_000 }).stdout || ""
+    : spawnSync("ps", ["-eo", "pid=,comm=,args="], { encoding: "utf8" }).stdout || "";
+  const root = WORK_DIR.replace(/\\/g, "/").toLowerCase();
+  return out.split(/\r?\n/).map((l) => {
+    const m = l.trim().match(/^(\d+)\s+(\S+)\s+(.*)$/);
+    // Only server runtimes: an editor, terminal or agent shell that merely names the folder is left alone.
+    if (!m || Number(m[1]) === process.pid || !SERVER_EXE.test(path.basename(m[2]))) return null;
+    m[2] = m[3];
+    const at = m[2].replace(/\\/g, "/").toLowerCase().indexOf(root + "/");
+    if (at < 0) return null;
+    const [run, key] = m[2].replace(/\\/g, "/").slice(at + root.length + 1).split(/[/"'\s]/);
+    return run && key ? { pid: Number(m[1]), id: `${run}/${key}` } : null;
+  }).filter(Boolean);
+}
+// Kills leftovers in the work tree. `keep(id)` protects a folder that is still
+// building or has a launched app open. Files are never touched.
+export function reapStrays(keep = () => false) {
+  return killPids([...new Set(workProcesses().filter((p) => !keep(p.id)).map((p) => p.pid))]);
+}
+
+// Retry archives (<work>.attempt-*, session.attempt-*, ...) are scratch once the
+// job has a newer attempt that finished. Results of the latest attempt are kept.
+export function pruneAttempts(maxAgeMs = 24 * 3600_000) {
+  let n = 0;
+  // Age comes from the archive's own stamp (when it was retired), not file times a copy may keep.
+  const old = (p) => { const m = /\.attempt-(\d+)/.exec(path.basename(p)); return !!m && Date.now() - Number(m[1]) > maxAgeMs; };
+  const rm = (p) => { try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 2 }); n++; } catch {} };
+  for (const run of fs.existsSync(RUNS_DIR) ? fs.readdirSync(RUNS_DIR).filter(isSafeId) : []) {
+    const jobsDir = path.join(runDir(run), "jobs");
+    const workRun = path.join(WORK_DIR, run);
+    for (const key of fs.existsSync(jobsDir) ? fs.readdirSync(jobsDir).filter((k) => parseJobKey(k)) : []) {
+      const job = readJson(path.join(jobsDir, key, "job.json"));
+      if (job?.status !== "done" || isAlive(job.pid)) continue;
+      for (const f of fs.readdirSync(path.join(jobsDir, key))) if (/\.attempt-\d+/.test(f) && old(path.join(jobsDir, key, f))) rm(path.join(jobsDir, key, f));
+      for (const f of fs.existsSync(workRun) ? fs.readdirSync(workRun) : []) if (f.startsWith(`${key}.attempt-`) && old(path.join(workRun, f))) rm(path.join(workRun, f));
+    }
+  }
+  return n;
+}
+
 // Models sometimes clean up with `taskkill /IM node.exe` or `Stop-Process node`.
 // Arena processes run under a renamed copy of Node so that cannot take down the
 // studio, the other jobs, or Pi itself.
@@ -191,6 +236,22 @@ export function startJob(runId, key) {
   return child.pid;
 }
 
+// Pick a stopped job's session back up where it left off (same folder, same
+// conversation). For builds cut off by a wall clock or a crash, not model failures.
+export function continueJob(id, key) {
+  const dir = jobDir(id, key);
+  const job = readJson(path.join(dir, "job.json"));
+  if (!job) throw new Error(`no job ${key}`);
+  // A crashed worker can leave "running" behind; only a live worker blocks a continue.
+  if (isAlive(job.pid) || (job.status === "queued" && !job.pid)) throw new Error(`${key} is still running`);
+  const hasSession = job.modelInfo?.harness === "claude-code" ? !!job.session : fs.existsSync(path.join(dir, "session"));
+  if (!hasSession) throw new Error(`${key} has no session to continue; use --retry`);
+  // The launch file came from the cut-off handoff; ask again once the build really ends.
+  fs.rmSync(path.join(workDir(id, key), "PG_LAUNCH.json"), { force: true });
+  writeJson(path.join(dir, "job.json"), { ...job, status: "queued", error: null, ended: null, pid: null, phase: null, continueRequested: true });
+  startJob(id, key);
+}
+
 // Re-run a finished job from a clean folder; the old attempt is kept beside it.
 export function retryJob(id, key) {
   const dir = jobDir(id, key);
@@ -200,7 +261,15 @@ export function retryJob(id, key) {
   const work = workDir(id, key);
   const stamp = Date.now();
   // Keep the failed attempt for the record; the retry starts from a clean folder.
-  if (fs.existsSync(work)) fs.renameSync(work, `${work}.attempt-${stamp}`);
+  if (fs.existsSync(work)) {
+    try { fs.renameSync(work, `${work}.attempt-${stamp}`); } catch (e) {
+      // A leftover process (a dev server the model started) can hold the folder
+      // open. Copy the attempt aside and empty the folder in place instead.
+      if (!["EBUSY", "EPERM"].includes(e.code)) throw e;
+      fs.cpSync(work, `${work}.attempt-${stamp}`, { recursive: true });
+      for (const f of fs.readdirSync(work)) fs.rmSync(path.join(work, f), { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
   for (const f of ["events.jsonl", "raw.jsonl", "artifacts.json"]) if (fs.existsSync(path.join(dir, f))) fs.renameSync(path.join(dir, f), path.join(dir, `${f}.attempt-${stamp}`));
   if (fs.existsSync(path.join(dir, "session"))) fs.renameSync(path.join(dir, "session"), path.join(dir, `session.attempt-${stamp}`));
   // The score belonged to the attempt that was just set aside; keep it with that attempt.
@@ -273,7 +342,9 @@ export function discoverArtifacts(work, test) {
     const entryFile = entry && files.find((f) => f.path === entry);
     const command = typeof launch.command === "string" && launch.command.trim() ? launch.command.trim().slice(0, 500) : null;
     const port = Number(launch.port) > 0 && Number(launch.port) < 65536 ? Number(launch.port) : null;
-    if (command) hero = { kind: "command", command, port, entry: entry || null, title: launch.title || null, notes: launch.notes || null };
+    // A finished video/SVG/image plays as is; a command (often an editor or preview server) is only needed for apps.
+    if (entryFile && ["video", "svg", "image"].includes(entryFile.kind)) hero = { kind: entryFile.kind, path: entryFile.path, title: launch.title || null, notes: launch.notes || null };
+    else if (command) hero = { kind: "command", command, port, entry: entry || null, title: launch.title || null, notes: launch.notes || null };
     else if (entryFile) hero = { kind: entryFile.kind === "file" ? "html" : entryFile.kind, path: entryFile.path, title: launch.title || null, notes: launch.notes || null };
   }
   if (!hero) {
