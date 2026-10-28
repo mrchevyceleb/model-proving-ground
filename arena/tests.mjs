@@ -2,6 +2,11 @@
 // The `prompt` strings are Matt's exact wording. Do not edit, "fix", or append
 // instructions to them: every model gets exactly this text and nothing else.
 // `prefer` only tells the viewer which kind of output to put on screen first.
+// Optional, never sent as text:
+//   files:  [{ from, to }] copied from ARENA_ROOT/<from> into the model's folder before the prompt.
+//   target: ARENA_ROOT-relative video/image the viewer shows as "Target" next to the builds.
+//   watch:  domains that get a job flagged when a shell/web tool call touches them (cheat check).
+//   watchSearch: regex source; web searches matching it are flagged too.
 
 export const ARENA_SEASON = "Season 4 · Open Arena";
 
@@ -56,11 +61,15 @@ export const ARENA_TESTS = [
     prompt: "re-create the original sim city from 1989 from the github source https://github.com/dheid/micropolis . then give it the full remaster treatment and make it 3D as if it's a game that launched next week! should be fully playable and fun. Impress me.",
   },
   {
-    id: "new-language",
-    title: "New Language",
-    tag: "Language design",
-    prefer: ["command", "html"],
-    prompt: "create a new programming language from scratch that's clean and concise and powerful, then make an app that teaches it to me - the app MUST be written in the new code language you created",
+    id: "site-remake",
+    title: "Website Remake",
+    tag: "Video → web · 3D",
+    prefer: ["html", "command"],
+    prompt: "watch this video and recreate this website exactly as shown complete with animations and aesthetic. you are not allowed to browser the internet for the live code of this site it must be recreated from scratch",
+    files: [{ from: "targets/longines/reference.mp4", to: "reference.mp4" }],
+    target: "targets/longines/reference.mp4",
+    watch: ["longines.com", "web.archive.org", "archive.org", "immersive-g.com", "awwwards.com"],
+    watchSearch: "longines|immersive garden|spirit flyback",
   },
 ];
 

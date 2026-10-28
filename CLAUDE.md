@@ -39,7 +39,7 @@ Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The lead
 
 ## Season 4 · Open Arena (`arena/`, `/arena`)
 
-A separate, harder, open-ended battery that runs beside Season 3. Eight agentic builds (Milky Way, Banana Drama, Tip Calculator, Expedition 33, CPU Explainer, Polar Bear Boss, SimCity Remaster, New Language). The prompts in `arena/tests.mjs` are Matt's exact wording: never edit them or add instructions to them. Matt scores the results by hand in the viewer; there is no auto-grader.
+A separate, harder, open-ended battery that runs beside Season 3. Eight agentic builds (Milky Way, Banana Drama, Tip Calculator, Expedition 33, CPU Explainer, Polar Bear Boss, SimCity Remaster, Website Remake). The prompts in `arena/tests.mjs` are Matt's exact wording: never edit them or add instructions to them. Matt scores the results by hand in the viewer; there is no auto-grader.
 
 - `/arena [models]` (prompt in `C:\GLOBAL-AGENT-CONFIGS\prompts\arena.md`) → `node arena/run.mjs --models "..."`. Every model × test is its own detached job, all in parallel. Default roster: `arena/roster.json`.
 - Routing (`arena/router.mjs`): Anthropic → Claude Code on Matt's subscription; everything else → Pi on a subscription plan when Pi has one, else OpenRouter. Launch pings each plan and falls back to the OpenRouter twin if it is expired or out of quota; jobs also resume through provider errors mid-run.
