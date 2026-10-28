@@ -12,7 +12,7 @@ import { spawn, spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 import { ARENA_TESTS, ARENA_SEASON } from "./tests.mjs";
 import { seasonEntries, readSeason, patchSeasonModel, setCompare, addTag, deleteTag, purgeModel, previewModels, startRun, addModels, deleteJob, deleteModel, deleteRun } from "./manage.mjs";
-import { ARENA_ROOT, listRuns, listJobs, runDir, jobDir, workDir, readJson, writeJson, isSafeId, parseJobKey, discoverArtifacts, retryJob, freePort, freePortFromDir, isAlive, seasonSlug, modelEffort } from "./core.mjs";
+import { ARENA_ROOT, listRuns, listJobs, runDir, jobDir, workDir, readJson, writeJson, isSafeId, parseJobKey, discoverArtifacts, retryJob, freePort, freePortFromDir, reapStrays, pruneAttempts, isAlive, seasonSlug, modelEffort } from "./core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ARTIFACT_PORT = Number(process.env.PG_ARENA_ARTIFACT_PORT || 8778);
@@ -113,7 +113,7 @@ function seasonField() {
       const entry = {
         runId: run.id, key: j.key, status: j.status, created: j.created || 0, started: j.started || 0, ended: j.ended || 0,
         duration: j.started ? (j.ended || Date.now()) - j.started : 0, cost: j.cost || 0, tokensOut: j.tokensOut || 0, tools: j.tools || 0,
-        via: j.modelInfo?.via || null, fallbackFrom: j.fallbackFrom || null,
+        via: j.modelInfo?.via || null, fallbackFrom: j.fallbackFrom || null, attempt: j.attempt || 1, continued: j.continued || 0,
         hero: j.hero || null, error: j.error || null, origin: `http://${artifactHost(run.id, j.key)}`,
         launch: launched ? { url: launched.url, status: launched.status, error: launched.error } : null,
         score: typeof s?.score === "number" ? s : null,
@@ -149,8 +149,8 @@ function killTree(pid) {
   if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
   else try { process.kill(-pid, "SIGKILL"); } catch {}
 }
-const portOpen = (port) => new Promise((resolve) => {
-  const s = net.connect({ port, host: "127.0.0.1" });
+const portOpen = (port, host = "127.0.0.1") => new Promise((resolve) => {
+  const s = net.connect({ port, host });
   s.once("connect", () => { s.destroy(); resolve(true); });
   s.once("error", () => resolve(false));
   s.setTimeout(800, () => { s.destroy(); resolve(false); });
@@ -160,7 +160,7 @@ async function launchJob(runId, key) {
   const existing = launches.get(id);
   if (existing && existing.status !== "stopped" && existing.status !== "error") return existing;
   // Reserve the slot before any await so a double click cannot spawn two servers.
-  const entry = { status: "starting", pid: null, port: null, url: null, error: null, started: Date.now() };
+  const entry = { status: "starting", pid: null, port: null, url: null, error: null, started: Date.now(), seen: Date.now() };
   launches.set(id, entry);
   try { return await startLaunch(runId, key, entry); }
   catch (e) { entry.status = "error"; entry.error = e.message; throw e; }
@@ -201,7 +201,8 @@ async function startLaunch(runId, key, entry) {
   const env = { ...process.env, PORT: String(port) };
   for (const k of Object.keys(env)) if (/^(CLAUDE|LUMEN|PG_|OPENROUTER_API_KEY)/i.test(k)) delete env[k];
   // Commands are often written for bash ($PORT); the Windows shell will not expand that.
-  let command = hero.command.replace(/\$\{PORT\}|\$env:PORT|\$PORT\b|%PORT%/g, String(port));
+  // Includes bash defaults like ${PORT:-5173}, which cmd would pass through literally.
+  let command = hero.command.replace(/\$\{PORT(?::?[-=+?][^}]*)?\}|\$env:PORT|\$PORT\b|%PORT%/g, String(port));
   if (heroPort) command = command.replace(new RegExp(`((?:--port|-p|--listen|-l)[= ]["']?|:)${heroPort}\\b`, "g"), (_, pre) => `${pre}${port}`);
   command = withPortFlag(command, port, workDir(runId, key));
   if (entry.status !== "starting") return entry; // stopped while we were probing ports
@@ -216,16 +217,20 @@ async function startLaunch(runId, key, entry) {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline && entry.status === "starting") {
     for (const p of ports) {
-      if (await portOpen(p)) {
+      // Dev servers that bind "localhost" (Vite) often listen on IPv6 only on Windows.
+      const v6 = !(await portOpen(p)) && (await portOpen(p, "::1"));
+      if (v6 || (await portOpen(p))) {
+        const base = v6 ? `http://[::1]:${p}` : `http://127.0.0.1:${p}`;
         // Servers usually mount their page at "/"; fall back to the entry file if "/" is a 404.
         const entryPath = (hero.entry || "").replace(/^\.?\/+/, "");
-        const root = await httpStatus(`http://127.0.0.1:${p}/`);
-        const useEntry = entryPath && root === 404 && (await httpStatus(`http://127.0.0.1:${p}/${entryPath}`)) < 400;
+        const root = await httpStatus(`${base}/`);
+        const useEntry = entryPath && root === 404 && (await httpStatus(`${base}/${entryPath}`)) < 400;
         if (entry.status !== "starting") break;
-        // Apps that refuse to be framed are shown through a relay that drops that header.
+        // Apps that refuse to be framed, or that only listen on IPv6, are shown through a
+        // relay on 127.0.0.1 (which also drops the framing headers).
         let shown = p;
-        if (await framingBlocked(`http://127.0.0.1:${p}/${useEntry ? entryPath : ""}`)) {
-          entry.relay = await frameRelay(p);
+        if (v6 || (await framingBlocked(`${base}/${useEntry ? entryPath : ""}`))) {
+          entry.relay = await frameRelay(p, v6 ? "::1" : "127.0.0.1");
           shown = entry.relay.address().port;
         }
         if (entry.status !== "starting") { entry.relay?.close(); break; }
@@ -258,6 +263,32 @@ function stopJob(runId, key) {
   killTree(entry.pid);
   freePort(entry.port);
 }
+// ---------- housekeeping: results are kept, leftovers are not ----------
+// An app nobody has looked at for LAUNCH_IDLE_MS is stopped (it relaunches when shown
+// again). Processes left in the work tree by a finished build, a crashed studio or an
+// old attempt are killed, and retry archives of finished jobs are pruned after a day.
+const LAUNCH_IDLE_MS = 10 * 60_000;
+const launchLive = (e) => e && (e.status === "running" || e.status === "starting");
+function stopIdleLaunches() {
+  for (const [id, e] of launches) if (launchLive(e) && Date.now() - (e.seen || e.started) > LAUNCH_IDLE_MS) { const [r, k] = id.split("/"); stopJob(r, k); }
+}
+function sweepWorkTree() {
+  try {
+    reapStrays((id) => {
+      if (launchLive(launches.get(id))) return true;
+      const [r, k] = id.split("/");
+      if (!isSafeId(r) || !parseJobKey(k)) return false;
+      const job = readJson(path.join(jobDir(r, k), "job.json"));
+      return ["queued", "running", "handoff"].includes(job?.status) || isAlive(job?.pid);
+    });
+    pruneAttempts();
+  } catch (e) { console.error("arena housekeeping:", e.message); }
+}
+function startHousekeeping() {
+  setInterval(stopIdleLaunches, 60_000).unref();
+  setTimeout(sweepWorkTree, 15_000).unref();
+  setInterval(sweepWorkTree, 10 * 60_000).unref();
+}
 export function stopAllLaunches() {
   for (const e of launches.values()) if (e.status === "running" || e.status === "starting") { e.status = "stopped"; e.relay?.close(); killTree(e.pid); }
 }
@@ -271,8 +302,9 @@ const framingBlocked = (url) => new Promise((resolve) => {
 });
 // Forwards everything to the app as if the browser were talking to it directly (Host and
 // Origin rewritten, WebSockets piped), minus X-Frame-Options and CSP frame-ancestors.
-async function frameRelay(target) {
-  const self = `127.0.0.1:${target}`;
+async function frameRelay(target, host = "127.0.0.1") {
+  // IPv6-only dev servers check Host against "localhost".
+  const self = `${host === "::1" ? "localhost" : "127.0.0.1"}:${target}`;
   const unframe = (headers) => {
     const out = { ...headers };
     delete out["x-frame-options"];
@@ -290,13 +322,13 @@ async function frameRelay(target) {
     const headers = { ...req.headers, host: self };
     if (headers.origin) headers.origin = `http://${self}`;
     if (headers.referer) headers.referer = headers.referer.replace(/^https?:\/\/[^/]+/, `http://${self}`);
-    const up = http.request({ host: "127.0.0.1", port: target, method: req.method, path: req.url, headers }, (r) => { res.writeHead(r.statusCode, unframe(r.headers)); r.pipe(res); });
+    const up = http.request({ host, port: target, method: req.method, path: req.url, headers }, (r) => { res.writeHead(r.statusCode, unframe(r.headers)); r.pipe(res); });
     up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
     req.pipe(up);
   });
   server.on("upgrade", (req, sock, head) => {
     if (crossSite(req) || (req.headers.origin && !loopback.test(req.headers.origin))) { sock.destroy(); return; }
-    const up = net.connect(target, "127.0.0.1", () => {
+    const up = net.connect(target, host, () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const k = req.rawHeaders[i];
@@ -330,6 +362,34 @@ export async function handleArena(req, res, url) {
   try {
     if (req.method === "GET" && p === "/api/arena/config") {
       send(res, 200, { season: ARENA_SEASON, tests: ARENA_TESTS, artifactPort: ARTIFACT_PORT, root: ARENA_ROOT });
+      return true;
+    }
+    // The viewer reports which launched apps are on screen; the rest get stopped when idle.
+    if (req.method === "POST" && p === "/api/arena/launches/seen") {
+      const { ids } = await readBody(req);
+      for (const id of Array.isArray(ids) ? ids : []) { const e = launches.get(String(id)); if (e) e.seen = Date.now(); }
+      send(res, 200, { ok: true });
+      return true;
+    }
+    // The original a test asks models to recreate, streamed with Range so the video can seek.
+    const tm = req.method === "GET" && p.match(/^\/api\/arena\/target\/([a-z0-9-]+)$/);
+    if (tm) {
+      const rel = ARENA_TESTS.find((t) => t.id === tm[1])?.target;
+      const file = rel && path.join(ARENA_ROOT, rel);
+      if (!file || !fs.existsSync(file)) { send(res, 404, { error: "no target for this test" }); return true; }
+      const size = fs.statSync(file).size;
+      const type = { ".mp4": "video/mp4", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" }[path.extname(file).toLowerCase()] || "application/octet-stream";
+      const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+      if (r && (r[1] || r[2])) {
+        let start = r[1] ? Number(r[1]) : Math.max(0, size - Number(r[2]));
+        let end = r[1] && r[2] ? Math.min(Number(r[2]), size - 1) : size - 1;
+        if (start >= size || start > end) { res.writeHead(416, { "Content-Range": `bytes */${size}` }); res.end(); return true; }
+        res.writeHead(206, { "Content-Type": type, "Content-Length": end - start + 1, "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes" });
+        fs.createReadStream(file, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, { "Content-Type": type, "Content-Length": size, "Accept-Ranges": "bytes" });
+        fs.createReadStream(file).pipe(res);
+      }
       return true;
     }
     if (req.method === "GET" && p === "/api/arena/runs") {
@@ -467,6 +527,7 @@ export async function handleArena(req, res, url) {
 
 // ---------- artifact server ----------
 export function startArtifactServer() {
+  startHousekeeping();
   const handler = (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "method not allowed", "text/plain");
     const host = String(req.headers.host || "").split(":")[0].toLowerCase();

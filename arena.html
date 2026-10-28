@@ -201,7 +201,8 @@ table.matrix td.na{color:var(--dim);font-weight:400;font-size:12px}
 .ev{display:grid;grid-template-columns:58px 52px 1fr;gap:8px;padding:3px 0;border-bottom:1px dashed rgba(255,255,255,.04);word-break:break-word}
 .ev .t{color:var(--dim)}
 .ev .k{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--dim)}
-.ev.tool .k{color:var(--cyan)} .ev.text .k{color:var(--acid)} .ev.err .k,.ev.err .s{color:var(--bad)} .ev.think .s{color:var(--muted);font-style:italic} .ev.status .k{color:var(--violet)}
+.ev.tool .k{color:var(--cyan)} .ev.text .k{color:var(--acid)} .ev.err .k,.ev.err .s{color:var(--bad)} .ev.think .s{color:var(--muted);font-style:italic} .ev.status .k{color:var(--violet)} .ev.flag .k,.ev.flag .s{color:var(--bad);font-weight:700}
+.pane.target{--c:var(--acid)}
 .files{padding:12px 20px;font:12px var(--mono)}
 .files a{color:var(--ink);text-decoration:none;display:flex;gap:10px;padding:5px 8px;border-radius:7px}
 .files a:hover{background:var(--panel-2)}
@@ -317,6 +318,7 @@ body.noside .side{display:none}
 .tcard .tb .st{display:flex;align-items:center;gap:7px;font:10.5px var(--mono);color:var(--muted)}
 .tcard .tb .st i{width:7px;height:7px;border-radius:50%;background:var(--dim)}
 .tcard .tb .st i.done{background:var(--good)}.tcard .tb .st i.live{background:var(--acid)}.tcard .tb .st i.bad{background:var(--bad)}
+.tcard .tb .st{flex-wrap:wrap;row-gap:3px}.tcard .tb .st .why{color:var(--bad);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tcard .big{position:absolute;right:12px;bottom:10px;font:900 30px var(--sans);font-variant-numeric:tabular-nums}
 .tcard .big small{font:10px var(--mono);color:var(--dim)}
 .tcard .tbtn{position:absolute;right:8px;top:8px;display:none;gap:4px;z-index:2}
@@ -524,7 +526,7 @@ body.clean.mouse{cursor:auto}
       <div class="tests" id="rmTests"></div>
       <div class="row3" style="margin-top:10px">
         <label>Title<input type="text" id="rmTitleIn" placeholder="Season 4 · Open Arena"></label>
-        <label>Minutes per job<input type="number" id="rmTimeout" value="240" min="10" max="600"></label>
+        <label>Minutes per job (blank = no limit)<input type="number" id="rmTimeout" value="" min="10" max="600" placeholder="no limit"></label>
         <label>Effort (default)<select id="rmThinking"><option>max</option><option selected>xhigh</option><option>high</option><option>medium</option><option>low</option></select></label>
       </div>
     </div>
@@ -554,6 +556,9 @@ const now=()=>Date.now()+STATE.skew;
 const live=(j)=>j.status==="running"||j.status==="handoff";
 const elapsed=(j)=>j.started?((j.ended||now())-j.started):0;
 const LABEL={queued:"queued",running:"building",handoff:"wrapping up",done:"done",failed:"failed",timeout:"timed out",cancelled:"cancelled"};
+// "retry 2" / "continued" next to the status, so a re-run never reads as a stale failure.
+const runNote=(j)=>[j?.attempt>1?`retry ${j.attempt}`:"",j?.continued?`continued${j.continued>1?` ×${j.continued}`:""}`:""].filter(Boolean).join(" · ");
+const errShort=(e)=>{const s=String(e||"").replace(/\s+/g," ");const m=s.match(/"message"\s*:\s*"([^"]{4,})/);return (m?m[1]:s).slice(0,60)};
 const KIND_LABEL={html:"web app",video:"video",svg:"svg",image:"image",command:"app · server",model:"3d model",data:"data"};
 
 function models(){return STATE.snap?.run?.models||[]}
@@ -582,6 +587,8 @@ async function boot(){
   setInterval(poll,2000);
   setInterval(()=>loadField().then(()=>{renderRoster();renderStatus();updateCmpCount();if(!STATE.runId)render()}),3000);
   setInterval(checkNewRuns,4000);
+  // Apps on screen stay up; the studio stops ones nobody is looking at.
+  setInterval(()=>{if(document.visibilityState!=="visible")return;const ids=[...new Set($$("[data-launch-id]").filter((b)=>{const r=b.getBoundingClientRect();return b.offsetParent&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth}).map((b)=>b.dataset.launchId))];if(ids.length)api("/api/arena/launches/seen",{method:"POST",body:JSON.stringify({ids})}).catch(()=>{})},60000);
   setInterval(tickClocks,1000);
   requestAnimationFrame(tickerLoop);
 }
@@ -691,7 +698,7 @@ function renderLive(){
       const rate=STATE.rates[j.key]||0;
       const act=live(j)?(j.activity||"working"):(j.hero?`<span class="kind">${esc(KIND_LABEL[j.hero.kind]||j.hero.kind)}</span>`:(j.error?esc(j.error):""));
       html+=`<div class="tile ${esc(j.status)}${j._changed?" flash":""}" data-key="${esc(j.key)}" tabindex="0">
-        <div class="hd"><span class="pill">${esc(LABEL[j.status]||j.status)}</span><span class="clock" data-clock="${esc(j.key)}">${fmtClock(elapsed(j))}</span></div>
+        <div class="hd"><span class="pill">${esc(LABEL[j.status]||j.status)}${runNote(j)?` · ${esc(runNote(j))}`:""}</span><span class="clock" data-clock="${esc(j.key)}">${fmtClock(elapsed(j))}</span></div>
         <div class="act">${live(j)?"▸ ":""}${live(j)?esc(act):act}</div>
         <div class="last">${esc(j.lastAction||"")}</div>
         ${live(j)?`<div class="beat${beatClass(j)}" data-beat="${esc(j.key)}">${beatText(j)}</div>`:""}
@@ -745,7 +752,7 @@ const VW=1600,VH=900;
 const AUTO_LAUNCHED=new Set();
 function heroUrl(j,p){return `${j.origin}/${String(p).split("/").map(encodeURIComponent).join("/")}`}
 function renderHero(j,box,{scaled=true,autoplay=true}={}){
-  box.innerHTML="";
+  box.innerHTML="";delete box.dataset.launchId;
   if(!j){box.innerHTML=`<div class="msg">No job</div>`;return}
   const h=j.hero;
   if(live(j)&&!h){
@@ -765,9 +772,10 @@ function renderHero(j,box,{scaled=true,autoplay=true}={}){
   if(h.kind==="svg"){frame(`${j.origin}/__pg/svg?path=${encodeURIComponent(h.path)}`);return}
   if(h.kind==="html"){frame(heroUrl(j,h.path));return}
   if(h.kind==="command"){
-    if(j.launch?.status==="running"&&j.launch.url){frame(j.launch.url);return}
+    if(j.launch?.status==="running"&&j.launch.url){box.dataset.launchId=`${j.runId||STATE.runId}/${j.key}`;AUTO_LAUNCHED.delete(box.dataset.launchId);frame(j.launch.url);return}
     // Finished apps start on their own the first time they are shown, so recording never needs a click.
-    const lk=`${j.runId||STATE.runId}/${j.key}`;if(!j.launch&&j.status==="done"&&!AUTO_LAUNCHED.has(lk)){AUTO_LAUNCHED.add(lk);launch(j.key,j.runId||STATE.runId)}
+    // A stopped or failed launch from earlier (or from before a fix) gets one fresh try per page load.
+    const lk=`${j.runId||STATE.runId}/${j.key}`;if((!j.launch||["stopped","error"].includes(j.launch.status))&&j.status==="done"&&!AUTO_LAUNCHED.has(lk)){AUTO_LAUNCHED.add(lk);launch(j.key,j.runId||STATE.runId)}
     box.innerHTML=`<div class="msg"><div><b>${esc(h.title||"Needs its own server")}</b><code style="color:var(--acid)">${esc(h.command)}</code><br>${j.launch?.error?`<span style="color:var(--bad)">${esc(j.launch.error)}</span><br>${/.html?$/i.test(h.entry||"")?`<button class="ghost" data-static="${esc(j.key)}">Open ${esc(h.entry)} instead</button> `:""}`:""}${j.status==="queued"||live(j)?"<span class=\"kbd\">Launchable when the build finishes</span>":`<button class="ghost" data-launch="${esc(j.key)}" data-run="${esc(j.runId||"")}">${j.launch?.status==="starting"?"Starting…":"Launch app"}</button>`}</div></div>`;
     return;
   }
@@ -790,16 +798,21 @@ function renderTheater(full){
   const ts=tests();
   if(!STATE.test||!ts.some((t)=>t.id===STATE.test))STATE.test=ts[0]?.id;
   const ti=ts.findIndex((t)=>t.id===STATE.test);
-  $("#chips").innerHTML=ts.map((t,i)=>`<button class="chip${t.id===STATE.test?" on":""}" data-test="${esc(t.id)}">${i+1}. ${esc(t.title)}</button>`).join("")+`<span class="spacer"></span><button class="ghost" id="cardBtn">Prompt card</button><button class="ghost" id="launchAll">Launch all apps</button>`;
+  $("#chips").innerHTML=ts.map((t,i)=>`<button class="chip${t.id===STATE.test?" on":""}" data-test="${esc(t.id)}">${i+1}. ${esc(t.title)}</button>`).join("")+`<span class="spacer"></span>${ts[ti]?.target?`<button class="ghost${showTarget(ts[ti])?" on":""}" id="targetBtn" title="Show the original next to the builds">◎ Target</button>`:""}<button class="ghost" id="cardBtn">Prompt card</button><button class="ghost" id="launchAll">Launch all apps</button>`;
   const ms=models();
   const stage=$("#stage");
-  const n=ms.length,cols=n<=1?1:n<=4?2:n<=6?3:4,rows=Math.ceil(n/cols);
+  const tgt=showTarget(ts[ti]),off=tgt?1:0;
+  const n=ms.length+off,cols=n<=1?1:n<=4?2:n<=6?3:4,rows=Math.ceil(n/cols);
   stage.style.gridTemplateColumns=`repeat(${cols},minmax(0,1fr))`;
   stage.style.gridTemplateRows=`repeat(${rows},minmax(0,1fr))`;
-  if(full||stage.dataset.test!==STATE.test||stage.children.length!==n){stage.innerHTML="";stage.dataset.test=STATE.test}
+  if(full||stage.dataset.test!==STATE.test+off||stage.children.length!==n){stage.innerHTML="";stage.dataset.test=STATE.test+off}
+  if(tgt&&!stage.children[0]){const p=document.createElement("div");p.className="pane target";p.innerHTML=`<div class="bar"><span class="sw"></span><b>Target · the original</b><span class="meta">what every model was asked to recreate</span><span class="sc"></span><div class="btns"><button data-act="focus">⤢</button></div></div><div class="viewport"></div>`;
+    const src=`/api/arena/target/${encodeURIComponent(STATE.test)}`,vp=$(".viewport",p);
+    if(/.(png|jpe?g|webp)$/i.test(ts[ti].target)){const im=document.createElement("img");im.src=src;vp.appendChild(im)}else{const v=document.createElement("video");v.src=src;v.muted=true;v.loop=true;v.autoplay=true;v.controls=true;v.playsInline=true;vp.appendChild(v)}
+    stage.appendChild(p)}
   ms.forEach((m,i)=>{
     const j=job(m.slug,STATE.test);
-    let pane=stage.children[i];
+    let pane=stage.children[i+off];
     if(!pane){
       pane=document.createElement("div");pane.className="pane";pane.style.setProperty("--c",colorOf(m.slug));
       pane.innerHTML=`<div class="bar"><span class="sw"></span><b></b><span class="meta"></span><span class="sc"></span><div class="btns"><button data-act="focus">⤢</button><button data-act="reload">↻</button><button data-act="info">i</button></div></div><div class="viewport"></div>`;
@@ -807,7 +820,8 @@ function renderTheater(full){
     }
     pane.dataset.key=j?.key||"";
     $("b",pane).textContent=`${i+1} · ${nameOf(m)}`;
-    $(".meta",pane).textContent=j?`${m.via} · ${LABEL[j.status]||j.status} · ${fmtClock(elapsed(j))}`:"not in this run";
+    $(".meta",pane).textContent=j?`${m.via} · ${LABEL[j.status]||j.status} · ${fmtClock(elapsed(j))}${j.flags?.length?` · 🚩 ${j.flags.length}`:""}`:"not in this run";
+    $(".meta",pane).title=(j?.flags||[]).map((f)=>`${fmtClock(f.t)}  ${f.s}`).join("\n");
     $(".sc",pane).textContent=j?.score?j.score.score:"";
     const vp=$(".viewport",pane);
     const sig=heroSig(j);
@@ -816,6 +830,8 @@ function renderTheater(full){
   saveHash();
   return ti;
 }
+// Tests that recreate an original show it as the first pane unless switched off.
+function showTarget(t){return !!t?.target&&pref("hideTarget")!=="1"}
 function stepTest(d){const ts=tests();const i=ts.findIndex((t)=>t.id===STATE.test);STATE.test=ts[(i+d+ts.length)%ts.length]?.id;renderTheater(true);showCard()}
 // Every test's exact prompt, for showing people. Present = the full-screen card, held until Esc.
 function renderPrompts(){
@@ -967,7 +983,7 @@ function renderModel(force){
         <div class="thumb"><div class="viewport" data-thumb="${esc(t.id)}"></div></div>
         <div class="tbtn"><button data-showprompt="${esc(t.id)}" title="Show the exact prompt">▤</button>${e&&!["running","handoff","queued"].includes(e.status)?`<button data-retry="${esc(e.runId)}|${esc(e.key)}" title="Re-run this test from a clean folder">↻</button>`:""}${!e?`<button data-runone="${esc(t.id)}" title="Run only this test">▶</button>`:""}</div>
         <div class="tb"><span class="n">Test ${String(i+1).padStart(2,"0")} · ${esc(t.tag)}</span><b>${esc(t.title)}</b>
-          <span class="st"><i class="${dot}"></i>${esc(st)}${e?` · <span data-mclock="${esc(t.id)}">${fmtClock(e.duration)}</span>`:""}${rec?.attempts>1?` <span class="badge" title="${rec.attempts} attempts across runs">×${rec.attempts}</span>`:""}${rec?.scored&&rec.latest!==rec.scored&&rec.latest.key!==rec.scored.key?` <span class="badge" title="A newer run is waiting for a score">new run unscored</span>`:""}</span></div>
+          <span class="st"${e?.error&&dot==="bad"?` title="${esc(e.error)}"`:""}><i class="${dot}"></i>${esc(st)}${e&&runNote(e)?` <span class="badge">${esc(runNote(e))}</span>`:""}${e?` · <span data-mclock="${esc(t.id)}">${fmtClock(e.duration)}</span>`:""}${e?.error&&dot==="bad"?` · <span class="why">${esc(errShort(e.error))}</span>`:""}${rec?.attempts>1?` <span class="badge" title="${rec.attempts} attempts across runs">×${rec.attempts}</span>`:""}${rec?.scored&&rec.latest!==rec.scored&&rec.latest.key!==rec.scored.key?` <span class="badge" title="A newer run is waiting for a score">new run unscored</span>`:""}</span></div>
         <div class="big" style="${sc?`color:${scoreColor(sc.score)}`:"color:var(--dim)"}">${sc?sc.score:"··"}<small>/100</small></div>
       </div>`}).join("")}</div>`;
   // Live thumbnails of each finished output, scaled like the theater.
@@ -1212,6 +1228,7 @@ document.addEventListener("click",(e)=>{
   const st=e.target.closest("[data-static]");if(st){const box=st.closest(".msg")?.parentElement,j=STATE.snap?.jobs.find((y)=>y.key===st.dataset.static),h=j&&(j.hero||{});if(box&&h.entry){box.innerHTML="";const f=document.createElement("iframe");f.setAttribute("sandbox","allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-modals allow-popups allow-downloads");f.className="fill";f.src=heroUrl(j,h.entry);box.appendChild(f)}return}
   const l=e.target.closest("[data-launch]");if(l){launch(l.dataset.launch,l.dataset.run||STATE.runId);return}
   if(e.target.id==="cardBtn"){showCard();return}
+  if(e.target.id==="targetBtn"){pref("hideTarget",pref("hideTarget")==="1"?"0":"1");renderTheater(true);return}
   if(e.target.id==="launchAll"){models().forEach((m)=>{const j=job(m.slug,STATE.test);if(j?.hero?.kind==="command"&&j.status!=="queued"&&!live(j)&&j.launch?.status!=="running")launch(j.key)});return}
   if(e.target.closest("#card")){$("#card").classList.remove("on");return}
   const act=e.target.closest("#stage .pane .btns button");
