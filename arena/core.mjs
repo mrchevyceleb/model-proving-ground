@@ -14,6 +14,7 @@
 import fs from "fs";
 import path from "path";
 import { spawn, spawnSync } from "child_process";
+import { ARENA_TEST_BY_ID } from "./tests.mjs";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -276,7 +277,10 @@ export function retryJob(id, key) {
   const scoresFile = path.join(runDir(id), "scores.json");
   const scores = readJson(scoresFile, null);
   if (scores?.[key]) { writeJson(path.join(dir, `score.attempt-${stamp}.json`), scores[key]); delete scores[key]; writeJson(scoresFile, scores); }
-  writeJson(path.join(dir, "job.json"), { ...job, status: "queued", error: null, hero: null, ended: null, started: null, pid: null, created: Date.now(), phase: null });
+  // A retry is re-prompted with the test's current wording, so it becomes that revision.
+  const testRev = ARENA_TEST_BY_ID[job.test]?.rev || 1;
+  const prompt = ARENA_TEST_BY_ID[job.test]?.prompt || job.prompt;
+  writeJson(path.join(dir, "job.json"), { ...job, status: "queued", error: null, hero: null, ended: null, started: null, pid: null, created: Date.now(), phase: null, testRev, prompt });
   startJob(id, key);
 }
 

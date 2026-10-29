@@ -230,7 +230,7 @@ for (const m of models) {
     fs.mkdirSync(workDir(id, key), { recursive: true });
     writeJson(path.join(dir, "job.json"), {
       key, runId: id, model: m.slug, test: t, modelInfo: m,
-      prompt: ARENA_TEST_BY_ID[t].prompt, port: nextPort(), status: "queued", created: Date.now(),
+      prompt: ARENA_TEST_BY_ID[t].prompt, testRev: ARENA_TEST_BY_ID[t].rev || 1, port: nextPort(), status: "queued", created: Date.now(),
     });
     keys.push(key);
   }

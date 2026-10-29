@@ -10,7 +10,7 @@ import fs from "fs";
 import path from "path";
 import { spawn, spawnSync } from "child_process";
 import { fileURLToPath } from "url";
-import { ARENA_TESTS, ARENA_SEASON } from "./tests.mjs";
+import { ARENA_TESTS, ARENA_TEST_BY_ID, ARENA_SEASON } from "./tests.mjs";
 import { seasonEntries, readSeason, patchSeasonModel, setCompare, addTag, deleteTag, purgeModel, previewModels, startRun, addModels, deleteJob, deleteModel, deleteRun } from "./manage.mjs";
 import { ARENA_ROOT, listRuns, listJobs, runDir, jobDir, workDir, readJson, writeJson, isSafeId, parseJobKey, discoverArtifacts, retryJob, freePort, freePortFromDir, reapStrays, pruneAttempts, isAlive, seasonSlug, modelEffort } from "./core.mjs";
 
@@ -68,15 +68,22 @@ function runSnapshot(runId) {
   if (!run) return null;
   const scores = readJson(path.join(runDir(runId), "scores.json"), {});
   for (const m of run.models) m.season = seasonSlug(m, run);
-  const jobs = listJobs(runId).map((j) => {
+  // The run board reads the same rules as the season board: a retired test is
+  // out of the battery, and a score only counts on the revision it was built for.
+  const live = new Set(ARENA_TESTS.map((t) => t.id));
+  const jobs = listJobs(runId).filter((j) => live.has(j.test)).map((j) => {
     const { prompt, ...rest } = j;
     const launched = launches.get(`${runId}/${j.key}`);
+    const graded = scores[j.key];
+    const jobRev = j.testRev || 1;
+    const curRev = ARENA_TEST_BY_ID[j.test]?.rev || 1;
     return {
       ...rest,
       recent: tailEvents(path.join(jobDir(runId, j.key), "events.jsonl")),
       origin: `http://${artifactHost(runId, j.key)}`,
       launch: launched ? { url: launched.url, status: launched.status, error: launched.error } : null,
-      score: scores[j.key] || null,
+      testRev: jobRev, stale: jobRev !== curRev,
+      score: graded && jobRev === curRev && (graded.rev || 1) === jobRev ? graded : null,
       ...heartbeat(runId, j),
     };
   });
@@ -90,6 +97,9 @@ const FIELD_COLORS = ["#e8ff65", "#42d7c8", "#8b7cff", "#ff7890", "#ffb65c", "#7
 function seasonField() {
   const prefs = readSeason();
   const models = new Map();
+  // A retired test keeps its old jobs and scores on disk, but it is no longer
+  // part of the battery: it must not count toward an average or coverage.
+  const live = new Set(ARENA_TESTS.map((t) => t.id));
   let active = 0;
   for (const run of listRuns().slice().reverse()) { // oldest first, so newer runs overwrite
     const scores = readJson(path.join(runDir(run.id), "scores.json"), {});
@@ -106,9 +116,15 @@ function seasonField() {
     }
     for (const j of jobs) {
       const row = models.get(canon.get(j.model));
-      if (!row) continue;
+      if (!row || !live.has(j.test)) continue;
       if (["queued", "running", "handoff"].includes(j.status)) active++;
-      const s = scores[j.key];
+      // A score counts only if it was graded on the revision the job was built
+      // against, and that revision is still the current one. Jobs from before
+      // revisions existed count as rev 1. Re-saving an old build cannot promote it.
+      const graded = scores[j.key];
+      const jobRev = j.testRev || 1;
+      const curRev = ARENA_TEST_BY_ID[j.test]?.rev || 1;
+      const s = graded && jobRev === curRev && (graded.rev || 1) === jobRev ? graded : null;
       const launched = launches.get(`${run.id}/${j.key}`);
       const entry = {
         runId: run.id, key: j.key, status: j.status, created: j.created || 0, started: j.started || 0, ended: j.ended || 0,
@@ -116,6 +132,7 @@ function seasonField() {
         via: j.modelInfo?.via || null, fallbackFrom: j.fallbackFrom || null, attempt: j.attempt || 1, continued: j.continued || 0,
         hero: j.hero || null, error: j.error || null, origin: `http://${artifactHost(run.id, j.key)}`,
         launch: launched ? { url: launched.url, status: launched.status, error: launched.error } : null,
+        testRev: jobRev, stale: jobRev !== curRev,
         score: typeof s?.score === "number" ? s : null,
       };
       const t = row.tests[j.test] || (row.tests[j.test] = { latest: null, scored: null, attempts: 0 });
@@ -481,11 +498,17 @@ export async function handleArena(req, res, url) {
       const scores = readJson(file, {});
       if (body.score === null) delete scores[key];
       else {
-        // Same skeleton as Season 3: correctness 0-70 + quality 0-30.
-        const correctness = Math.round(Number(body.correctness));
-        const quality = Math.round(Number(body.quality));
-        if (!(correctness >= 0 && correctness <= 70) || !(quality >= 0 && quality <= 30)) { send(res, 400, { error: "correctness 0-70, quality 0-30" }); return true; }
-        scores[key] = { score: correctness + quality, correctness, quality, note: String(body.note || "").slice(0, 2000), at: Date.now() };
+        // One number, 0-100. No split rubric: Matt grades the artifact, once.
+        const score = Math.round(Number(body.score));
+        if (!(score >= 0 && score <= 100)) { send(res, 400, { error: "score 0-100" }); return true; }
+        // Stamp the job's own revision, never the current one: grading an old
+        // build must not relabel it as a result for the new task.
+        const jobRev = readJson(path.join(dir, "job.json"))?.testRev || 1;
+        if (jobRev !== (ARENA_TEST_BY_ID[parseJobKey(key).test]?.rev || 1)) {
+          send(res, 409, { error: "This build was made against an older version of the test; re-run it before scoring." });
+          return true;
+        }
+        scores[key] = { score, rev: jobRev, note: String(body.note || "").slice(0, 2000), at: Date.now() };
       }
       writeJson(file, scores);
       send(res, 200, { ok: true, score: scores[key] || null });

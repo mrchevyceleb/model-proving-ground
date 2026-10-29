@@ -7,6 +7,9 @@
 //   target: ARENA_ROOT-relative video/image the viewer shows as "Target" next to the builds.
 //   watch:  domains that get a job flagged when a shell/web tool call touches them (cheat check).
 //   watchSearch: regex source; web searches matching it are flagged too.
+//   rev:    bump when the prompt or its assets change materially. Every score
+//           records the revision it was graded on, so an older score stops
+//           counting instead of silently competing against a different task.
 
 export const ARENA_SEASON = "Season 4 · Open Arena";
 
@@ -16,7 +19,8 @@ export const ARENA_TESTS = [
     title: "Milky Way",
     tag: "3D · Three.js",
     prefer: ["html"],
-    prompt: "Interactive 3d Map of the milky way in 3js",
+    prompt: "Interactive 3d Map of the milky way in 3js with planets for scale so I have a point of reference",
+    rev: 2, // rev 1 shipped no planets, so there was no point of reference in frame
   },
   {
     id: "banana-drama",
@@ -26,11 +30,11 @@ export const ARENA_TESTS = [
     prompt: "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple.",
   },
   {
-    id: "tip-calc",
-    title: "Tip Calculator",
-    tag: "Product UI · i18n",
+    id: "flight-booking",
+    title: "Flight Booking",
+    tag: "Product UI · state",
     prefer: ["html"],
-    prompt: "make a snazzy tip calculator that works on both desktop and mobile that works in 20 different currencies with conversion but and also offers the UI to work in the top 20 languages.",
+    prompt: "make a snazzy flight booking app that works on both desktop and mobile: search flights, compare the results, pick a seat on a real seat map, then check out with a live price breakdown. real working state the whole way through and it has to feel like a premium airline. impress me.",
   },
   {
     id: "expedition-33",
@@ -66,10 +70,11 @@ export const ARENA_TESTS = [
     tag: "Video → web · 3D",
     prefer: ["html", "command"],
     prompt: "watch this video and recreate this website exactly as shown complete with animations and aesthetic. you are not allowed to browser the internet for the live code of this site it must be recreated from scratch",
-    files: [{ from: "targets/longines/reference.mp4", to: "reference.mp4" }],
-    target: "targets/longines/reference.mp4",
-    watch: ["longines.com", "web.archive.org", "archive.org", "immersive-g.com", "awwwards.com"],
-    watchSearch: "longines|immersive garden|spirit flyback",
+    files: [{ from: "targets/hadal/reference.mp4", to: "reference.mp4" }],
+    target: "targets/hadal/reference.mp4",
+    watch: ["web.archive.org", "archive.org"],
+    watchSearch: "hadal|the descent\\b",
+    rev: 2, // rev 1 recreated a real public site; rev 2 is bespoke and unpublished
   },
 ];
 

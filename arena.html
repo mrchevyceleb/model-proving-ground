@@ -79,12 +79,12 @@ select.run{background:var(--panel);border:1px solid var(--line);border-radius:10
 .rowhead .prog i{display:block;height:100%;background:var(--c,var(--violet));transition:width .6s var(--ease)}
 .tile{position:relative;border-radius:14px;border:1px solid var(--line);background:var(--panel);padding:10px 11px 9px;min-height:118px;display:flex;flex-direction:column;gap:6px;cursor:pointer;overflow:hidden;transition:transform .2s var(--ease),border-color .2s,box-shadow .2s}
 .tile:hover{transform:translateY(-2px);border-color:var(--line-bright);box-shadow:0 14px 40px rgba(0,0,0,.35)}
-.tile .hd{display:flex;align-items:center;gap:8px}
+.tile .hd{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0}.tile .hd .clock{margin-left:auto;flex:none}
 .pill{font:700 9.5px var(--mono);letter-spacing:1.2px;text-transform:uppercase;padding:3px 7px;border-radius:999px;background:var(--panel-3);color:var(--muted)}
 .clock{margin-left:auto;font:700 13px var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
 .act{font:11px var(--mono);color:var(--cyan);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .last{font:11px/1.35 var(--mono);color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:30px;word-break:break-all}
-.ft{display:flex;align-items:center;gap:10px;margin-top:auto;font:10px var(--mono);color:var(--dim)}
+.ft{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;font:10px var(--mono);color:var(--dim)}
 .ft b{color:var(--ink);font-weight:700}
 .meter{flex:1;height:4px;border-radius:4px;background:var(--panel-3);overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--cyan),var(--acid));transition:width 1.8s linear}
@@ -102,6 +102,7 @@ select.run{background:var(--panel);border:1px solid var(--line);border-radius:10
 .tile .beat.quiet{color:#ffb65c}
 .tile .beat.dead{color:var(--bad);font-weight:700}
 .tile.cancelled .pill{background:var(--dim);color:#111}
+.oldver{font:700 8.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:#ffb65c;border:1px solid rgba(255,182,92,.45);border-radius:999px;padding:2px 7px;white-space:nowrap}
 .tile .score{position:absolute;right:9px;bottom:8px;font:900 22px var(--sans);color:var(--acid);text-shadow:0 4px 18px rgba(232,255,101,.35)}
 .kind{font:700 10px var(--mono);color:var(--violet);letter-spacing:1px;text-transform:uppercase}
 .flash{animation:flash .9s var(--ease)}
@@ -209,11 +210,12 @@ table.matrix td.na{color:var(--dim);font-weight:400;font-size:12px}
 .files a span{color:var(--dim);margin-left:auto}
 .files a i{font-style:normal;color:var(--violet);width:44px}
 .promptbox{padding:20px;font:16px/1.6 var(--mono);white-space:pre-wrap}
-.df{display:flex;gap:10px;align-items:center;padding:12px 20px;border-top:1px solid var(--line);background:var(--panel)}
-.df .sl{flex:1;display:grid;gap:2px}.df .sl label{display:flex;justify-content:space-between;font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}.df .sl label b{color:var(--ink);font:800 13px var(--sans)}
+.df{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 20px;border-top:1px solid var(--line);background:var(--panel)}
+.df .sl{flex:1 1 180px;display:grid;gap:2px}.df .sl label{display:flex;justify-content:space-between;gap:10px;font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted);white-space:nowrap}.df .sl label b{color:var(--ink);font:800 13px var(--sans)}
 .df input[type=range]{width:100%;accent-color:var(--acid)}
+.df button:disabled{opacity:.35;cursor:not-allowed}
 .df .val{font:900 30px var(--sans);width:64px;text-align:right;color:var(--acid);font-variant-numeric:tabular-nums}
-.df input[type=text]{flex:1.2;background:var(--panel-2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px}
+.df input[type=text]{flex:1 1 140px;min-width:0;background:var(--panel-2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px}
 
 /* ---------- layout with roster sidebar ---------- */
 .main{min-width:0;min-height:0;display:grid;grid-template-columns:268px minmax(0,1fr)}
@@ -519,9 +521,8 @@ body.clean #view-theater.on .record-controls{display:flex}
   </div>
   <div class="dbody" id="dBody"></div>
   <div class="df">
-    <div class="sl"><label>Correctness <b><span id="corrVal">–</span>/70</b></label><input type="range" min="0" max="70" step="1" id="corrRange"></div>
-    <div class="sl"><label>Quality <b><span id="qualVal">–</span>/30</b></label><input type="range" min="0" max="30" step="1" id="qualRange"></div>
-    <div class="val" id="scoreVal" title="Total out of 100">–</div>
+    <div class="sl"><label>Score <b>0&ndash;100</b></label><input type="range" min="0" max="100" step="1" id="scoreRange"></div>
+    <div class="val" id="scoreVal" title="Score out of 100">–</div>
     <input type="text" id="scoreNote" placeholder="Note (optional)">
     <button class="ghost" id="scoreSave">Save</button>
     <button class="ghost" id="scoreClear" title="Clear score">✕</button>
@@ -719,7 +720,7 @@ function renderLive(){
       const act=live(j)?(j.activity||"working"):(j.hero?`<span class="kind">${esc(KIND_LABEL[j.hero.kind]||j.hero.kind)}</span>`:(j.error?esc(j.error):""));
       html+=`<div class="tile ${esc(j.status)}${j._changed?" flash":""}" data-key="${esc(j.key)}" tabindex="0">
         <div class="hd"><span class="pill">${esc(LABEL[j.status]||j.status)}${runNote(j)?` · ${esc(runNote(j))}`:""}</span><span class="clock" data-clock="${esc(j.key)}">${fmtClock(elapsed(j))}</span></div>
-        <div class="act">${live(j)?"▸ ":""}${live(j)?esc(act):act}</div>
+        <div class="act">${j.stale&&!j.score?`<span class="oldver" title="Built before this test changed. Re-run it to grade it.">older version</span> `:""}${live(j)?"▸ ":""}${live(j)?esc(act):act}</div>
         <div class="last">${esc(j.lastAction||"")}</div>
         ${live(j)?`<div class="beat${beatClass(j)}" data-beat="${esc(j.key)}">${beatText(j)}</div>`:""}
         <div class="ft"><span><b>${j.tools||0}</b> tools</span><span><b>${j.files?.length||0}</b> files</span>${live(j)?`<div class="meter"><i style="width:${Math.min(100,rate/12)}%"></i></div>`:""}</div>
@@ -844,7 +845,7 @@ function renderTheater(full){
     }
     pane.dataset.key=j?.key||"";
     $("b",pane).textContent=`${i+1} · ${nameOf(m)}`;
-    $(".meta",pane).textContent=j?`${m.via} · ${LABEL[j.status]||j.status} · ${fmtClock(elapsed(j))}${j.flags?.length?` · 🚩 ${j.flags.length}`:""}`:"not in this run";
+    $(".meta",pane).textContent=j?`${m.via} · ${LABEL[j.status]||j.status} · ${fmtClock(elapsed(j))}${j.stale?" · older version":""}${j.flags?.length?` · 🚩 ${j.flags.length}`:""}`:"not in this run";
     $(".meta",pane).title=(j?.flags||[]).map((f)=>`${fmtClock(f.t)}  ${f.s}`).join("\n");
     $(".sc",pane).textContent=j?.score?j.score.score:"";
     const vp=$(".viewport",pane);
@@ -981,7 +982,8 @@ function renderModel(force){
   const sig=JSON.stringify([m,STATE.compare.includes(m.slug)]);
   if(!force&&sig===modelSig){ts.forEach((t)=>{const e=latestEntry(m,t.id);const el=$(`[data-mclock="${t.id}"]`);if(el&&e&&!e.ended&&e.started)el.textContent=fmtClock(now()-e.started)});return}
   modelSig=sig;
-  const missing=ts.filter((t)=>!m.tests[t.id]?.latest||["failed","timeout","cancelled"].includes(m.tests[t.id].latest.status)).map((t)=>t.id);
+  // A build made before the test changed is missing too: it can never be graded.
+  const missing=ts.filter((t)=>{const l=m.tests[t.id]?.latest;return !l||l.stale||["failed","timeout","cancelled"].includes(l.status)}).map((t)=>t.id);
   const anyLive=ts.some((t)=>{const e=latestEntry(m,t.id);return e&&["queued","running","handoff"].includes(e.status)});
   const inCmp=STATE.compare.includes(m.slug);
   root.innerHTML=`<div class="mhero" style="--c:${m.color}">
@@ -1008,7 +1010,7 @@ function renderModel(force){
         <div class="tbtn"><button data-showprompt="${esc(t.id)}" title="Show the exact prompt">▤</button>${e&&!["running","handoff","queued"].includes(e.status)?`<button data-retry="${esc(e.runId)}|${esc(e.key)}" title="Re-run this test from a clean folder">↻</button>`:""}${!e?`<button data-runone="${esc(t.id)}" title="Run only this test">▶</button>`:""}</div>
         <div class="tb"><span class="n">Test ${String(i+1).padStart(2,"0")} · ${esc(t.tag)}</span><b>${esc(t.title)}</b>
           <span class="st"${e?.error&&dot==="bad"?` title="${esc(e.error)}"`:""}><i class="${dot}"></i>${esc(st)}${e&&runNote(e)?` <span class="badge">${esc(runNote(e))}</span>`:""}${e?` · <span data-mclock="${esc(t.id)}">${fmtClock(e.duration)}</span>`:""}${e?.error&&dot==="bad"?` · <span class="why">${esc(errShort(e.error))}</span>`:""}${rec?.attempts>1?` <span class="badge" title="${rec.attempts} attempts across runs">×${rec.attempts}</span>`:""}${rec?.scored&&rec.latest!==rec.scored&&rec.latest.key!==rec.scored.key?` <span class="badge" title="A newer run is waiting for a score">new run unscored</span>`:""}</span></div>
-        <div class="big" style="${sc?`color:${scoreColor(sc.score)}`:"color:var(--dim)"}">${sc?sc.score:"··"}<small>/100</small></div>
+        <div class="big" style="${sc?`color:${scoreColor(sc.score)}`:"color:var(--dim)"}">${sc?sc.score:e?.stale?`<span class="oldver">older version</span>`:"··"}${sc?"<small>/100</small>":""}</div>
       </div>`}).join("")}</div>`;
   // Live thumbnails of each finished output, scaled like the theater.
   ts.forEach((t)=>{const e=latestEntry(m,t.id);const box=$(`[data-thumb="${t.id}"]`);if(box&&e?.hero&&e.hero.kind!=="command")renderHero({...e,recent:[]},box,{scaled:true,autoplay:true});else if(box)box.innerHTML=`<div class="msg">${e?.hero?.kind==="command"?"App · launch from the card":e?esc(LABEL[e.status]||e.status):"Not run yet"}</div>`});
@@ -1051,7 +1053,7 @@ function renderCompare(full){
       <div class="cchips">${ms.map((m)=>`<span class="cchip" style="--c:${m.color}"><i></i>${esc(m.display)}<button data-uncmp="${esc(m.slug)}" title="Remove">×</button></span>`).join("")}${others.length&&ms.length<4?`<select id="cmpAdd"><option value="">+ add a model</option>${others.map((m)=>`<option value="${esc(m.slug)}">${esc(m.display)}</option>`).join("")}</select>`:""}</div>
       <div class="cmp-over"><article class="surface radar"><h3>Capability shape</h3>${radarSvg(ms)}</article>
         <article class="surface cm"><h3>Score matrix</h3><table class="cmx"><tr><th class="l">Test</th>${ms.map((m)=>`<th class="mh" style="--c:${m.color}">${esc(m.display)}</th>`).join("")}</tr>
-        ${ts.map((t)=>`<tr><th class="l">${esc(t.title)}</th>${ms.map((m)=>{const e=m.tests[t.id]?.scored||m.tests[t.id]?.latest;const s=m.tests[t.id]?.scored?.score.score;return `<td class="${s==null?"na":""}${s!=null&&s===best[t.id]?" best":""}" ${e?`data-run="${esc(e.runId)}" data-key="${esc(e.key)}"`:""} style="${s!=null?`color:${scoreColor(s)}`:""}">${s??(e?esc(LABEL[e.status]||e.status):"··")}</td>`}).join("")}</tr>`).join("")}
+        ${ts.map((t)=>`<tr><th class="l">${esc(t.title)}</th>${ms.map((m)=>{const e=m.tests[t.id]?.scored||m.tests[t.id]?.latest;const s=m.tests[t.id]?.scored?.score.score;return `<td class="${s==null?"na":""}${s!=null&&s===best[t.id]?" best":""}" ${e?`data-run="${esc(e.runId)}" data-key="${esc(e.key)}"`:""} style="${s!=null?`color:${scoreColor(s)}`:""}">${s??(e?esc(e.stale?"older version":LABEL[e.status]||e.status):"··")}</td>`}).join("")}</tr>`).join("")}
         <tr class="tot"><th class="l">Average</th>${ms.map((m)=>`<td style="${m.avg!=null?`color:${scoreColor(m.avg)}`:""}">${m.avg!=null?m.avg.toFixed(1):"··"}</td>`).join("")}</tr></table></article></div>
       <div class="vh" style="margin:6px 0 10px"><div><div class="eyebrow">Artifact wall</div></div><div class="right"><span class="chips" id="cmpChips" style="padding:0"></span></div></div>
       <div class="wall" id="wall"></div>`;
@@ -1066,7 +1068,7 @@ function renderCompare(full){
     const e=m.tests[STATE.cmpTest]?.latest,s=m.tests[STATE.cmpTest]?.scored?.score?.score;
     const pane=document.createElement("div");pane.className="pane";pane.style.setProperty("--c",m.color);
     if(e){pane.dataset.run=e.runId;pane.dataset.key=e.key}
-    pane.innerHTML=`<div class="bar"><span class="sw"></span><b>${esc(m.display)}</b><span class="meta">${e?esc(LABEL[e.status]||e.status):"not run"}</span><span class="sc">${s??""}</span><div class="btns"><button data-act="full">⤢</button>${e?`<button data-act="open">i</button>`:""}</div></div><div class="viewport"></div>`;
+    pane.innerHTML=`<div class="bar"><span class="sw"></span><b>${esc(m.display)}</b><span class="meta">${e?esc(LABEL[e.status]||e.status)+(e.stale?" · older version":""):"not run"}</span><span class="sc">${s??""}</span><div class="btns"><button data-act="full">⤢</button>${e?`<button data-act="open">i</button>`:""}</div></div><div class="viewport"></div>`;
     wall.appendChild(pane);
     renderHero(e?{...e,recent:[]}:null,$(".viewport",pane),{scaled:true});
   });
@@ -1120,8 +1122,8 @@ function renderBoard(force){
         <td class="lecon"><b>${r.tasks&&r.cost?fmtMoney(r.cost/r.tasks):"–"}</b><span>per task</span></td>
         <td class="lecon"><b>${r.tokPerSec?Math.round(r.tokPerSec):"–"}</b><span>out tok</span></td>
         <td class="lecon"><b>${fmtDur(r.time)}</b><span>build</span></td></tr>`}).join("")}</tbody></table>`:`<div class="kbd" style="padding:30px">No models yet.</div>`}</article>
-      <aside class="surface method"><span class="stamp">OPEN ARENA</span><h3>Scoring that reads clearly on camera.</h3><p>Every model gets Matt's exact prompt, full tools and its own folder. Matt scores each result on the same 100-point skeleton as Season 3. A model's newest score on each test counts.</p>
-        <ul><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Open tests</span><b>${allTests().length}</b></li><li><span>Weighting</span><b>equal</b></li><li><span>Tiebreak</span><b>more tests, then lower cost</b></li></ul>
+      <aside class="surface method"><span class="stamp">OPEN ARENA</span><h3>Scoring that reads clearly on camera.</h3><p>Every model gets Matt's exact prompt, full tools and its own folder. Matt watches the result and gives it one number out of 100 — no rubric to split. A model's newest score on each test counts.</p>
+        <ul><li><span>Score</span><b>0 to 100</b></li><li><span>Open tests</span><b>${allTests().length}</b></li><li><span>Weighting</span><b>equal</b></li><li><span>Tiebreak</span><b>more tests, then lower cost</b></li></ul>
         ${top.length?`<div><div class="kbd" style="margin-bottom:4px">CAPABILITY SHAPE · TOP ${top.length}</div>${radarSvg(top,300)}</div>`:""}</aside></div>`;
   if(STATE.reveal)applyReveal();
 }
@@ -1166,9 +1168,9 @@ async function launchRun(){
 function download(name,text,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
 function exportCsv(){
   const q=(v)=>`"${String(v??"").replace(/"/g,'""')}"`;
-  const lines=[["Model","Route","Provider/Model","Test","Run","Status","Score","Correctness","Quality","Cost","Build minutes","Note"].join(",")];
+  const lines=[["Model","Route","Provider/Model","Test","Run","Status","Score","Cost","Build minutes","Note"].join(",")];
   for(const m of fieldModels())for(const t of allTests()){const r=m.tests[t.id];const e=r?.scored||r?.latest;if(!e)continue;const s=r.scored?.score;
-    lines.push([m.display,e.via||m.via,`${m.provider}/${m.model}`,t.title,e.runId,e.status,s?.score,s?.correctness,s?.quality,e.cost?.toFixed(4),(e.duration/60000).toFixed(1),s?.note].map(q).join(","))}
+    lines.push([m.display,e.via||m.via,`${m.provider}/${m.model}`,t.title,e.runId,e.status,s?.score,e.cost?.toFixed(4),(e.duration/60000).toFixed(1),s?.note].map(q).join(","))}
   if(lines.length<2){toast("No results to export");return}
   download(`proving-ground-s4-${new Date().toISOString().slice(0,10)}.csv`,lines.join("\n"),"text/csv");toast(`${lines.length-1} results exported`);
 }
@@ -1203,6 +1205,16 @@ async function renderDrawer(full){
   $$("#dTabs .tab").forEach((b)=>b.classList.toggle("on",b.dataset.d===STATE.dTab));
   if(full){
     setScoreUi(j.score);$("#scoreNote").value=j.score?.note||"";
+    const stale=!!j.stale;
+    $("#scoreSave").disabled=stale;
+    $("#scoreSave").title=stale?"This build was made before the test changed. Re-run it to grade it.":"";
+    let hint=$("#staleHint");
+    if(stale&&!hint){
+      hint=document.createElement("div");hint.id="staleHint";
+      hint.style.cssText="flex:1 0 100%;order:-1;font:9.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:#ffb65c";
+      $("#scoreRange").closest(".df").prepend(hint);
+    }
+    if(hint){hint.textContent=stale?"Older version of this test: re-run the build, then grade it.":"";hint.hidden=!stale}
   }
   const body=$("#dBody");
   if(STATE.dTab==="preview"){
@@ -1232,7 +1244,7 @@ async function renderDrawer(full){
 }
 async function saveScore(clear){
   const key=STATE.drawer;if(!key)return;
-  try{await api(`/api/arena/runs/${STATE.runId}/jobs/${key}/score`,{method:"POST",body:JSON.stringify(clear?{score:null}:{correctness:Number($("#corrRange").value),quality:Number($("#qualRange").value),note:$("#scoreNote").value})});toast(clear?"Score cleared":`Scored ${scoreTotal()}`);await poll();if(clear)setScoreUi(null)}
+  try{await api(`/api/arena/runs/${STATE.runId}/jobs/${key}/score`,{method:"POST",body:JSON.stringify(clear?{score:null}:{score:Number($("#scoreRange").value),note:$("#scoreNote").value})});toast(clear?"Score cleared":`Scored ${$("#scoreRange").value}`);await poll();if(clear)setScoreUi(null)}
   catch(e){toast(e.message)}
 }
 
@@ -1288,7 +1300,7 @@ document.addEventListener("click",async(e)=>{
     try{await patchModel(slug,{display:$("#peName").value,color:$("#peColor").value,tags:$$("#pop [data-tg].on").map((b)=>b.dataset.tg)});closePop();toast("Saved")}catch(x){toast(x.message)}return}
   // model page
   if(t.closest("[data-runmissing]")){const m=fieldModel(STATE.model);if(!m)return;
-    const ids=allTests().filter((x)=>!m.tests[x.id]?.latest||["failed","timeout","cancelled"].includes(m.tests[x.id].latest.status)).map((x)=>x.id);
+    const ids=allTests().filter((x)=>{const l=m.tests[x.id]?.latest;return !l||l.stale||["failed","timeout","cancelled"].includes(l.status)}).map((x)=>x.id);
     if(confirm(`Start ${ids.length} job${ids.length===1?"":"s"} for ${m.display}?`))runFor(m,ids,"missing tests");return}
   if(t.closest("[data-rerunall]")){const m=fieldModel(STATE.model);if(!m)return;
     if(confirm(`Re-run all ${allTests().length} tests for ${m.display} in a new run? Old results stay; the newest score per test counts.`))runFor(m,allTests().map((x)=>x.id),"re-run");return}
@@ -1353,13 +1365,11 @@ $("#rlist").addEventListener("dragover",(e)=>{const c=e.target.closest(".mcard")
 $("#rlist").addEventListener("drop",(e)=>{const c=e.target.closest(".mcard");if(!dragSlug||!c||c.dataset.slug===dragSlug)return;e.preventDefault();const s=dragSlug;dragSlug=null;reorder(s,c.dataset.slug).catch((x)=>toast(x.message))});
 $("#dClose").onclick=closeDrawer;
 $$("#dTabs .tab").forEach((b)=>b.onclick=()=>{STATE.dTab=b.dataset.d;renderDrawer(true)});
-function scoreTotal(){return Number($("#corrRange").value)+Number($("#qualRange").value)}
+// One score, 0-100. Nothing else to balance, nothing to reconcile on camera.
 function setScoreUi(sc){
-  // Older single-number scores split 70/30 so the sliders still add up.
-  const c=sc?.correctness??(sc?Math.round(sc.score*.7):35),q=sc?.quality??(sc?sc.score-Math.round(sc.score*.7):15);
-  $("#corrRange").value=c;$("#qualRange").value=q;$("#corrVal").textContent=c;$("#qualVal").textContent=q;$("#scoreVal").textContent=sc?sc.score:"–";$("#scoreNote").value=sc?.note||"";
+  $("#scoreRange").value=sc?sc.score:50;$("#scoreVal").textContent=sc?sc.score:"–";$("#scoreNote").value=sc?.note||"";
 }
-$("#corrRange").oninput=$("#qualRange").oninput=()=>{$("#corrVal").textContent=$("#corrRange").value;$("#qualVal").textContent=$("#qualRange").value;$("#scoreVal").textContent=scoreTotal()};
+$("#scoreRange").oninput=()=>{$("#scoreVal").textContent=$("#scoreRange").value};
 $("#scoreSave").onclick=()=>saveScore(false);
 $("#scoreClear").onclick=()=>saveScore(true);
 $("#dCancel").onclick=async()=>{if(!confirm("Cancel this job?"))return;await api(`/api/arena/runs/${STATE.runId}/jobs/${STATE.drawer}/cancel`,{method:"POST"});toast("Cancelling…")};

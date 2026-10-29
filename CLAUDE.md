@@ -39,13 +39,14 @@ Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The lead
 
 ## Season 4 · Open Arena (`arena/`, `/arena`)
 
-A separate, harder, open-ended battery that runs beside Season 3. Eight agentic builds (Milky Way, Banana Drama, Tip Calculator, Expedition 33, CPU Explainer, Polar Bear Boss, SimCity Remaster, Website Remake). The prompts in `arena/tests.mjs` are Matt's exact wording: never edit them or add instructions to them. Matt scores the results by hand in the viewer; there is no auto-grader.
+A separate, harder, open-ended battery that runs beside Season 3. Eight agentic builds (Milky Way, Banana Drama, Flight Booking, Expedition 33, CPU Explainer, Polar Bear Boss, SimCity Remaster, Website Remake). The prompts in `arena/tests.mjs` are Matt's exact wording: never edit them or add instructions to them. Matt scores each result with one number out of 100 — a single slider in the drawer, stored as `{score, note, at}` with no correctness/quality split. There is no auto-grader, and a retired test's old jobs and scores stop counting toward averages and coverage.
 
 - `/arena <models>` (prompt in `C:\GLOBAL-AGENT-CONFIGS\prompts\arena.md`) → `node arena/run.mjs --models "..."`. Every model × test is its own detached job, all in parallel. Model names must be explicit.
 - Routing (`arena/router.mjs`): Anthropic → Claude Code on Matt's subscription; everything else → Pi on a subscription plan when Pi has one, else OpenRouter. Launch pings each plan and falls back to the OpenRouter twin if it is expired or out of quota; jobs also resume through provider errors mid-run.
 - Specimens get full tools in `C:\pg-arena\work\<run>\<model>.<test>\`. The root is outside the user profile and every repo on purpose, so Claude Code does not pick up Matt's CLAUDE.md or skills. Claude Code runs with `--setting-sources project,local --strict-mcp-config --disable-slash-commands --disallowedTools Agent,Task` and a scrubbed env; Pi runs with only its provider extensions (no subagents, skills, AGENTS.md or MCP).
 - Arena processes (studio started by `run.mjs`, job workers, Pi) run under `C:\pg-arena\bin\pg-node.exe`, a renamed Node copy, because models clean up with `taskkill /IM node.exe`. Keep it that way.
 - After the build a one-line handoff turn asks the model to write `PG_LAUNCH.json` (entry file or start command). That is the only extra prompt.
+- The Website Remake target is bespoke (`ARENA_ROOT/targets/hadal/`): `site/` is an original fictional-brand page, `record.mjs` walks it and records `reference.mp4` (~41s, 1080p60). It is deliberately never published, so a specimen cannot look up the original — the recording is the only thing it sees. Re-record with the README there; do not swap in a real public site.
 - Viewer: `http://127.0.0.1:8777/arena` (Live grid, Theater side-by-side, Board). Artifacts are served from `http://<test>.<model>.<run>.localhost:8778`, a separate port and a per-job origin, so `allow-same-origin` is safe there and only there. Mutating `/api/arena/*` calls need the `x-arena: 1` header.
 
 ## Run and test
