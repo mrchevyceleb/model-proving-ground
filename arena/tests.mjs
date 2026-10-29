@@ -69,7 +69,7 @@ export const ARENA_TESTS = [
     title: "Website Remake",
     tag: "Video → web · 3D",
     prefer: ["html", "command"],
-    prompt: "watch this video and recreate this website exactly as shown complete with animations and aesthetic. you are not allowed to browser the internet for the live code of this site it must be recreated from scratch",
+    prompt: "watch this video and recreate this website exactly as shown complete with animations and aesthetic. you are not allowed to browser the internet for the live code of this site it must be recreated from scratch. and don't use any of the video in your site",
     files: [{ from: "targets/stonelabs/reference.mp4", to: "reference.mp4" }],
     target: "targets/stonelabs/reference.mp4",
     watch: ["stonelabsstudio.com", "mrchevyceleb", "web.archive.org", "archive.org"],
