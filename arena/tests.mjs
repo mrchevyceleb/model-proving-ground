@@ -70,11 +70,11 @@ export const ARENA_TESTS = [
     tag: "Video → web · 3D",
     prefer: ["html", "command"],
     prompt: "watch this video and recreate this website exactly as shown complete with animations and aesthetic. you are not allowed to browser the internet for the live code of this site it must be recreated from scratch",
-    files: [{ from: "targets/hadal/reference.mp4", to: "reference.mp4" }],
-    target: "targets/hadal/reference.mp4",
-    watch: ["web.archive.org", "archive.org"],
-    watchSearch: "hadal|the descent\\b",
-    rev: 2, // rev 1 recreated a real public site; rev 2 is bespoke and unpublished
+    files: [{ from: "targets/stonelabs/reference.mp4", to: "reference.mp4" }],
+    target: "targets/stonelabs/reference.mp4",
+    watch: ["stonelabsstudio.com", "mrchevyceleb", "web.archive.org", "archive.org"],
+    watchSearch: "stone ?labs|stonelabsstudio|puck pups|pengi",
+    rev: 3, // rev 2 was the bespoke HADAL page; rev 3 is Matt's live studio site, so the watcher matters
   },
 ];
 
