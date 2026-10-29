@@ -30,11 +30,11 @@ export const ARENA_TESTS = [
     prompt: "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple.",
   },
   {
-    id: "flight-booking",
-    title: "Flight Booking",
-    tag: "Product UI · state",
-    prefer: ["html"],
-    prompt: "make a snazzy flight booking app that works on both desktop and mobile: search flights, compare the results, pick a seat on a real seat map, then check out with a live price breakdown. real working state the whole way through and it has to feel like a premium airline. impress me.",
+    id: "comic-studio",
+    title: "Comic Page Studio",
+    tag: "Layout engine · SVG",
+    prefer: ["html", "image"],
+    prompt: "make a comic book page maker where I type a short script and it draws a marvel/dc style comic page with original superheroes, panels and speech bubbles. it should update live when I edit the script and export to png. make it amazing.",
   },
   {
     id: "expedition-33",
