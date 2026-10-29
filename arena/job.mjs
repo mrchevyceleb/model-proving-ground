@@ -107,16 +107,24 @@ function onTool(name, input) {
 const WATCH = (test?.watch || []).map((d) => d.toLowerCase());
 const WATCH_SEARCH = test?.watchSearch ? new RegExp(test.watchSearch, "i") : null;
 const NET_CMD = /\b(curl|wget|invoke-webrequest|iwr|irm|invoke-restmethod|fetch|requests\.get|urllib|http\.get|playwright|puppeteer|chrome|msedge|git\s+clone)\b|https?:\/\//i;
+// Footage reuse: cutting clips, audio or frames out of the reference recording
+// into the shipped site (Astra did this on Website Remake rev 1). Studying frames
+// in a scratch folder is fine; writing them under a served folder is not.
+const REFS = test?.target ? (test.files || []).map((f) => f.to.toLowerCase()) : [];
+const SHIPPED = /(^|[\s"'=(/\\])(public|src|assets|static|dist|build|www|site|media|img|images)[/\\][^\s"']*\.(mp4|webm|mov|m4a|aac|mp3|wav|ogg|png|jpe?g|webp|gif|avif)\b/i;
 function checkWatch(tool, input) {
-  if (!WATCH.length && !WATCH_SEARCH) return;
+  if (!WATCH.length && !WATCH_SEARCH && !REFS.length) return;
   const text = JSON.stringify(input || {});
   // Harnesses name tools differently (WebSearch, x_search, web_fetch, exec_command…), so classify by name.
   const isSearch = /search/.test(tool) && !/^(grep|glob|toolsearch)$/.test(tool);
   const isFetch = /fetch|browse|web|url|http/.test(tool);
   const isShell = /bash|shell|exec|command|terminal|powershell|cmd/.test(tool);
+  const isWrite = /^(write|edit|multiedit)$/.test(tool);
   let hit = null;
   if (isSearch) hit = (WATCH_SEARCH && WATCH_SEARCH.test(text) && "search") || WATCH.find((d) => text.toLowerCase().includes(d));
   else if (isFetch || (isShell && NET_CMD.test(text))) hit = WATCH.find((d) => text.toLowerCase().includes(d));
+  // A write counts too: the extraction often lives in a script the shell then runs.
+  if (!hit && (isShell || isWrite) && REFS.some((r) => text.toLowerCase().includes(r)) && SHIPPED.test(text)) hit = "footage reuse";
   if (!hit) return;
   const s = toolSummary(tool, input).replace(WORK_RE, "./").slice(0, 200);
   job.flags = [...(job.flags || []), { t: Date.now() - t0, hit, s }].slice(-20);
