@@ -321,7 +321,16 @@ function runPhase(prompt, { resume = null, timeoutMs }) {
       // Token-level deltas only feed the live meter; the raw log keeps whole messages.
       if (ev.type !== "message_update" && ev.type !== "stream_event") rawOut.write(`${line}\n`);
       try { parse(ev); } catch (e) { errOut.write(`parse: ${e.message}\n`); }
+      // Claude Code in -p mode can sit forever after its final result when the
+      // model left a dev server running in a background shell. The session is
+      // over at that point, so give it a moment to exit, then close the tree.
+      if (ev.type === "result" && !linger) linger = setTimeout(() => {
+        if (!child) return;
+        emit("status", "Session finished but a leftover background process kept it open · closing it");
+        killTree(child.pid);
+      }, 2 * 60_000);
     };
+    let linger = null;
     child.stdout.on("data", (d) => {
       lastActive = Date.now();
       buf += d.toString("utf8");
@@ -338,7 +347,7 @@ function runPhase(prompt, { resume = null, timeoutMs }) {
       killTree(child.pid);
     }, 5 * 60_000);
     child.on("error", (e) => { errOut.write(`spawn: ${e.message}\n`); });
-    child.on("close", (code) => { clearTimeout(timer); clearInterval(stallTimer); child = null; onLine(buf); buf = ""; resolve(code); });
+    child.on("close", (code) => { clearTimeout(timer); clearTimeout(linger); clearInterval(stallTimer); child = null; onLine(buf); buf = ""; resolve(code); });
   });
 }
 
