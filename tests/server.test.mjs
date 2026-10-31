@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { TEST_BY_ID, AGENT_SYSTEM_PROMPT, AGENT_TOOL_SCHEMA, buildPromptBlueprint } from "../benchmark-config.mjs";
+import { BENCHMARK_VERSION, ONESHOT_SYSTEM_PROMPT, TEST_BY_ID, AGENT_SYSTEM_PROMPT, AGENT_TOOL_SCHEMA, buildPromptBlueprint } from "../benchmark-config.mjs";
 
 const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),"model-proving-ground-"));
 const dbPath=path.join(tempDir,"test-results.db");
@@ -252,26 +252,15 @@ test.before(async()=>{
 });
 test.after(async()=>{await stopServer();await new Promise(resolve=>lmServer.close(resolve));fs.rmSync(tempDir,{recursive:true,force:true})});
 
-test("health and public config expose a ready nine-test Season 3 suite",async()=>{
+test("health and public config expose the seven-test V3 battery",async()=>{
   const health=await request("/api/health");
   assert.equal(health.response.status,200);
   assert.equal(health.body.keyConfigured,true);
-  assert.equal(health.body.version,"season-3.1");
+  assert.equal(health.body.version,BENCHMARK_VERSION);
   const config=await request("/api/config");
-  assert.equal(config.body.tests.length,9);
-  assert.deepEqual(config.body.tests.map(item=>item.tier),["simple","simple","simple","simple","simple","simple","simple","agent","agent"]);
-  assert.deepEqual(config.body.tests.map(item=>item.id),["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","datatool","fake-bug"]);
-  assert.equal(config.body.scoreMode,"weighted");
-  assert.equal(config.body.weights.print3d,4);
-  assert.equal(config.body.weights.halo,3);
-  assert.equal(config.body.weights.diablo,3);
-  assert.equal(config.body.weights["drone-nyc"],2);
-  assert.equal(config.body.weights.datatool,2);
-  assert.equal(config.body.weights.penguinsvg,1);
-  assert.equal(config.body.tests.find(item=>item.id==="print3d").weight,4);
-  // Season 3.1 carry-forward: everything except Q3 Close (datatool) reuses prior results.
-  assert.deepEqual(config.body.carryForward,["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","fake-bug"]);
-  assert.deepEqual(config.body.tests.filter(item=>item.carriesForward).map(item=>item.id),["halo","xcom","print3d","salespage","diablo","drone-nyc","penguinsvg","fake-bug"]);
+  assert.deepEqual(config.body.tests.map(item=>item.id),["elden-ring","cybertruck","banana-drama","comic-studio","site-remake","nba-2k","pengi-trailer"]);
+  assert.ok(config.body.tests.every(item=>item.tier==="oneshot"&&item.weight===1));
+  assert.deepEqual(config.body.carryForward,[]);
   // Every test keeps the 0-70 correctness skeleton.
   for(const item of config.body.tests) assert.equal(item.checks.reduce((sum,check)=>sum+check.points,0),70,item.id);
   assert.equal(config.body.tests.some(item=>"prompt" in item),false);
@@ -316,6 +305,9 @@ test("buildPromptBlueprint is the single source of truth shared with the runner"
       assert.deepEqual(blueprint.tools,expectedTools);
       assert.deepEqual(blueprint.messages[0],{role:"system",content:AGENT_SYSTEM_PROMPT});
       assert.deepEqual(blueprint.messages[1],{role:"user",content:test.agentPrompt});
+    }else if(test.tier==="oneshot"){
+      assert.equal(blueprint.system,ONESHOT_SYSTEM_PROMPT);
+      assert.ok(blueprint.messages[1].content.startsWith(test.prompt));
     }else{
       assert.equal(blueprint.system,null);
       assert.deepEqual(blueprint.messages,[{role:"user",content:test.prompt}]);
@@ -1000,7 +992,7 @@ test("export and import endpoints move data between databases",async()=>{
 
     const exported=await request("/api/export");
     assert.equal(exported.response.status,200);
-    assert.equal(exported.body.version,"season-3.1");
+    assert.equal(exported.body.version,BENCHMARK_VERSION);
     assert.ok(Array.isArray(exported.body.models));
     assert.ok(Array.isArray(exported.body.results));
     const modelBackup=exported.body.models.find(m=>m.id===model.body.id);

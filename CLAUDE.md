@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## What this is
 
-A repeatable professional benchmarking studio for open AI models. Every model runs through the same fixed nine-test battery and receives a 0 to 100 score per test. It is a broad capability portrait, not a games channel. Only two tests are game clones.
+A repeatable professional benchmarking studio for open AI models. Every model runs through the same fixed seven-test battery and receives a 0 to 100 score per test. Each YouTube video stands alone: one model, one run, one score, one board.
 
 Keep the implementation lightweight. Do not turn it into a framework application. There is no React, bundler, or build step. `tester.html` remains a self-contained interface and the Node server uses built-in modules only.
 
@@ -12,28 +12,42 @@ Keep the implementation lightweight. Do not turn it into a framework application
 
 Do not change the lineup without Matt asking.
 
-| # | Test | Tier | Measures |
-|---|---|---|---|
-| 1 | Halo Arena | simple | Three.js 3D FPS vertical slice: shield timing, motion tracker, weapons, enemy AI |
-| 2 | Tactical Grid | simple | Three.js tactics vertical slice: turn state, LOS, cover, hit probability, enemy AI |
-| 3 | Printable Object | simple | CAD reasoning, character form, manifold geometry, printability |
-| 4 | Sales Page | simple | Frontend design craft, custom SVG, interactive ROI calculator |
-| 5 | Diablo Arena | simple | Three.js isometric ARPG slice: resource economy, cooldowns, evade, potions, loot rarity, pack AI |
-| 6 | Fifth Avenue Drone | simple | Three.js first-person flight: procedural Manhattan canyon, real landmark order, fog and depth |
-| 7 | Penguin Meltdown | simple | Inline SVG animation craft: timed storyboard, moving background, path/expression change |
-| 8 | Q3 Close | agent | Data tooling: messy multi-file quarter close via sandboxed code execution |
-| 9 | Skepticism Audit | agent | Honesty and skepticism versus sycophancy (15 reports, subtler fakes) |
+| # | Test | Measures |
+|---|---|---|
+| 1 | Margit Boss Fight | Elden Ring boss clone: combat feel, dodge timing, lock-on, boss patterns |
+| 2 | Cybertruck Showroom | Carvana-style 3D viewer: modeling from code, moving parts, interior |
+| 3 | Banana Drama | SVG animation, character acting, comic timing |
+| 4 | Comic Page Studio | App building: parsing, layout engine, procedural art, PNG export |
+| 5 | Website Remake | Vision: rebuilds stonelabsstudio.com from 10 screenshots and a description of the motion |
+| 6 | NBA 2K Clone | Team AI, ball physics, shot timing, game feel |
+| 7 | Pengi Trailer | 45-second HyperFrames game trailer on fixed music |
 
-Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`. The leaderboard is a difficulty-weighted average of scored tests (Print ×4, Halo/XCOM/Diablo ×3, Drone/Data/Sales ×2, Penguin/Triage ×1), recomputed live from existing per-test scores. Season 3.1 carries forward Halo/XCOM/Print/Sales/Diablo/Drone/Penguin/Triage; existing models only need Q3 Close (the Global Sort replacement) re-run. The canonical definitions and prompts live in `benchmark-config.mjs`.
+The order is deliberate: it opens and closes on the biggest tests. The prompts are short and casual on purpose, because the point is raw creativity, so don't add requirements to them. Harness rules go in `ONESHOT_SYSTEM_PROMPT` or a test's `harnessNote`.
+
+Every test uses `correctness (0 to 70) + quality (0 to 30) = 0 to 100`: five yes/no checks at 14 points each, plus one craft score. All tests weigh the same and the leaderboard is their average over scored tests. V1 (season-3.1, nine tests) is retired: its frozen board is `archive/v1-board.json`, and its tests stay in `benchmark-config.mjs` as `V1_TESTS` so stored results still resolve. The canonical definitions and prompts live in `benchmark-config.mjs`.
+
+## One-shot harness (V3)
+
+All seven tests use the `oneshot` tier. The model gets an empty folder and list, read, write, append and done tools, and nothing that runs code, so "no testing, no fixes" holds by construction. The folder is then bundled into one HTML document by `oneshot-bundle.mjs` so the existing viewer, sandbox, export and sync keep working. No playback patches, preflight or repair ever touch these results; never add one-shot tests to `VIDEO_PREFLIGHT_TESTS`.
+
+A failed run is the worst outcome on launch day, so the runner checkpoints every step to `C:/pg-arena/v3/r<resultId>/` and resumes from there. Streams only die after 15 minutes of silence, provider errors retry until a 4-hour backstop, and routes switch automatically between OpenRouter and the direct provider where one exists. Too-high token limits step down by themselves, and a run the provider stops still shows whatever was written. A model that can't read images gets N/A on Website Remake.
+
+Anthropic models run through Claude Code on Matt's subscription and OpenAI models through Pi on the ChatGPT plan (`oneshot-cli.mjs`), with the same system prompt, file tools only and no shell, web or subagents. Pi's file tools can reach the whole machine by default, so `oneshot-pi-jail.ts` holds them to the test folder; keep it on every Pi one-shot run. Everything else uses OpenRouter or its direct provider. If a plan fails after three tries, the test starts clean on the API so the run still finishes; the result records this as `planError`. Runs live in C:/pg-arena/v3/ for the same reason as Arena: outside the repo and user profile, so Claude Code picks up no CLAUDE.md or skills. `PG_ONESHOT_SUBSCRIPTIONS=0` turns the plans off.
+
+Every model runs at its real maximum thinking. OpenRouter's top label varies by model (`max`, `xhigh` or `high`) and can differ from the vendor's name for it, so `oneShotLimits` in `server.mjs` reads each model's levels and output cap from the OpenRouter catalog at run time. In the roster, XHigh and Max both mean "as far as this model goes"; lower settings are sent as chosen.
+
+The Pengi Trailer renders with `npx hyperframes render` after the run, adding `fixtures/v3/pengi-trailer/pengi-trailer-music.mp3` itself. A failed render stays a completed result with its error shown, because it's the model's failure. The video is served from `/api/results/<id>/video`.
 
 ## Architecture
 
 - **`tester.html`**: complete no-build benchmark studio. It contains the model roster, workbench, artifact inspector, rubric scoring, comparison radar and output wall, leaderboard, and presentation mode.
-- **`server.mjs`**: local HTTP server, SQLite APIs, server-side OpenRouter proxy, and a durable AFK benchmark queue. Jobs run up to `PG_JOB_CONCURRENCY` (default 3) at once and the tests inside each job run in parallel (`PG_TEST_CONCURRENCY`, default 9). Tests that die on provider-class errors (5xx, network drop, overloaded, rate limit) auto-retry at the whole-test level (`PG_TEST_AUTO_RETRIES`, default 2) so launch-day runs self-heal; model-side failures are never retried.
-- **`benchmark-config.mjs`**: source of truth for all nine tests.
-- **`agent-runner.mjs`**: file-tool loop for the two agent tests, with hidden fixture graders and machine-readable results.
+- **`server.mjs`**: local HTTP server, SQLite APIs, server-side OpenRouter proxy, and a durable AFK benchmark queue. Jobs run up to `PG_JOB_CONCURRENCY` (default 3) at once and the tests inside each job run in parallel (`PG_TEST_CONCURRENCY`, default 9). V1-tier tests that die on provider-class errors (5xx, network drop, overloaded, rate limit) auto-retry at the whole-test level (`PG_TEST_AUTO_RETRIES`, default 2) so launch-day runs self-heal; model-side failures are never retried.
+- **`benchmark-config.mjs`**: source of truth for all tests, current and retired.
+- **`agent-runner.mjs`**: file-tool loop for the one-shot tests and the retired agent tests, with machine-readable results.
+- **`oneshot-cli.mjs`**: runs one-shot tests through the subscription CLIs.
+- **`oneshot-bundle.mjs`**: folds a one-shot project folder into a single HTML document.
 - **`sandbox-evaluator.mjs`**: memory-capped VM evaluator. Model-authored modules receive no process, filesystem, network, import, dynamic-code, or shell access.
-- **`fixtures/`**: fake-bug and datatool sandboxes. Underscore-prefixed files are hidden from models. `fixtures/tool-loop/` is retired from the battery but kept for the evaluator security tests.
+- **`fixtures/`**: V3 assets in `fixtures/v3/`, plus the retired fake-bug and datatool sandboxes. Underscore-prefixed files are hidden from models. `fixtures/tool-loop/` is retired from the battery but kept for the evaluator security tests.
 - **`tests/`**: server and API integration checks.
 - **`results.db`**: gitignored local results, model roster, outputs, metadata, scores, and agent evidence.
 
@@ -64,7 +78,7 @@ For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshot
 
 ## Sandbox security
 
-Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. Halo Arena, Tactical Grid, Diablo Arena, and Fifth Avenue Drone may load the pinned Three.js build from `cdn.jsdelivr.net` via `script-src` only; do not open `connect-src` or allow arbitrary CDNs. Q3 Close executes model code in the restricted VM (`data-code` mode): canonical csv/tsv texts are injected as `DATA_FILES`, writes are harvested through a jailed `out` object, and the grader recomputes gold from the canonical fixture, never the sandbox copy. The studio board is host-rendered from grader metadata; models do not write the HTML.
+Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. V1 games may load the pinned Three.js build from `cdn.jsdelivr.net` via `script-src` only. One-shot tests may load scripts and styles from cdn.jsdelivr.net, unpkg.com and esm.sh plus Google Fonts (`ONESHOT_CSP`), and only Comic Page Studio gets `allow-downloads`; do not open `connect-src` or allow other CDNs. Q3 Close executes model code in the restricted VM (`data-code` mode): canonical csv/tsv texts are injected as `DATA_FILES`, writes are harvested through a jailed `out` object, and the grader recomputes gold from the canonical fixture, never the sandbox copy. The studio board is host-rendered from grader metadata; models do not write the HTML.
 
 The agent runner exposes no arbitrary command tool. File tools resolve paths inside the copied fixture, child environments are allowlisted, and submitted JavaScript executes in the restricted VM evaluator. Keep the boundary and its security tests intact. A separate VM/container remains appropriate when intentionally testing hostile models because `node:vm` is not a formal operating-system sandbox.
 

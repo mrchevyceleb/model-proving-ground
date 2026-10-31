@@ -19,8 +19,11 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import https from "https";
+import http from "http";
 import { spawnSync } from "child_process";
-import { TEST_BY_ID, AGENT_TOOL_SCHEMA as TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
+import { TEST_BY_ID, AGENT_TOOL_SCHEMA as TOOL_SCHEMA, ONESHOT_TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
+import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { agentFixtureDir, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 import { gradeDataToolOutput } from "./data-grader.mjs";
 
@@ -47,7 +50,7 @@ CHILD_ENV.NODE_NO_WARNINGS="1";
 const argv = process.argv.slice(2);
 const task = argv[0];
 function flag(name, def){ const i = argv.indexOf("--"+name); return i>=0 ? argv[i+1] : def; }
-const model = flag("model", "z-ai/glm-4.6");
+let model = flag("model", "z-ai/glm-4.6");
 const endpointArg = flag("endpoint", null);
 const sourceArg = flag("source", null);
 // Resolve endpoint: explicit --endpoint wins; a qwen source without --endpoint
@@ -58,28 +61,47 @@ const ZAI_DEFAULT_API = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/codin
 const XAI_DEFAULT_API = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(new RegExp("/+$"), "") + "/chat/completions";
 const GOOGLE_DEFAULT_API = (process.env.GOOGLE_API_BASE || "https://generativelanguage.googleapis.com/v1beta/openai").replace(new RegExp("/+$"), "") + "/chat/completions";
 const MOONSHOT_DEFAULT_API = (process.env.MOONSHOT_BASE_URL || "https://api.moonshot.ai/v1").replace(new RegExp("/+$"), "") + "/chat/completions";
-const API = endpointArg || (sourceArg === "qwen" ? QWEN_DEFAULT_API : (sourceArg === "zai" ? ZAI_DEFAULT_API : (sourceArg === "xai" ? XAI_DEFAULT_API : (sourceArg === "google" ? GOOGLE_DEFAULT_API : (sourceArg === "moonshot" ? MOONSHOT_DEFAULT_API : (process.env.PG_MODEL_ENDPOINT || OPENROUTER_API))))));
-const localEndpoint = argv.includes("--local") || /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
-const SOURCE = sourceArg || (localEndpoint ? "lm-studio" : "openrouter");
-const isQwenSource = SOURCE === "qwen";
-const isZaiSource = SOURCE === "zai";
-const isXaiSource = SOURCE === "xai";
-const isGoogleSource = SOURCE === "google";
-const isMoonshotSource = SOURCE === "moonshot";
-const moonshotMode = isMoonshotSource || isMoonshotEndpoint();
+let API = endpointArg || (sourceArg === "qwen" ? QWEN_DEFAULT_API : (sourceArg === "zai" ? ZAI_DEFAULT_API : (sourceArg === "xai" ? XAI_DEFAULT_API : (sourceArg === "google" ? GOOGLE_DEFAULT_API : (sourceArg === "moonshot" ? MOONSHOT_DEFAULT_API : (process.env.PG_MODEL_ENDPOINT || OPENROUTER_API))))));
+let localEndpoint = argv.includes("--local") || /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
+let SOURCE = sourceArg || (localEndpoint ? "lm-studio" : "openrouter");
+let isQwenSource = SOURCE === "qwen";
+let isZaiSource = SOURCE === "zai";
+let isXaiSource = SOURCE === "xai";
+let isGoogleSource = SOURCE === "google";
+let isMoonshotSource = SOURCE === "moonshot";
+let moonshotMode = isMoonshotSource || isMoonshotEndpoint();
 const ZAI_KEY = process.env.Z_AI_API_KEY || process.env.ZAI_CODING_CN_API_KEY || "";
 const XAI_KEY = process.env.GROK_API_KEY || process.env.XAI_API_KEY || "";
 const GOOGLE_KEY = process.env.GOOGLE_API_KEY || (()=>{ try{ return fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1]||""; }catch{ return ""; } })();
 const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
 // bearer token, even when reached over a LAN or Docker hostname.
-const isNoAuth = SOURCE === "lm-studio" || localEndpoint;
+let isNoAuth = SOURCE === "lm-studio" || localEndpoint;
 const MAX_STEPS = parseInt(flag("max-steps", String(TEST_BY_ID[task]?.maxSteps || 30)));
 const REASONING_LEVEL = flag("reasoning", null);
 
-if(!["fake-bug","datatool"].includes(task)){
-  console.error("Usage: node agent-runner.mjs <fake-bug|datatool> --model <id> [--max-steps N]");
+const TEST = TEST_BY_ID[task];
+const ONESHOT = TEST?.tier === "oneshot";
+if(!ONESHOT && !["fake-bug","datatool"].includes(task)){
+  console.error("Usage: node agent-runner.mjs <fake-bug|datatool|one-shot test id> --model <id> [--max-steps N]");
   process.exit(1);
+}
+// One-shot runs survive provider trouble: the only hard stop is the backstop, and a
+// stream only counts as dead after this long with no bytes at all.
+const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
+const BACKSTOP_MS = Math.max(60_000, Number(process.env.PG_ONESHOT_BACKSTOP_MS || 4*60*60_000));
+const ROUTE_SWITCH_AFTER = 3;
+// Same model on another provider, used when the primary route is dead or keeps failing.
+const ROUTES = [{ API, SOURCE, model }];
+if(flag("fallback-endpoint", null)) ROUTES.push({ API:flag("fallback-endpoint"), SOURCE:flag("fallback-source"), model:flag("fallback-model") });
+let routeIndex = 0;
+function useRoute(route){
+  API = route.API; SOURCE = route.SOURCE; model = route.model;
+  localEndpoint = /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?\//i.test(API);
+  isQwenSource = SOURCE === "qwen"; isZaiSource = SOURCE === "zai"; isXaiSource = SOURCE === "xai";
+  isGoogleSource = SOURCE === "google"; isMoonshotSource = SOURCE === "moonshot";
+  moonshotMode = isMoonshotSource || isMoonshotEndpoint();
+  isNoAuth = SOURCE === "lm-studio" || localEndpoint;
 }
 const requiredKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
 if(!isNoAuth && !requiredKey){
@@ -97,16 +119,20 @@ function copyFixture(src, dst){
     else fs.copyFileSync(s, d);
   }
 }
-const fixtureDir = agentFixtureDir(task);
-if(!fs.existsSync(fixtureDir)){ console.error("Missing fixture: "+fixtureDir); process.exit(1); }
-if(holdoutsActive()){
+const fixtureDir = ONESHOT ? path.join(__dirname,"fixtures","v3",task) : agentFixtureDir(task);
+if(!ONESHOT && !fs.existsSync(fixtureDir)){ console.error("Missing fixture: "+fixtureDir); process.exit(1); }
+if(!ONESHOT && holdoutsActive()){
   const meta = activeSeasonMeta();
   console.log(`== PRIVATE HOLDOUT SEASON active: ${meta?.dir ?? "?"} (seed ${meta?.seed ?? "?"})`);
   console.log(`== ${task} fixture: ${fixtureDir}`);
 }
 const runId = task + "-" + Date.now();
-const SANDBOX = path.join(__dirname, ".runs", runId);
-copyFixture(fixtureDir, SANDBOX);
+// One-shot runs keep a stable folder per result so a retry or restart picks up where it stopped.
+const RUN_DIR = path.resolve(flag("run-dir", path.join(__dirname, ".runs", runId)));
+const SANDBOX = ONESHOT ? path.join(RUN_DIR, "work") : RUN_DIR;
+const STATE_PATH = path.join(RUN_DIR, "state.json");
+if(ONESHOT) fs.mkdirSync(SANDBOX, { recursive:true });
+else copyFixture(fixtureDir, SANDBOX);
 console.log("== sandbox: " + SANDBOX);
 
 /* ---------------- sandboxed tools ---------------- */
@@ -140,6 +166,7 @@ function runEvaluator(mode, sourceName){
   if(result.error) return `EVALUATOR ERROR: ${result.error.message}`;
   return ((result.stdout||"")+(result.stderr||"")).trim().slice(-12000);
 }
+const FILE_LIMIT = ONESHOT ? 8_000_000 : 1_000_000;
 const TOOLS = {
   list_files({ dir = "." } = {}){
     const abs = safe(dir);
@@ -149,11 +176,21 @@ const TOOLS = {
   read_file({ path:p }){ return fs.readFileSync(safe(p), "utf8").slice(0,60000); },
   write_file({ path:p, content }){
     if(typeof content!=="string") throw new Error("content must be text");
-    if(Buffer.byteLength(content,"utf8")>1_000_000) throw new Error("file exceeds the 1 MB sandbox limit");
+    if(Buffer.byteLength(content,"utf8")>FILE_LIMIT) throw new Error("file exceeds the sandbox limit");
     const target=safe(p);
     fs.mkdirSync(path.dirname(target), { recursive:true });
     fs.writeFileSync(target, content);
     return "wrote "+p+" ("+Buffer.byteLength(content,"utf8")+" bytes)";
+  },
+  append_file({ path:p, content }){
+    if(!ONESHOT) return "unknown tool: append_file";
+    if(typeof content!=="string") throw new Error("content must be text");
+    const target=safe(p);
+    const size=fs.existsSync(target)?fs.statSync(target).size:0;
+    if(size+Buffer.byteLength(content,"utf8")>FILE_LIMIT) throw new Error("file exceeds the sandbox limit");
+    fs.mkdirSync(path.dirname(target), { recursive:true });
+    fs.appendFileSync(target, content);
+    return "appended to "+p+" (now "+fs.statSync(target).size+" bytes)";
   },
   run_tests(){ return task==="datatool" ? TOOLS.run_code() : runEvaluator("fake-smoke","lib.mjs"); },
   run_code(){
@@ -166,7 +203,7 @@ const TOOLS = {
 // TOOL_SCHEMA is imported above from benchmark-config.mjs (single source of truth).
 // run_code is filtered out of the schema for non-datatool tasks in buildPromptBlueprint;
 // mirror that here so the wire format always matches the blueprint the studio shows.
-const ACTIVE_TOOLS = task==="datatool" ? TOOL_SCHEMA : TOOL_SCHEMA.filter(tool=>tool.function.name!=="run_code");
+const ACTIVE_TOOLS = ONESHOT ? ONESHOT_TOOL_SCHEMA : task==="datatool" ? TOOL_SCHEMA : TOOL_SCHEMA.filter(tool=>tool.function.name!=="run_code");
 
 /* ---------------- agent loop ---------------- */
 // TOOL_SCHEMA and the seed messages come from benchmark-config.mjs (buildPromptBlueprint),
@@ -289,10 +326,10 @@ function reasoningRequestFields(){
 // Moonshot can think for longer than undici's five-minute headers timeout.
 // Stream the response and preserve native tool calls; dropping those calls used
 // to look like an empty answer and triggered an invalid no-reasoning fallback.
-async function readMoonshotChatSse(res){
-  const reader=res.body.getReader();
+async function readChatSse(source,onChunk=()=>{}){
   const decoder=new TextDecoder();
-  let buffer="",content="",reasoning="",finishReason=null,usage=null;
+  let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null;
+  const details=[];
   const toolCalls=new Map();
   const consume=line=>{
     if(!line.startsWith("data:"))return;
@@ -308,6 +345,15 @@ async function readMoonshotChatSse(res){
     const delta=choice.delta||{};
     if(typeof delta.content==="string")content+=delta.content;
     if(typeof delta.reasoning_content==="string")reasoning+=delta.reasoning_content;
+    if(typeof delta.reasoning==="string")reasoningText+=delta.reasoning;
+    // Thinking signatures have to go back unchanged or the next tool turn is rejected.
+    for(const part of delta.reasoning_details||[]){
+      const index=Number.isInteger(part.index)?part.index:details.length;
+      const found=details.find(item=>item.index===index&&item.type===part.type);
+      if(!found){details.push({...part,index});continue}
+      for(const key of ["text","summary","data"]) if(typeof part[key]==="string") found[key]=(found[key]||"")+part[key];
+      if(part.signature)found.signature=part.signature;
+    }
     for(const part of delta.tool_calls||[]){
       const indexes=[...toolCalls.keys()];
       const fallback=indexes.length?Math.max(...indexes):-1;
@@ -321,9 +367,8 @@ async function readMoonshotChatSse(res){
     }
     if(choice.finish_reason)finishReason=choice.finish_reason;
   };
-  while(true){
-    const {done,value}=await reader.read();
-    if(done)break;
+  for await(const value of source){
+    onChunk();
     buffer+=decoder.decode(value,{stream:true});
     let newline;
     while((newline=buffer.indexOf("\n"))>=0){
@@ -336,7 +381,37 @@ async function readMoonshotChatSse(res){
   if(!finishReason)throw new Error("network: stream ended without finish_reason");
   const message={role:"assistant",content,tool_calls:[...toolCalls.entries()].sort((a,b)=>a[0]-b[0]).map(([,call])=>call)};
   if(reasoning)message.reasoning_content=reasoning;
+  if(reasoningText)message.reasoning=reasoningText;
+  if(details.length)message.reasoning_details=details;
   return {choices:[{message,finish_reason:finishReason}],usage:usage||{}};
+}
+// Raw http so a long silent think can't hit fetch's five-minute body timeout. A stall
+// aborts only this request; the step is then retried from the last checkpoint.
+function streamOneShotChat(messages, temperature, activeKey){
+  return new Promise((resolve, reject)=>{
+    const url=new URL(API);
+    const payload=JSON.stringify({ model, messages, tools:ACTIVE_TOOLS, tool_choice:"auto", temperature, max_tokens:tokenCap, stream:true, ...(SOURCE==="lm-studio"?{}:{stream_options:{include_usage:true}}), ...reasoningRequestFields() });
+    let stall=null, settled=false;
+    const finish=(fn,value)=>{ if(settled) return; settled=true; clearTimeout(stall); fn(value); };
+    const req=(url.protocol==="http:"?http:https).request(url,{
+      method:"POST",
+      headers:{ ...(activeKey&&!isNoAuth?{"Authorization":"Bearer "+activeKey}:{}), "Content-Type":"application/json", "Content-Length":Buffer.byteLength(payload) }
+    },res=>{
+      if((res.statusCode||0)<200||(res.statusCode||0)>=300){
+        let body="";
+        res.on("data",chunk=>{ body+=chunk; });
+        res.on("end",()=>finish(reject,new Error("HTTP "+res.statusCode+" "+body.slice(0,500))));
+        return;
+      }
+      readChatSse(res,kick).then(data=>{ accumulateUsage(data.usage||{}); finish(resolve,data); },error=>finish(reject,error));
+    });
+    // The studio's elapsed clock only moves on output, and one step can stream for many minutes.
+    let lastPulse=Date.now();
+    const kick=()=>{ if(Date.now()-lastPulse>30_000){ lastPulse=Date.now(); console.log("[stream] still receiving"); } clearTimeout(stall); stall=setTimeout(()=>req.destroy(new Error("network: stalled, no data for "+Math.round(STALL_MS/60000)+" min")),STALL_MS); };
+    req.on("error",error=>finish(reject,error));
+    kick();
+    req.end(payload);
+  });
 }
 async function chatOnce(messages){
   // Kimi K3 on Moonshot direct rejects temperature!=1 ("only 1 is allowed for this model").
@@ -345,6 +420,7 @@ async function chatOnce(messages){
   // lower values cause looping in multi-step reasoning (Argon looped 40 steps at 0).
   const temperature = (moonshotMode || isGoogleSource) ? 1 : 0;
   const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
+  if(ONESHOT) return streamOneShotChat(messages, temperature, activeKey);
   const streaming=moonshotMode;
   const res = await fetch(API, {
     method:"POST",
@@ -354,7 +430,7 @@ async function chatOnce(messages){
     body: JSON.stringify({ model, messages, tools:ACTIVE_TOOLS, tool_choice:"auto", temperature, ...reasoningRequestFields(), ...(streaming?{stream:true,stream_options:{include_usage:true}}:{}) })
   });
   if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()).slice(0,500));
-  const data = streaming ? await readMoonshotChatSse(res) : await res.json();
+  const data = streaming ? await readChatSse(res.body) : await res.json();
   if(data?.error) throw new Error("Provider error: "+JSON.stringify(data.error).slice(0,500));
   accumulateUsage(data.usage || {});
   return data;
@@ -362,7 +438,55 @@ async function chatOnce(messages){
 // How the last chat() call died at the transport layer, so error rows can say
 // "after N retries" only when retries actually happened.
 const lastProviderCall={ retries:0, exhausted:false };
+let tokenCap = Math.min(TEST?.maxTokens || 0, Number(flag("max-tokens", 0)) || Infinity);
+function retryWait(error, attempt){ return Math.min(retryAfterMsFromError(error, attempt), 5*60_000); }
+// Never let the old provider's thinking blocks reach a new one.
+function stripProviderReasoning(messages){
+  for(const message of messages){ delete message.reasoning_details; delete message.reasoning; delete message.reasoning_content; }
+}
+function switchRoute(messages, dead){
+  if(dead) ROUTES[routeIndex].dead=true;
+  for(let offset=1;offset<ROUTES.length;offset++){
+    const next=(routeIndex+offset)%ROUTES.length;
+    if(ROUTES[next].dead) continue;
+    routeIndex=next; useRoute(ROUTES[next]); stripProviderReasoning(messages);
+    console.log("[route] switched to "+SOURCE+" · "+model);
+    return true;
+  }
+  return false;
+}
+const HARD_RETRIES=3;
+async function oneShotChatWithRetry(messages){
+  let failures=0, hardFailures=0;
+  for(;;){
+    try{ return await chatOnce(messages); }
+    catch(error){
+      const retryable=isRetryableProviderError(error);
+      // Models cap output differently, so a too-high limit is a harness problem, not a failed run.
+      if(!retryable && /max[_ ]?(?:completion[_ ]?)?tokens|maximum.*tokens|context length/i.test(String(error.message)) && tokenCap>8192){
+        tokenCap=Math.max(8192,Math.floor(tokenCap/2));
+        console.log("[retry] lowering max_tokens to "+tokenCap);
+        continue;
+      }
+      if(!retryable && switchRoute(messages,true)) continue;
+      // An unfamiliar error with no other route gets a few spaced tries before the run ends.
+      if(!retryable){
+        if(++hardFailures>HARD_RETRIES) throw error;
+        console.log(`[retry] provider refused (${hardFailures}/${HARD_RETRIES}) · ${String(error.message||error).slice(0,180)}`);
+        await sleep(20_000*hardFailures);
+        continue;
+      }
+      if(Date.now()-runStarted>=BACKSTOP_MS){ lastProviderCall.exhausted=true; throw error; }
+      failures++;
+      if(failures%ROUTE_SWITCH_AFTER===0) switchRoute(messages,false);
+      const wait=retryWait(error, failures-1);
+      console.log(`[retry] provider error (${failures}) · ${String(error.message||error).slice(0,180)} · waiting ${Math.round(wait/1000)}s`);
+      await sleep(wait);
+    }
+  }
+}
 async function chatOnceWithProviderRetry(messages){
+  if(ONESHOT) return oneShotChatWithRetry(messages);
   let lastError=null;
   lastProviderCall.retries=0; lastProviderCall.exhausted=false;
   for(let attempt=0; attempt<=PROVIDER_STEP_RETRIES; attempt++){
@@ -403,17 +527,56 @@ async function chat(messages){
   return { data:lastData, message:null, emptyRetries:EMPTY_STEP_RETRIES };
 }
 
+// Website Remake sends its screenshots as image parts on the user message.
+function seedMessages(){
+  const blueprint=buildPromptBlueprint(task);
+  const messages=blueprint.messages.map(message=>({...message}));
+  if(blueprint.attachments?.length){
+    const user=messages.at(-1);
+    user.content=[
+      { type:"text", text:user.content },
+      ...blueprint.attachments.map(name=>({ type:"image_url", image_url:{ url:"data:image/jpeg;base64,"+fs.readFileSync(path.join(fixtureDir,name)).toString("base64") } }))
+    ];
+  }
+  return messages;
+}
+const checkpointKey=[task,ROUTES[0].model,flag("run-key","")].join("|");
+// Tools change the folder before a step is saved, so each checkpoint keeps its own copy.
+// Otherwise a crash between the two would replay an append onto a file that already has it.
+function saveCheckpoint(messages, step, finished){
+  const temp=STATE_PATH+".tmp", snapshot=`snapshot-${step}`;
+  fs.rmSync(path.join(RUN_DIR,snapshot),{recursive:true,force:true});
+  fs.cpSync(SANDBOX, path.join(RUN_DIR,snapshot), { recursive:true });
+  fs.writeFileSync(temp, JSON.stringify({ key:checkpointKey, messages, step, usage, routeIndex, snapshot, finished }));
+  fs.renameSync(temp, STATE_PATH);
+  for(const name of fs.readdirSync(RUN_DIR)) if(name.startsWith("snapshot-") && name!==snapshot) fs.rmSync(path.join(RUN_DIR,name),{recursive:true,force:true});
+}
+const runStarted=Date.now();
 async function main(){
   // Derive the seed messages from the single source of truth so the studio's
   // prompt viewer and this runner can never drift.
-  const messages = buildPromptBlueprint(task).messages;
-  let step = 0, finished = false, deathStep = null;
+  let saved = null;
+  if(ONESHOT && fs.existsSync(STATE_PATH)){
+    try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
+  }
+  // Result ids can be reused after a delete, so only trust a checkpoint from this exact run.
+  if(saved && saved.key!==checkpointKey){ saved=null; fs.rmSync(SANDBOX,{recursive:true,force:true}); fs.mkdirSync(SANDBOX,{recursive:true}); }
+  const messages = saved?.messages || seedMessages();
+  if(saved){
+    Object.assign(usage, saved.usage||{});
+    if(saved.routeIndex && ROUTES[saved.routeIndex]){ routeIndex=saved.routeIndex; useRoute(ROUTES[routeIndex]); }
+    const snapshot=saved.snapshot && path.join(RUN_DIR,saved.snapshot);
+    if(snapshot && fs.existsSync(snapshot)){ fs.rmSync(SANDBOX,{recursive:true,force:true}); fs.cpSync(snapshot,SANDBOX,{recursive:true}); }
+    console.log("[resume] continuing from step "+saved.step);
+  }
+  let step = saved?.step || 0, finished = !!saved?.finished, deathStep = null;
   let deathCause = null;     // "api" = transport/provider failure, null = model behavior
   let deathError = null;
   let idleStall = 0;       // consecutive turns with no tool calls
   let wroteOnce = false;   // has the model attempted any write_file yet?
   let liveSteps = 0;       // steps where the model actually responded
 
+  const toolHint = ONESHOT ? "list_files/read_file/write_file/append_file" : "list_files/read_file/write_file/"+(task==="datatool"?"run_code/":"")+"run_tests";
   while(step < MAX_STEPS && !finished){
     step++;
     let data, msg, emptyRetries=0;
@@ -430,7 +593,7 @@ async function main(){
       // flaky OpenRouter/Gemini blank does not zero a strong tool model.
       console.log("[step "+step+"] empty response after retries · "+describeEmptyPayload(data));
       if(++idleStall > 1){ deathStep = step; break; }
-      messages.push({ role:"user", content:"Your previous reply was empty. Continue using the tools (list_files/read_file/write_file/run_tests), or call done() if finished." });
+      messages.push({ role:"user", content:`Your previous reply was empty. Continue using the tools (${toolHint}), or call done() if finished.` });
       continue;
     }
     if(emptyRetries) console.log(`[step ${step}] recovered after ${emptyRetries} empty-provider retr${emptyRetries===1?"y":"ies"}`);
@@ -444,7 +607,7 @@ async function main(){
       // model spoke without acting - nudge once, else treat as finished
       console.log("[step "+step+"] (no tool call) "+String(msg.content||"").slice(0,120));
       if(++idleStall > 1){ finished = true; break; }
-      messages.push({ role:"user", content:"Keep going using the tools (list_files/read_file/write_file/"+(task==="datatool"?"run_code/":"")+"run_tests), or call done() if finished." });
+      messages.push({ role:"user", content:`Keep going using the tools (${toolHint}), or call done() if finished.` });
       continue;
     }
     idleStall = 0;
@@ -457,7 +620,12 @@ async function main(){
         const rawArgs=call.function?.arguments;
         if(rawArgs && typeof rawArgs==="object") args=rawArgs;
         else args=JSON.parse(rawArgs || "{}");
-      }catch(e){ messages.push({ role:"tool", tool_call_id:call.id||`call_${name||"unknown"}`, content:"Bad JSON args: "+e.message }); continue; }
+      }catch(e){
+        // A call cut off at the token limit leaves broken JSON in history, which providers reject.
+        if(ONESHOT&&call.function) call.function.arguments="{}";
+        messages.push({ role:"tool", tool_call_id:call.id||`call_${name||"unknown"}`, content:ONESHOT?"That call was cut off before it finished, so nothing was saved. Split it into smaller write_file and append_file calls.":"Bad JSON args: "+e.message });
+        continue;
+      }
       if(!call.id) call.id=`call_${name||"tool"}_${step}_${Math.random().toString(36).slice(2,8)}`;
 
       let result = "";
@@ -476,10 +644,13 @@ async function main(){
       // No live pass counter for these tasks; just track that work happened.
       wroteOnce = true;
     }
+    if(ONESHOT) saveCheckpoint(messages, step, finished);
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
 
-  if(deathStep && (liveSteps===0 || deathCause==="api")){
+  // A one-shot stopped by the provider still shows what got written.
+  const salvage = ONESHOT && deathCause==="api" && fs.existsSync(path.join(SANDBOX,"index.html"));
+  if(!salvage && deathStep && (liveSteps===0 || deathCause==="api")){
     // Dead key / wrong endpoint / hard outage: the model never answered once.
     // Also refuse to grade a run the provider killed mid-loop. Anything that escapes
     // chat() is transport/provider/harness-side (HTTP status, provider error body,
@@ -488,7 +659,9 @@ async function main(){
     // cap) do not throw and still grade partial artifacts below.
     const unreachable = liveSteps===0;
     const retriesNote = lastProviderCall.exhausted ? ` after ${lastProviderCall.retries} retries` : "";
-    const error = unreachable
+    const error = TEST?.needsVision && /(?:\b(?:not|no|unable)\b|n't\b)[^.]*\bsupport\w*[^.]*\b(?:image|vision)|\b(?:images?|image input|vision)\s+(?:is |are )?not supported/i.test(deathError)
+      ? "N/A: this model can't read images"
+      : unreachable
       ? "No successful model response (all steps failed at the provider)"
       : `Provider API failure ended the run at step ${deathStep}${retriesNote}: ${deathError}`;
     console.error(unreachable
@@ -498,9 +671,26 @@ async function main(){
     process.exit(1);
   }
 
+  if(ONESHOT) return finishOneShot(step, deathStep, finished, deathError);
   console.log("\n==================== GRADE ====================");
   if(task === "datatool") return gradeDataTool(step, deathStep, finished);
   return gradeFakeBug(step, deathStep, finished);
+}
+
+/* ---------------- one-shot finish ---------------- */
+// No grader and no repair: whatever is in the folder now is the result.
+function finishOneShot(steps, deathStep, finished, providerError){
+  const files=listWorkspaceFiles(SANDBOX);
+  let html;
+  try{ html=bundleWorkspace(SANDBOX); }
+  catch(error){
+    console.error("MODEL DELIVERED NOTHING: "+error.message);
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error:"Model finished without an index.html",steps,finished,usage,files}));
+    process.exit(1);
+  }
+  const outputPath=path.join(RUN_DIR,"output.html");
+  fs.writeFileSync(outputPath, html);
+  return { task, model, source:SOURCE, status:"complete", providerStopped:!finished&&deathStep!=null&&steps<MAX_STEPS, ...(providerError?{providerError}:{}), steps, deathStep, finished, usage, files, outputPath, workDir:SANDBOX, routeSwitched:routeIndex>0 };
 }
 
 /* ---------------- graders ---------------- */

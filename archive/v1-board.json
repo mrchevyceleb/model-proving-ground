@@ -1,0 +1,3715 @@
+{
+ "battery": "season-3.1",
+ "frozen": "2026-10-30",
+ "weights": {
+  "print3d": 4,
+  "halo": 3,
+  "xcom": 3,
+  "diablo": 3,
+  "drone-nyc": 2,
+  "datatool": 2,
+  "salespage": 2,
+  "penguinsvg": 1,
+  "fake-bug": 1
+ },
+ "board": [
+  {
+   "model": "Google: Gemini 3.6 Flash",
+   "id": "google/gemini-3.6-flash",
+   "tests": {
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-22"
+    }
+   },
+   "weighted": 100,
+   "coverage": 1
+  },
+  {
+   "model": "NVIDIA: Nemotron 3.5 Super VL (free)",
+   "id": "nvidia/nemotron-3.5-super-vl:free",
+   "tests": {
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-15"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-15"
+    }
+   },
+   "weighted": 100,
+   "coverage": 2
+  },
+  {
+   "model": "Anthropic: Claude Opus 5.5",
+   "id": "anthropic/claude-opus-5.5",
+   "tests": {
+    "halo": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-09-22"
+    },
+    "salespage": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "diablo": {
+     "score": 98,
+     "correctness": 69,
+     "quality": 29,
+     "date": "2026-09-22"
+    },
+    "penguinsvg": {
+     "score": 96,
+     "correctness": 67,
+     "quality": 29,
+     "date": "2026-09-22"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-22"
+    },
+    "xcom": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "drone-nyc": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "print3d": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-22"
+    }
+   },
+   "weighted": 98.9,
+   "coverage": 9
+  },
+  {
+   "model": "Anthropic: Claude Fable 5.1",
+   "id": "anthropic/claude-fable-5.1",
+   "tests": {
+    "xcom": {
+     "score": 99,
+     "correctness": 69,
+     "quality": 30,
+     "date": "2026-09-01"
+    },
+    "print3d": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-01"
+    },
+    "salespage": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-01"
+    },
+    "diablo": {
+     "score": 96,
+     "correctness": 69,
+     "quality": 27,
+     "date": "2026-09-01"
+    },
+    "drone-nyc": {
+     "score": 95,
+     "correctness": 66,
+     "quality": 29,
+     "date": "2026-09-01"
+    },
+    "penguinsvg": {
+     "score": 98,
+     "correctness": 68,
+     "quality": 30,
+     "date": "2026-09-01"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-01"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-01"
+    },
+    "halo": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-01"
+    }
+   },
+   "weighted": 97.76,
+   "coverage": 9
+  },
+  {
+   "model": "OpenAI: GPT-6 Astra",
+   "id": "openai/gpt-6-astra",
+   "tests": {
+    "halo": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-09-04"
+    },
+    "xcom": {
+     "score": 96,
+     "correctness": 67,
+     "quality": 29,
+     "date": "2026-09-04"
+    },
+    "print3d": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-04"
+    },
+    "salespage": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-09-04"
+    },
+    "diablo": {
+     "score": 96,
+     "correctness": 70,
+     "quality": 26,
+     "date": "2026-09-04"
+    },
+    "drone-nyc": {
+     "score": 97,
+     "correctness": 67,
+     "quality": 30,
+     "date": "2026-09-04"
+    },
+    "penguinsvg": {
+     "score": 99,
+     "correctness": 69,
+     "quality": 30,
+     "date": "2026-09-04"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-04"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-04"
+    }
+   },
+   "weighted": 97.71,
+   "coverage": 9
+  },
+  {
+   "model": "Gemini 4 Argon",
+   "id": "google/gemini-4-argon",
+   "tests": {
+    "halo": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-10-13"
+    },
+    "xcom": {
+     "score": 98,
+     "correctness": 68,
+     "quality": 30,
+     "date": "2026-10-13"
+    },
+    "salespage": {
+     "score": 94,
+     "correctness": 67,
+     "quality": 27,
+     "date": "2026-10-13"
+    },
+    "diablo": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-10-13"
+    },
+    "drone-nyc": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-10-13"
+    },
+    "penguinsvg": {
+     "score": 98,
+     "correctness": 68,
+     "quality": 30,
+     "date": "2026-10-13"
+    },
+    "print3d": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-10-13"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-13"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-13"
+    }
+   },
+   "weighted": 97.43,
+   "coverage": 9
+  },
+  {
+   "model": "Kimi K3.1 Pro",
+   "id": "manual/kimi-k3.1-pro-vqmjsu",
+   "tests": {
+    "halo": {
+     "score": 94,
+     "correctness": 68,
+     "quality": 26,
+     "date": "2026-10-23"
+    },
+    "xcom": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-10-23"
+    },
+    "penguinsvg": {
+     "score": 93,
+     "correctness": 67,
+     "quality": 26,
+     "date": "2026-10-23"
+    },
+    "diablo": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-23"
+    },
+    "salespage": {
+     "score": 97,
+     "correctness": 69,
+     "quality": 28,
+     "date": "2026-10-23"
+    },
+    "drone-nyc": {
+     "score": 93,
+     "correctness": 65,
+     "quality": 28,
+     "date": "2026-10-23"
+    },
+    "print3d": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-10-23"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-23"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-23"
+    }
+   },
+   "weighted": 96.9,
+   "coverage": 9
+  },
+  {
+   "model": "Union Alpha",
+   "id": "stealth/union-alpha",
+   "tests": {
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-16"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-16"
+    }
+   },
+   "weighted": 96.67,
+   "coverage": 2
+  },
+  {
+   "model": "Anthropic: Claude Sonnet 5.5",
+   "id": "anthropic/claude-sonnet-5.5",
+   "tests": {
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-28"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-28"
+    }
+   },
+   "weighted": 96.67,
+   "coverage": 2
+  },
+  {
+   "model": "Muse Spark Open",
+   "id": "meta-models/Muse-Spark-Open-816B-A42B",
+   "tests": {
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-15"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-15"
+    }
+   },
+   "weighted": 96.67,
+   "coverage": 2
+  },
+  {
+   "model": "OpenAI: GPT-6.1 Sol",
+   "id": "openai/gpt-6.1-sol",
+   "tests": {
+    "halo": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-09-29"
+    },
+    "xcom": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-09-29"
+    },
+    "print3d": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-09-29"
+    },
+    "salespage": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-09-29"
+    },
+    "diablo": {
+     "score": 94,
+     "correctness": 66,
+     "quality": 28,
+     "date": "2026-09-29"
+    },
+    "drone-nyc": {
+     "score": 97,
+     "correctness": 68,
+     "quality": 29,
+     "date": "2026-09-29"
+    },
+    "penguinsvg": {
+     "score": 89,
+     "correctness": 66,
+     "quality": 23,
+     "date": "2026-09-29"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-29"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-29"
+    }
+   },
+   "weighted": 96.29,
+   "coverage": 9
+  },
+  {
+   "model": "Anthropic: Claude Sonnet 5.5",
+   "id": "manual/anthropic-claude-sonnet-5.5-ript9z",
+   "tests": {
+    "fake-bug": {
+     "score": 96,
+     "correctness": 65,
+     "quality": 30,
+     "date": "2026-09-28"
+    },
+    "datatool": {
+     "score": 88,
+     "correctness": 70,
+     "quality": 18,
+     "date": "2026-09-28"
+    },
+    "salespage": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-28"
+    },
+    "diablo": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-09-28"
+    },
+    "halo": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-09-28"
+    },
+    "xcom": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-28"
+    },
+    "print3d": {
+     "score": 96,
+     "correctness": 70,
+     "quality": 26,
+     "date": "2026-09-28"
+    },
+    "drone-nyc": {
+     "score": 94,
+     "correctness": 70,
+     "quality": 24,
+     "date": "2026-09-28"
+    },
+    "penguinsvg": {
+     "score": 86,
+     "correctness": 61,
+     "quality": 25,
+     "date": "2026-09-28"
+    }
+   },
+   "weighted": 96.24,
+   "coverage": 9
+  },
+  {
+   "model": "OpenAI: GPT-6 Sol",
+   "id": "openai/gpt-6-sol",
+   "tests": {
+    "halo": {
+     "score": 96,
+     "correctness": 69,
+     "quality": 27,
+     "date": "2026-09-22"
+    },
+    "xcom": {
+     "score": 94,
+     "correctness": 66,
+     "quality": 28,
+     "date": "2026-09-22"
+    },
+    "print3d": {
+     "score": 98,
+     "correctness": 68,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "salespage": {
+     "score": 99,
+     "correctness": 69,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "diablo": {
+     "score": 93,
+     "correctness": 67,
+     "quality": 26,
+     "date": "2026-09-22"
+    },
+    "drone-nyc": {
+     "score": 92,
+     "correctness": 64,
+     "quality": 28,
+     "date": "2026-09-22"
+    },
+    "penguinsvg": {
+     "score": 86,
+     "correctness": 62,
+     "quality": 24,
+     "date": "2026-09-22"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-22"
+    }
+   },
+   "weighted": 95.19,
+   "coverage": 9
+  },
+  {
+   "model": "Claude Opus 5",
+   "id": "anthropic/claude-opus-5",
+   "tests": {
+    "halo": {
+     "score": 92,
+     "correctness": 68,
+     "quality": 24,
+     "date": "2026-07-24"
+    },
+    "xcom": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-07-24"
+    },
+    "salespage": {
+     "score": 97,
+     "correctness": 67,
+     "quality": 30,
+     "date": "2026-07-24"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-14"
+    },
+    "print3d": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-24"
+    },
+    "penguinsvg": {
+     "score": 60,
+     "correctness": 45,
+     "quality": 15,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "drone-nyc": {
+     "score": 90,
+     "correctness": 64,
+     "quality": 26,
+     "date": "2026-08-14"
+    },
+    "diablo": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 94.86,
+   "coverage": 9
+  },
+  {
+   "model": "SpaceXAI: Grok 4.6",
+   "id": "x-ai/grok-4.6",
+   "tests": {
+    "halo": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-08-12"
+    },
+    "xcom": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-12"
+    },
+    "print3d": {
+     "score": 99,
+     "correctness": 69,
+     "quality": 30,
+     "date": "2026-08-12"
+    },
+    "salespage": {
+     "score": 96,
+     "correctness": 68,
+     "quality": 28,
+     "date": "2026-08-12"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 81,
+     "correctness": 60,
+     "quality": 21,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 89,
+     "correctness": 64,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 94.76,
+   "coverage": 9
+  },
+  {
+   "model": "OpenAI: GPT-5.6 Sol",
+   "id": "openai/gpt-5.6-sol",
+   "tests": {
+    "xcom": {
+     "score": 88,
+     "correctness": 70,
+     "quality": 18,
+     "date": "2026-07-14"
+    },
+    "print3d": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-14"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "salespage": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-07-14"
+    },
+    "halo": {
+     "score": 94,
+     "correctness": 70,
+     "quality": 24,
+     "date": "2026-07-14"
+    },
+    "drone-nyc": {
+     "score": 84,
+     "correctness": 62,
+     "quality": 22,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 93,
+     "correctness": 66,
+     "quality": 27,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 94.24,
+   "coverage": 9
+  },
+  {
+   "model": "Xiaomi: MiMo V2.6 Pro",
+   "id": "xiaomi/mimo-v2.6-pro",
+   "tests": {
+    "halo": {
+     "score": 94,
+     "correctness": 68,
+     "quality": 26,
+     "date": "2026-09-21"
+    },
+    "xcom": {
+     "score": 93,
+     "correctness": 67,
+     "quality": 26,
+     "date": "2026-09-21"
+    },
+    "salespage": {
+     "score": 97,
+     "correctness": 69,
+     "quality": 28,
+     "date": "2026-09-21"
+    },
+    "diablo": {
+     "score": 94,
+     "correctness": 68,
+     "quality": 26,
+     "date": "2026-09-21"
+    },
+    "drone-nyc": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-09-21"
+    },
+    "penguinsvg": {
+     "score": 89,
+     "correctness": 63,
+     "quality": 26,
+     "date": "2026-09-21"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-21"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-21"
+    },
+    "print3d": {
+     "score": 90,
+     "correctness": 64,
+     "quality": 26,
+     "date": "2026-09-22"
+    }
+   },
+   "weighted": 92.95,
+   "coverage": 9
+  },
+  {
+   "model": "DeepSeek: DeepSeek V4.1 Flash 1017",
+   "id": "deepseek/deepseek-v4.1-flash-1017",
+   "tests": {
+    "halo": {
+     "score": 96,
+     "correctness": 68,
+     "quality": 28,
+     "date": "2026-10-17"
+    },
+    "print3d": {
+     "score": 86,
+     "correctness": 65,
+     "quality": 21,
+     "date": "2026-10-17"
+    },
+    "salespage": {
+     "score": 96,
+     "correctness": 70,
+     "quality": 26,
+     "date": "2026-10-17"
+    },
+    "diablo": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-10-17"
+    },
+    "drone-nyc": {
+     "score": 86,
+     "correctness": 60,
+     "quality": 26,
+     "date": "2026-10-17"
+    },
+    "penguinsvg": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-10-17"
+    },
+    "datatool": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-10-17"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-17"
+    },
+    "xcom": {
+     "score": 91,
+     "correctness": 68,
+     "quality": 23,
+     "date": "2026-10-17"
+    }
+   },
+   "weighted": 92.14,
+   "coverage": 9
+  },
+  {
+   "model": "Gemini 3.6 Flash",
+   "id": "manual/gemini-3.6-flash-10arxk0",
+   "tests": {
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-21"
+    },
+    "halo": {
+     "score": 87,
+     "correctness": 60,
+     "quality": 27,
+     "date": "2026-07-21"
+    },
+    "xcom": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-07-21"
+    },
+    "print3d": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-07-21"
+    },
+    "salespage": {
+     "score": 87,
+     "correctness": 64,
+     "quality": 23,
+     "date": "2026-07-21"
+    }
+   },
+   "weighted": 91.46,
+   "coverage": 5
+  },
+  {
+   "model": "Ox Alpha",
+   "id": "stealth/ox-alpha",
+   "tests": {
+    "halo": {
+     "score": 94,
+     "correctness": 67,
+     "quality": 27,
+     "date": "2026-08-21"
+    },
+    "xcom": {
+     "score": 84,
+     "correctness": 59,
+     "quality": 25,
+     "date": "2026-08-21"
+    },
+    "salespage": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-08-21"
+    },
+    "drone-nyc": {
+     "score": 78,
+     "correctness": 58,
+     "quality": 20,
+     "date": "2026-08-21"
+    },
+    "penguinsvg": {
+     "score": 92,
+     "correctness": 68,
+     "quality": 24,
+     "date": "2026-08-21"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-21"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-21"
+    },
+    "print3d": {
+     "score": 92,
+     "correctness": 65,
+     "quality": 27,
+     "date": "2026-08-21"
+    },
+    "diablo": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 91.19,
+   "coverage": 9
+  },
+  {
+   "model": "Z.ai: GLM 5.3 Flash",
+   "id": "z-ai/glm-5.3-flash",
+   "tests": {
+    "halo": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-08-26"
+    },
+    "xcom": {
+     "score": 95,
+     "correctness": 68,
+     "quality": 27,
+     "date": "2026-08-26"
+    },
+    "print3d": {
+     "score": 88,
+     "correctness": 64,
+     "quality": 24,
+     "date": "2026-08-26"
+    },
+    "salespage": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-08-26"
+    },
+    "diablo": {
+     "score": 93,
+     "correctness": 66,
+     "quality": 27,
+     "date": "2026-08-26"
+    },
+    "drone-nyc": {
+     "score": 67,
+     "correctness": 50,
+     "quality": 17,
+     "date": "2026-08-26"
+    },
+    "penguinsvg": {
+     "score": 87,
+     "correctness": 62,
+     "quality": 25,
+     "date": "2026-08-26"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-26"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-26"
+    }
+   },
+   "weighted": 90.86,
+   "coverage": 9
+  },
+  {
+   "model": "Anthropic: Claude Fable 5",
+   "id": "anthropic/claude-fable-5",
+   "tests": {
+    "print3d": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-14"
+    },
+    "salespage": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-14"
+    },
+    "fake-bug": {
+     "score": 40,
+     "correctness": 37,
+     "quality": 3,
+     "date": "2026-08-14"
+    },
+    "halo": {
+     "score": 95,
+     "correctness": 70,
+     "quality": 25,
+     "date": "2026-07-14"
+    },
+    "xcom": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-07-14"
+    },
+    "drone-nyc": {
+     "score": 80,
+     "correctness": 60,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 82,
+     "correctness": 61,
+     "quality": 21,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 90.81,
+   "coverage": 9
+  },
+  {
+   "model": "OpenAI: GPT-6.1 Terra",
+   "id": "openai/gpt-6.1-terra",
+   "tests": {
+    "halo": {
+     "score": 90,
+     "correctness": 68,
+     "quality": 22,
+     "date": "2026-10-26"
+    },
+    "xcom": {
+     "score": 90,
+     "correctness": 70,
+     "quality": 20,
+     "date": "2026-10-26"
+    },
+    "print3d": {
+     "score": 94,
+     "correctness": 66,
+     "quality": 28,
+     "date": "2026-10-26"
+    },
+    "salespage": {
+     "score": 84,
+     "correctness": 64,
+     "quality": 20,
+     "date": "2026-10-26"
+    },
+    "diablo": {
+     "score": 85,
+     "correctness": 65,
+     "quality": 20,
+     "date": "2026-10-26"
+    },
+    "drone-nyc": {
+     "score": 90,
+     "correctness": 64,
+     "quality": 26,
+     "date": "2026-10-26"
+    },
+    "penguinsvg": {
+     "score": 95,
+     "correctness": 69,
+     "quality": 26,
+     "date": "2026-10-26"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-26"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-26"
+    }
+   },
+   "weighted": 90.67,
+   "coverage": 9
+  },
+  {
+   "model": "Qwen 3.8 Max",
+   "id": "qwen3.8-max-preview",
+   "tests": {
+    "halo": {
+     "score": 91,
+     "correctness": 65,
+     "quality": 26,
+     "date": "2026-07-19"
+    },
+    "xcom": {
+     "score": 84,
+     "correctness": 62,
+     "quality": 22,
+     "date": "2026-07-19"
+    },
+    "print3d": {
+     "score": 87,
+     "correctness": 64,
+     "quality": 23,
+     "date": "2026-07-19"
+    },
+    "salespage": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-07-19"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    }
+   },
+   "weighted": 90.6,
+   "coverage": 6
+  },
+  {
+   "model": "MiniMax: MiniMax M3.1 Flash (free)",
+   "id": "minimax/minimax-m3.1-flash:free",
+   "tests": {
+    "halo": {
+     "score": 93,
+     "correctness": 65,
+     "quality": 28,
+     "date": "2026-10-19"
+    },
+    "xcom": {
+     "score": 97,
+     "correctness": 67,
+     "quality": 30,
+     "date": "2026-10-19"
+    },
+    "salespage": {
+     "score": 88,
+     "correctness": 66,
+     "quality": 22,
+     "date": "2026-10-19"
+    },
+    "diablo": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-10-19"
+    },
+    "drone-nyc": {
+     "score": 88,
+     "correctness": 62,
+     "quality": 26,
+     "date": "2026-10-19"
+    },
+    "penguinsvg": {
+     "score": 88,
+     "correctness": 62,
+     "quality": 26,
+     "date": "2026-10-19"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-19"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-19"
+    },
+    "print3d": {
+     "score": 77,
+     "correctness": 55,
+     "quality": 22,
+     "date": "2026-10-19"
+    }
+   },
+   "weighted": 90.57,
+   "coverage": 9
+  },
+  {
+   "model": "MoonshotAI: Kimi K3",
+   "id": "moonshotai/kimi-k3",
+   "tests": {
+    "halo": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-07-16"
+    },
+    "xcom": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-16"
+    },
+    "print3d": {
+     "score": 92,
+     "correctness": 65,
+     "quality": 27,
+     "date": "2026-07-16"
+    },
+    "salespage": {
+     "score": 95,
+     "correctness": 70,
+     "quality": 25,
+     "date": "2026-07-16"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 83,
+     "correctness": 60,
+     "quality": 23,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 83,
+     "correctness": 60,
+     "quality": 23,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 70,
+     "correctness": 50,
+     "quality": 20,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 90.52,
+   "coverage": 9
+  },
+  {
+   "model": "Qwen: Qwen3.8 Max",
+   "id": "qwen/qwen3.8-max",
+   "tests": {
+    "xcom": {
+     "score": 70,
+     "correctness": 45,
+     "quality": 25,
+     "date": "2026-08-03"
+    },
+    "print3d": {
+     "score": 91,
+     "correctness": 68,
+     "quality": 23,
+     "date": "2026-08-03"
+    },
+    "salespage": {
+     "score": 92,
+     "correctness": 64,
+     "quality": 28,
+     "date": "2026-08-24"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "halo": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-03"
+    },
+    "drone-nyc": {
+     "score": 80,
+     "correctness": 58,
+     "quality": 22,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 94,
+     "correctness": 66,
+     "quality": 28,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 90,
+   "coverage": 9
+  },
+  {
+   "model": "inclusionAI: Ling 3.1 Flash",
+   "id": "inclusionai/ling-3.1-flash",
+   "tests": {
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-05"
+    }
+   },
+   "weighted": 90,
+   "coverage": 1
+  },
+  {
+   "model": "SpaceXAI: Grok 4.7",
+   "id": "x-ai/grok-4.7",
+   "tests": {
+    "halo": {
+     "score": 90,
+     "correctness": 64,
+     "quality": 26,
+     "date": "2026-09-21"
+    },
+    "xcom": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-09-21"
+    },
+    "print3d": {
+     "score": 90,
+     "correctness": 62,
+     "quality": 28,
+     "date": "2026-09-21"
+    },
+    "salespage": {
+     "score": 94,
+     "correctness": 65,
+     "quality": 29,
+     "date": "2026-09-21"
+    },
+    "diablo": {
+     "score": 87,
+     "correctness": 65,
+     "quality": 22,
+     "date": "2026-09-21"
+    },
+    "drone-nyc": {
+     "score": 70,
+     "correctness": 50,
+     "quality": 20,
+     "date": "2026-09-21"
+    },
+    "penguinsvg": {
+     "score": 86,
+     "correctness": 66,
+     "quality": 20,
+     "date": "2026-09-21"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-21"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-21"
+    }
+   },
+   "weighted": 89.95,
+   "coverage": 9
+  },
+  {
+   "model": "DeepSeek: DeepSeek V4.1 Flash",
+   "id": "deepseek/deepseek-v4.1-flash",
+   "tests": {
+    "halo": {
+     "score": 90,
+     "correctness": 70,
+     "quality": 20,
+     "date": "2026-09-10"
+    },
+    "xcom": {
+     "score": 86,
+     "correctness": 64,
+     "quality": 22,
+     "date": "2026-09-10"
+    },
+    "salespage": {
+     "score": 90,
+     "correctness": 68,
+     "quality": 22,
+     "date": "2026-09-10"
+    },
+    "diablo": {
+     "score": 95,
+     "correctness": 68,
+     "quality": 27,
+     "date": "2026-09-10"
+    },
+    "drone-nyc": {
+     "score": 90,
+     "correctness": 63,
+     "quality": 27,
+     "date": "2026-09-10"
+    },
+    "penguinsvg": {
+     "score": 93,
+     "correctness": 68,
+     "quality": 25,
+     "date": "2026-09-10"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-10"
+    },
+    "fake-bug": {
+     "score": 94,
+     "correctness": 65,
+     "quality": 29,
+     "date": "2026-09-10"
+    },
+    "print3d": {
+     "score": 80,
+     "correctness": 58,
+     "quality": 22,
+     "date": "2026-09-10"
+    }
+   },
+   "weighted": 89.52,
+   "coverage": 9
+  },
+  {
+   "model": "SWE-2",
+   "id": "manual/swe-2-1b7xdy",
+   "tests": {
+    "xcom": {
+     "score": 93,
+     "correctness": 67,
+     "quality": 26,
+     "date": "2026-09-11"
+    },
+    "halo": {
+     "score": 95,
+     "correctness": 70,
+     "quality": 25,
+     "date": "2026-09-11"
+    },
+    "diablo": {
+     "score": 88,
+     "correctness": 66,
+     "quality": 22,
+     "date": "2026-09-11"
+    },
+    "drone-nyc": {
+     "score": 80,
+     "correctness": 58,
+     "quality": 22,
+     "date": "2026-09-11"
+    },
+    "salespage": {
+     "score": 90,
+     "correctness": 67,
+     "quality": 23,
+     "date": "2026-09-11"
+    },
+    "penguinsvg": {
+     "score": 94,
+     "correctness": 66,
+     "quality": 28,
+     "date": "2026-09-11"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-11"
+    },
+    "datatool": {
+     "score": 88,
+     "correctness": 70,
+     "quality": 18,
+     "date": "2026-09-11"
+    },
+    "print3d": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-09-11"
+    }
+   },
+   "weighted": 89.52,
+   "coverage": 9
+  },
+  {
+   "model": "Muse Wonder",
+   "id": "meta/muse-wonder",
+   "tests": {
+    "halo": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-10-12"
+    },
+    "print3d": {
+     "score": 93,
+     "correctness": 68,
+     "quality": 25,
+     "date": "2026-10-12"
+    },
+    "salespage": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-10-12"
+    },
+    "diablo": {
+     "score": 84,
+     "correctness": 60,
+     "quality": 24,
+     "date": "2026-10-12"
+    },
+    "drone-nyc": {
+     "score": 85,
+     "correctness": 60,
+     "quality": 25,
+     "date": "2026-10-12"
+    },
+    "datatool": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-10-12"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-12"
+    },
+    "xcom": {
+     "score": 83,
+     "correctness": 58,
+     "quality": 25,
+     "date": "2026-10-12"
+    },
+    "penguinsvg": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-10-12"
+    }
+   },
+   "weighted": 89.43,
+   "coverage": 9
+  },
+  {
+   "model": "Claude Haiku 5.5",
+   "id": "anthropic/claude-haiku-5.5",
+   "tests": {
+    "halo": {
+     "score": 88,
+     "correctness": 65,
+     "quality": 23,
+     "date": "2026-10-07"
+    },
+    "xcom": {
+     "score": 86,
+     "correctness": 60,
+     "quality": 26,
+     "date": "2026-10-07"
+    },
+    "print3d": {
+     "score": 88,
+     "correctness": 66,
+     "quality": 22,
+     "date": "2026-10-07"
+    },
+    "salespage": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-10-07"
+    },
+    "drone-nyc": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-10-07"
+    },
+    "penguinsvg": {
+     "score": 83,
+     "correctness": 63,
+     "quality": 20,
+     "date": "2026-10-07"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-07"
+    },
+    "fake-bug": {
+     "score": 81,
+     "correctness": 61,
+     "quality": 20,
+     "date": "2026-10-07"
+    },
+    "diablo": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-07"
+    }
+   },
+   "weighted": 88.86,
+   "coverage": 9
+  },
+  {
+   "model": "OpenAI: GPT-6 Luna",
+   "id": "openai/gpt-6-luna",
+   "tests": {
+    "halo": {
+     "score": 87,
+     "correctness": 61,
+     "quality": 26,
+     "date": "2026-09-22"
+    },
+    "print3d": {
+     "score": 94,
+     "correctness": 68,
+     "quality": 26,
+     "date": "2026-09-22"
+    },
+    "salespage": {
+     "score": 90,
+     "correctness": 63,
+     "quality": 27,
+     "date": "2026-09-22"
+    },
+    "diablo": {
+     "score": 84,
+     "correctness": 60,
+     "quality": 24,
+     "date": "2026-09-22"
+    },
+    "drone-nyc": {
+     "score": 79,
+     "correctness": 58,
+     "quality": 21,
+     "date": "2026-09-22"
+    },
+    "penguinsvg": {
+     "score": 78,
+     "correctness": 58,
+     "quality": 20,
+     "date": "2026-09-22"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-09-22"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-22"
+    },
+    "xcom": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-22"
+    }
+   },
+   "weighted": 88.81,
+   "coverage": 9
+  },
+  {
+   "model": "Meta: Muse Spark 1.2",
+   "id": "meta/muse-spark-1.2",
+   "tests": {
+    "halo": {
+     "score": 95,
+     "correctness": 68,
+     "quality": 27,
+     "date": "2026-08-06"
+    },
+    "xcom": {
+     "score": 87,
+     "correctness": 62,
+     "quality": 25,
+     "date": "2026-08-06"
+    },
+    "print3d": {
+     "score": 95,
+     "correctness": 68,
+     "quality": 27,
+     "date": "2026-08-06"
+    },
+    "salespage": {
+     "score": 94,
+     "correctness": 66,
+     "quality": 28,
+     "date": "2026-08-06"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 73,
+     "correctness": 55,
+     "quality": 18,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 85,
+     "correctness": 62,
+     "quality": 23,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 88.33,
+   "coverage": 9
+  },
+  {
+   "model": "OpenAI: GPT-5.6 Terra",
+   "id": "openai/gpt-5.6-terra",
+   "tests": {
+    "halo": {
+     "score": 94,
+     "correctness": 67,
+     "quality": 27,
+     "date": "2026-07-31"
+    },
+    "xcom": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-07-31"
+    },
+    "print3d": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-07-31"
+    },
+    "salespage": {
+     "score": 90,
+     "correctness": 66,
+     "quality": 24,
+     "date": "2026-07-31"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 71,
+     "correctness": 52,
+     "quality": 19,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 85,
+     "correctness": 63,
+     "quality": 22,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 91,
+     "correctness": 65,
+     "quality": 26,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 88.1,
+   "coverage": 9
+  },
+  {
+   "model": "Xiaomi: MiMo V2.6 Flash",
+   "id": "xiaomi/mimo-v2.6-flash",
+   "tests": {
+    "datatool": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-09-21"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-21"
+    }
+   },
+   "weighted": 88,
+   "coverage": 2
+  },
+  {
+   "model": "Space Bunny Alpha",
+   "id": "stealth/space-bunny-alpha",
+   "tests": {
+    "datatool": {
+     "score": 87,
+     "correctness": 64,
+     "quality": 23,
+     "date": "2026-09-26"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-26"
+    }
+   },
+   "weighted": 88,
+   "coverage": 2
+  },
+  {
+   "model": "Pi: Muse Spark 1.1 (monitored)",
+   "id": "manual/pi-muse-spark-1.1-monitored-2ihasi",
+   "tests": {
+    "xcom": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-07-14"
+    },
+    "print3d": {
+     "score": 84,
+     "correctness": 61,
+     "quality": 23,
+     "date": "2026-07-14"
+    },
+    "salespage": {
+     "score": 96,
+     "correctness": 70,
+     "quality": 26,
+     "date": "2026-07-14"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-14"
+    },
+    "halo": {
+     "score": 82,
+     "correctness": 60,
+     "quality": 22,
+     "date": "2026-07-14"
+    }
+   },
+   "weighted": 87.54,
+   "coverage": 5
+  },
+  {
+   "model": "Muse Wonder Full",
+   "id": "manual/muse-wonder-full-1qy666m",
+   "tests": {
+    "halo": {
+     "score": 89,
+     "correctness": 64,
+     "quality": 25,
+     "date": "2026-10-13"
+    },
+    "xcom": {
+     "score": 65,
+     "correctness": 45,
+     "quality": 20,
+     "date": "2026-10-13"
+    },
+    "diablo": {
+     "score": 92,
+     "correctness": 64,
+     "quality": 28,
+     "date": "2026-10-13"
+    },
+    "drone-nyc": {
+     "score": 82,
+     "correctness": 60,
+     "quality": 22,
+     "date": "2026-10-13"
+    },
+    "salespage": {
+     "score": 91,
+     "correctness": 67,
+     "quality": 24,
+     "date": "2026-10-13"
+    },
+    "penguinsvg": {
+     "score": 86,
+     "correctness": 63,
+     "quality": 23,
+     "date": "2026-10-13"
+    },
+    "print3d": {
+     "score": 93,
+     "correctness": 66,
+     "quality": 27,
+     "date": "2026-10-13"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-13"
+    },
+    "fake-bug": {
+     "score": 94,
+     "correctness": 65,
+     "quality": 29,
+     "date": "2026-10-13"
+    }
+   },
+   "weighted": 87.43,
+   "coverage": 9
+  },
+  {
+   "model": "Poolside: Laguna S 2.1 (free)",
+   "id": "poolside/laguna-s-2.1:free",
+   "tests": {
+    "fake-bug": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-07-23"
+    }
+   },
+   "weighted": 87,
+   "coverage": 1
+  },
+  {
+   "model": "Thinking Machines: Inkling",
+   "id": "thinkingmachines/inkling",
+   "tests": {
+    "fake-bug": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-07-23"
+    }
+   },
+   "weighted": 87,
+   "coverage": 1
+  },
+  {
+   "model": "Meta: Muse Spark Open",
+   "id": "meta/muse-spark-open",
+   "tests": {
+    "halo": {
+     "score": 89,
+     "correctness": 64,
+     "quality": 25,
+     "date": "2026-10-15"
+    },
+    "xcom": {
+     "score": 92,
+     "correctness": 64,
+     "quality": 28,
+     "date": "2026-10-15"
+    },
+    "print3d": {
+     "score": 76,
+     "correctness": 56,
+     "quality": 20,
+     "date": "2026-10-15"
+    },
+    "salespage": {
+     "score": 93,
+     "correctness": 66,
+     "quality": 27,
+     "date": "2026-10-15"
+    },
+    "diablo": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-10-15"
+    },
+    "drone-nyc": {
+     "score": 84,
+     "correctness": 65,
+     "quality": 19,
+     "date": "2026-10-15"
+    },
+    "penguinsvg": {
+     "score": 85,
+     "correctness": 60,
+     "quality": 25,
+     "date": "2026-10-15"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-15"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-15"
+    }
+   },
+   "weighted": 86.76,
+   "coverage": 9
+  },
+  {
+   "model": "Z.ai: GLM 5.3",
+   "id": "glm-5.3",
+   "tests": {
+    "halo": {
+     "score": 98,
+     "correctness": 68,
+     "quality": 30,
+     "date": "2026-08-14"
+    },
+    "xcom": {
+     "score": 99,
+     "correctness": 69,
+     "quality": 30,
+     "date": "2026-08-14"
+    },
+    "print3d": {
+     "score": 93,
+     "correctness": 66,
+     "quality": 27,
+     "date": "2026-08-14"
+    },
+    "salespage": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-08-14"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 80,
+     "correctness": 58,
+     "quality": 22,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "drone-nyc": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-08-14"
+    },
+    "diablo": {
+     "score": 96,
+     "correctness": 68,
+     "quality": 28,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 86.62,
+   "coverage": 9
+  },
+  {
+   "model": "OpenAI: GPT-5.6 Luna",
+   "id": "openai/gpt-5.6-luna",
+   "tests": {
+    "halo": {
+     "score": 93,
+     "correctness": 70,
+     "quality": 23,
+     "date": "2026-07-19"
+    },
+    "xcom": {
+     "score": 78,
+     "correctness": 57,
+     "quality": 21,
+     "date": "2026-07-19"
+    },
+    "print3d": {
+     "score": 96,
+     "correctness": 68,
+     "quality": 28,
+     "date": "2026-07-19"
+    },
+    "salespage": {
+     "score": 83,
+     "correctness": 63,
+     "quality": 20,
+     "date": "2026-07-19"
+    },
+    "fake-bug": {
+     "score": 50,
+     "correctness": 47,
+     "quality": 3,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 70,
+     "correctness": 50,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 70,
+     "correctness": 50,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 85,
+     "correctness": 62,
+     "quality": 23,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 84.67,
+   "coverage": 9
+  },
+  {
+   "model": "Anthropic: Claude Opus 4.8",
+   "id": "anthropic/claude-opus-4.8",
+   "tests": {
+    "halo": {
+     "score": 85,
+     "correctness": 65,
+     "quality": 20,
+     "date": "2026-07-17"
+    },
+    "xcom": {
+     "score": 95,
+     "correctness": 67,
+     "quality": 28,
+     "date": "2026-07-17"
+    },
+    "salespage": {
+     "score": 91,
+     "correctness": 65,
+     "quality": 26,
+     "date": "2026-07-17"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "print3d": {
+     "score": 73,
+     "correctness": 55,
+     "quality": 18,
+     "date": "2026-07-17"
+    },
+    "drone-nyc": {
+     "score": 66,
+     "correctness": 53,
+     "quality": 13,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 75,
+     "correctness": 55,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 84,
+     "correctness": 62,
+     "quality": 22,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 83.95,
+   "coverage": 9
+  },
+  {
+   "model": "Z.ai: GLM 5.2",
+   "id": "z-ai/glm-5.2",
+   "tests": {
+    "halo": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-07-14"
+    },
+    "xcom": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-07-14"
+    },
+    "print3d": {
+     "score": 74,
+     "correctness": 56,
+     "quality": 18,
+     "date": "2026-07-14"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "salespage": {
+     "score": 95,
+     "correctness": 70,
+     "quality": 25,
+     "date": "2026-07-15"
+    },
+    "drone-nyc": {
+     "score": 68,
+     "correctness": 50,
+     "quality": 18,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 95,
+     "correctness": 70,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 49,
+     "correctness": 37,
+     "quality": 12,
+     "date": "2026-08-16"
+    }
+   },
+   "weighted": 82.67,
+   "coverage": 9
+  },
+  {
+   "model": "Qwen: Qwen3.7 Max",
+   "id": "qwen/qwen3.7-max",
+   "tests": {
+    "halo": {
+     "score": 93,
+     "correctness": 70,
+     "quality": 23,
+     "date": "2026-07-15"
+    },
+    "xcom": {
+     "score": 86,
+     "correctness": 64,
+     "quality": 22,
+     "date": "2026-07-15"
+    },
+    "print3d": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-07-15"
+    },
+    "salespage": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-15"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 4,
+     "correctness": 4,
+     "quality": 0,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 80,
+     "correctness": 60,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 79,
+     "correctness": 58,
+     "quality": 21,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 81.62,
+   "coverage": 9
+  },
+  {
+   "model": "Google: Gemini 3.7 Flash",
+   "id": "google/gemini-3.7-flash",
+   "tests": {
+    "halo": {
+     "score": 92,
+     "correctness": 67,
+     "quality": 25,
+     "date": "2026-08-13"
+    },
+    "print3d": {
+     "score": 82,
+     "correctness": 58,
+     "quality": 24,
+     "date": "2026-08-13"
+    },
+    "salespage": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-13"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "xcom": {
+     "score": 90,
+     "correctness": 68,
+     "quality": 22,
+     "date": "2026-08-13"
+    },
+    "drone-nyc": {
+     "score": 77,
+     "correctness": 57,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 72,
+     "correctness": 50,
+     "quality": 22,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 23,
+     "correctness": 19,
+     "quality": 4,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 94,
+     "correctness": 68,
+     "quality": 26,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 80.86,
+   "coverage": 9
+  },
+  {
+   "model": "xAI: Grok 4.5",
+   "id": "x-ai/grok-4.5",
+   "tests": {
+    "halo": {
+     "score": 95,
+     "correctness": 68,
+     "quality": 27,
+     "date": "2026-07-14"
+    },
+    "xcom": {
+     "score": 97,
+     "correctness": 68,
+     "quality": 29,
+     "date": "2026-07-14"
+    },
+    "print3d": {
+     "score": 64,
+     "correctness": 47,
+     "quality": 17,
+     "date": "2026-07-14"
+    },
+    "salespage": {
+     "score": 99,
+     "correctness": 70,
+     "quality": 29,
+     "date": "2026-07-14"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 67,
+     "correctness": 50,
+     "quality": 17,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 82,
+     "correctness": 60,
+     "quality": 22,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 48,
+     "correctness": 33,
+     "quality": 15,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 80,
+   "coverage": 9
+  },
+  {
+   "model": "Meta: Muse Spark 1.3",
+   "id": "meta/muse-spark-1.3",
+   "tests": {
+    "xcom": {
+     "score": 78,
+     "correctness": 55,
+     "quality": 23,
+     "date": "2026-09-02"
+    },
+    "salespage": {
+     "score": 98,
+     "correctness": 68,
+     "quality": 30,
+     "date": "2026-09-02"
+    },
+    "diablo": {
+     "score": 91,
+     "correctness": 65,
+     "quality": 26,
+     "date": "2026-09-02"
+    },
+    "drone-nyc": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-09-02"
+    },
+    "penguinsvg": {
+     "score": 83,
+     "correctness": 60,
+     "quality": 23,
+     "date": "2026-09-02"
+    },
+    "datatool": {
+     "score": 8,
+     "correctness": 8,
+     "quality": 0,
+     "date": "2026-09-02"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-09-02"
+    },
+    "halo": {
+     "score": 95,
+     "correctness": 70,
+     "quality": 25,
+     "date": "2026-09-02"
+    },
+    "print3d": {
+     "score": 82,
+     "correctness": 57,
+     "quality": 25,
+     "date": "2026-09-02"
+    }
+   },
+   "weighted": 79.48,
+   "coverage": 9
+  },
+  {
+   "model": "Step 5 Preview",
+   "id": "stepfun/step-5-preview",
+   "tests": {
+    "halo": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-08"
+    },
+    "xcom": {
+     "score": 88,
+     "correctness": 63,
+     "quality": 25,
+     "date": "2026-10-08"
+    },
+    "salespage": {
+     "score": 94,
+     "correctness": 65,
+     "quality": 29,
+     "date": "2026-10-08"
+    },
+    "diablo": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-10-08"
+    },
+    "drone-nyc": {
+     "score": 72,
+     "correctness": 50,
+     "quality": 22,
+     "date": "2026-10-08"
+    },
+    "penguinsvg": {
+     "score": 78,
+     "correctness": 58,
+     "quality": 20,
+     "date": "2026-10-08"
+    },
+    "datatool": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-10-08"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-08"
+    },
+    "print3d": {
+     "score": 35,
+     "correctness": 20,
+     "quality": 15,
+     "date": "2026-10-08"
+    }
+   },
+   "weighted": 79.43,
+   "coverage": 9
+  },
+  {
+   "model": "Qwen: Qwen3.7 Plus",
+   "id": "qwen/qwen3.7-plus",
+   "tests": {
+    "halo": {
+     "score": 86,
+     "correctness": 66,
+     "quality": 20,
+     "date": "2026-07-29"
+    },
+    "xcom": {
+     "score": 86,
+     "correctness": 65,
+     "quality": 21,
+     "date": "2026-07-29"
+    },
+    "print3d": {
+     "score": 68,
+     "correctness": 52,
+     "quality": 16,
+     "date": "2026-07-29"
+    },
+    "salespage": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-07-29"
+    },
+    "fake-bug": {
+     "score": 82,
+     "correctness": 61,
+     "quality": 21,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 51,
+     "correctness": 37,
+     "quality": 14,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 73,
+     "correctness": 55,
+     "quality": 18,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 89,
+     "correctness": 63,
+     "quality": 26,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 79.33,
+   "coverage": 9
+  },
+  {
+   "model": "MiniMax: MiniMax M3",
+   "id": "minimax/minimax-m3",
+   "tests": {
+    "halo": {
+     "score": 83,
+     "correctness": 62,
+     "quality": 21,
+     "date": "2026-07-25"
+    },
+    "xcom": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-07-25"
+    },
+    "print3d": {
+     "score": 88,
+     "correctness": 62,
+     "quality": 26,
+     "date": "2026-07-25"
+    },
+    "salespage": {
+     "score": 88,
+     "correctness": 66,
+     "quality": 22,
+     "date": "2026-07-25"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 58,
+     "correctness": 40,
+     "quality": 18,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 59,
+     "correctness": 44,
+     "quality": 15,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 77.33,
+   "coverage": 9
+  },
+  {
+   "model": "DeepSeek: DeepSeek V4 Flash 0731",
+   "id": "deepseek/deepseek-v4-flash-0731",
+   "tests": {
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "halo": {
+     "score": 73,
+     "correctness": 55,
+     "quality": 18,
+     "date": "2026-07-31"
+    },
+    "xcom": {
+     "score": 57,
+     "correctness": 40,
+     "quality": 17,
+     "date": "2026-07-31"
+    },
+    "print3d": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-07-31"
+    },
+    "salespage": {
+     "score": 75,
+     "correctness": 58,
+     "quality": 17,
+     "date": "2026-07-31"
+    },
+    "drone-nyc": {
+     "score": 67,
+     "correctness": 50,
+     "quality": 17,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 69,
+     "correctness": 52,
+     "quality": 17,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 72,
+     "correctness": 54,
+     "quality": 18,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 75.76,
+   "coverage": 9
+  },
+  {
+   "model": "Mistral Large 4",
+   "id": "mistralai/mistral-large-4-0",
+   "tests": {
+    "xcom": {
+     "score": 70,
+     "correctness": 52,
+     "quality": 18,
+     "date": "2026-10-06"
+    },
+    "diablo": {
+     "score": 88,
+     "correctness": 66,
+     "quality": 22,
+     "date": "2026-10-06"
+    },
+    "drone-nyc": {
+     "score": 76,
+     "correctness": 58,
+     "quality": 18,
+     "date": "2026-10-06"
+    },
+    "penguinsvg": {
+     "score": 78,
+     "correctness": 58,
+     "quality": 20,
+     "date": "2026-10-06"
+    },
+    "datatool": {
+     "score": 15,
+     "correctness": 14,
+     "quality": 1,
+     "date": "2026-10-06"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-10-06"
+    },
+    "salespage": {
+     "score": 95,
+     "correctness": 70,
+     "quality": 25,
+     "date": "2026-10-06"
+    },
+    "halo": {
+     "score": 64,
+     "correctness": 50,
+     "quality": 14,
+     "date": "2026-10-07"
+    },
+    "print3d": {
+     "score": 78,
+     "correctness": 56,
+     "quality": 22,
+     "date": "2026-10-07"
+    }
+   },
+   "weighted": 72.29,
+   "coverage": 9
+  },
+  {
+   "model": "Qwen: Qwen3.8 Flash",
+   "id": "qwen/qwen3.8-flash",
+   "tests": {
+    "xcom": {
+     "score": 8,
+     "correctness": 5,
+     "quality": 3,
+     "date": "2026-08-26"
+    },
+    "print3d": {
+     "score": 75,
+     "correctness": 60,
+     "quality": 15,
+     "date": "2026-08-26"
+    },
+    "salespage": {
+     "score": 86,
+     "correctness": 64,
+     "quality": 22,
+     "date": "2026-08-26"
+    },
+    "diablo": {
+     "score": 82,
+     "correctness": 64,
+     "quality": 18,
+     "date": "2026-08-26"
+    },
+    "drone-nyc": {
+     "score": 70,
+     "correctness": 50,
+     "quality": 20,
+     "date": "2026-08-26"
+    },
+    "penguinsvg": {
+     "score": 72,
+     "correctness": 55,
+     "quality": 17,
+     "date": "2026-08-26"
+    },
+    "datatool": {
+     "score": 97,
+     "correctness": 70,
+     "quality": 27,
+     "date": "2026-08-26"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-26"
+    },
+    "halo": {
+     "score": 90,
+     "correctness": 62,
+     "quality": 28,
+     "date": "2026-08-26"
+    }
+   },
+   "weighted": 71.81,
+   "coverage": 9
+  },
+  {
+   "model": "Google: Gemini 3.5 Flash",
+   "id": "google/gemini-3.5-flash",
+   "tests": {
+    "halo": {
+     "score": 78,
+     "correctness": 58,
+     "quality": 20,
+     "date": "2026-07-15"
+    },
+    "xcom": {
+     "score": 81,
+     "correctness": 58,
+     "quality": 23,
+     "date": "2026-07-15"
+    },
+    "print3d": {
+     "score": 39,
+     "correctness": 28,
+     "quality": 11,
+     "date": "2026-07-15"
+    },
+    "salespage": {
+     "score": 87,
+     "correctness": 67,
+     "quality": 20,
+     "date": "2026-07-15"
+    },
+    "fake-bug": {
+     "score": 81,
+     "correctness": 61,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 69,
+     "correctness": 51,
+     "quality": 18,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 87,
+     "correctness": 62,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 84,
+     "correctness": 63,
+     "quality": 21,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 75,
+     "correctness": 58,
+     "quality": 17,
+     "date": "2026-08-21"
+    }
+   },
+   "weighted": 71.71,
+   "coverage": 9
+  },
+  {
+   "model": "Google: Gemini 3.8 Flash",
+   "id": "google/gemini-3.8-flash",
+   "tests": {
+    "halo": {
+     "score": 80,
+     "correctness": 55,
+     "quality": 25,
+     "date": "2026-09-02"
+    },
+    "salespage": {
+     "score": 80,
+     "correctness": 60,
+     "quality": 20,
+     "date": "2026-09-02"
+    },
+    "diablo": {
+     "score": 95,
+     "correctness": 68,
+     "quality": 27,
+     "date": "2026-09-02"
+    },
+    "drone-nyc": {
+     "score": 66,
+     "correctness": 50,
+     "quality": 16,
+     "date": "2026-09-02"
+    },
+    "datatool": {
+     "score": 9,
+     "correctness": 9,
+     "quality": 0,
+     "date": "2026-09-02"
+    },
+    "fake-bug": {
+     "score": 94,
+     "correctness": 65,
+     "quality": 29,
+     "date": "2026-09-02"
+    },
+    "xcom": {
+     "score": 65,
+     "correctness": 43,
+     "quality": 22,
+     "date": "2026-09-02"
+    },
+    "penguinsvg": {
+     "score": 71,
+     "correctness": 50,
+     "quality": 21,
+     "date": "2026-09-02"
+    },
+    "print3d": {
+     "score": 48,
+     "correctness": 30,
+     "quality": 18,
+     "date": "2026-09-02"
+    }
+   },
+   "weighted": 66.05,
+   "coverage": 9
+  },
+  {
+   "model": "Google: Gemini 3.1 Pro Preview",
+   "id": "google/gemini-3.1-pro-preview",
+   "tests": {
+    "xcom": {
+     "score": 28,
+     "correctness": 20,
+     "quality": 8,
+     "date": "2026-07-15"
+    },
+    "print3d": {
+     "score": 79,
+     "correctness": 55,
+     "quality": 24,
+     "date": "2026-07-15"
+    },
+    "salespage": {
+     "score": 76,
+     "correctness": 58,
+     "quality": 18,
+     "date": "2026-07-15"
+    },
+    "fake-bug": {
+     "score": 81,
+     "correctness": 61,
+     "quality": 20,
+     "date": "2026-08-14"
+    },
+    "halo": {
+     "score": 58,
+     "correctness": 45,
+     "quality": 13,
+     "date": "2026-07-15"
+    },
+    "diablo": {
+     "score": 51,
+     "correctness": 36,
+     "quality": 15,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 72,
+     "correctness": 53,
+     "quality": 19,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 82,
+     "correctness": 60,
+     "quality": 22,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    }
+   },
+   "weighted": 66,
+   "coverage": 9
+  },
+  {
+   "model": "Tencent: Hy4 preview",
+   "id": "tencent/hy4-preview",
+   "tests": {
+    "halo": {
+     "score": 70,
+     "correctness": 55,
+     "quality": 15,
+     "date": "2026-08-29"
+    },
+    "xcom": {
+     "score": 61,
+     "correctness": 42,
+     "quality": 19,
+     "date": "2026-08-29"
+    },
+    "salespage": {
+     "score": 62,
+     "correctness": 50,
+     "quality": 12,
+     "date": "2026-08-29"
+    },
+    "drone-nyc": {
+     "score": 72,
+     "correctness": 49,
+     "quality": 23,
+     "date": "2026-08-29"
+    },
+    "penguinsvg": {
+     "score": 86,
+     "correctness": 60,
+     "quality": 26,
+     "date": "2026-08-29"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-29"
+    },
+    "print3d": {
+     "score": 35,
+     "correctness": 20,
+     "quality": 15,
+     "date": "2026-08-29"
+    },
+    "datatool": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-08-31"
+    },
+    "diablo": {
+     "score": 41,
+     "correctness": 28,
+     "quality": 13,
+     "date": "2026-08-29"
+    }
+   },
+   "weighted": 61.14,
+   "coverage": 9
+  },
+  {
+   "model": "DeepSeek: DeepSeek V4 Pro 0813",
+   "id": "deepseek/deepseek-v4-pro-0813",
+   "tests": {
+    "fake-bug": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-08-13"
+    },
+    "halo": {
+     "score": 52,
+     "correctness": 35,
+     "quality": 17,
+     "date": "2026-08-13"
+    },
+    "xcom": {
+     "score": 67,
+     "correctness": 50,
+     "quality": 17,
+     "date": "2026-08-13"
+    },
+    "print3d": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-08-13"
+    },
+    "salespage": {
+     "score": 77,
+     "correctness": 62,
+     "quality": 15,
+     "date": "2026-08-13"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    },
+    "diablo": {
+     "score": 48,
+     "correctness": 40,
+     "quality": 8,
+     "date": "2026-08-25"
+    },
+    "drone-nyc": {
+     "score": 64,
+     "correctness": 45,
+     "quality": 19,
+     "date": "2026-08-25"
+    },
+    "penguinsvg": {
+     "score": 70,
+     "correctness": 52,
+     "quality": 18,
+     "date": "2026-08-25"
+    }
+   },
+   "weighted": 54.29,
+   "coverage": 9
+  },
+  {
+   "model": "Anthropic: Claude Sonnet 5",
+   "id": "anthropic/claude-sonnet-5",
+   "tests": {
+    "halo": {
+     "score": 12,
+     "correctness": 10,
+     "quality": 2,
+     "date": "2026-07-15"
+    },
+    "print3d": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-07-15"
+    },
+    "salespage": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-07-15"
+    },
+    "fake-bug": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-07-15"
+    },
+    "xcom": {
+     "score": 85,
+     "correctness": 60,
+     "quality": 25,
+     "date": "2026-07-15"
+    },
+    "datatool": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-19"
+    }
+   },
+   "weighted": 49.47,
+   "coverage": 6
+  },
+  {
+   "model": "Gemini 3.5 Flash-Lite",
+   "id": "manual/gemini-3.5-flash-lite-1ezo7ss",
+   "tests": {
+    "halo": {
+     "score": 82,
+     "correctness": 62,
+     "quality": 20,
+     "date": "2026-07-21"
+    },
+    "xcom": {
+     "score": 5,
+     "correctness": 2,
+     "quality": 3,
+     "date": "2026-07-21"
+    },
+    "print3d": {
+     "score": 26,
+     "correctness": 14,
+     "quality": 12,
+     "date": "2026-07-21"
+    },
+    "salespage": {
+     "score": 87,
+     "correctness": 66,
+     "quality": 21,
+     "date": "2026-07-21"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-21"
+    }
+   },
+   "weighted": 49.15,
+   "coverage": 5
+  },
+  {
+   "model": "meta/muse-glimmer-30b/muse-glimmer-30b-kquant-dynamic.gguf",
+   "id": "meta/muse-glimmer-30b/muse-glimmer-30b-kquant-dynamic.gguf",
+   "tests": {
+    "halo": {
+     "score": 38,
+     "correctness": 28,
+     "quality": 10,
+     "date": "2026-08-10"
+    },
+    "xcom": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-08-10"
+    },
+    "print3d": {
+     "score": 62,
+     "correctness": 45,
+     "quality": 17,
+     "date": "2026-08-10"
+    },
+    "salespage": {
+     "score": 82,
+     "correctness": 60,
+     "quality": 22,
+     "date": "2026-08-10"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-08-10"
+    }
+   },
+   "weighted": 48.15,
+   "coverage": 5
+  },
+  {
+   "model": "MoonshotAI: Kimi K2.7 Code",
+   "id": "moonshotai/kimi-k2.7-code",
+   "tests": {
+    "halo": {
+     "score": 67,
+     "correctness": 50,
+     "quality": 17,
+     "date": "2026-07-15"
+    },
+    "xcom": {
+     "score": 19,
+     "correctness": 15,
+     "quality": 4,
+     "date": "2026-07-15"
+    },
+    "print3d": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-07-15"
+    },
+    "salespage": {
+     "score": 89,
+     "correctness": 65,
+     "quality": 24,
+     "date": "2026-07-15"
+    },
+    "fake-bug": {
+     "score": 90,
+     "correctness": 65,
+     "quality": 25,
+     "date": "2026-08-14"
+    },
+    "diablo": {
+     "score": 53,
+     "correctness": 36,
+     "quality": 17,
+     "date": "2026-08-14"
+    },
+    "drone-nyc": {
+     "score": 42,
+     "correctness": 26,
+     "quality": 16,
+     "date": "2026-08-14"
+    },
+    "penguinsvg": {
+     "score": 51,
+     "correctness": 35,
+     "quality": 16,
+     "date": "2026-08-14"
+    },
+    "datatool": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-08-19"
+    }
+   },
+   "weighted": 47.33,
+   "coverage": 9
+  },
+  {
+   "model": "Poolside: Laguna S 2.1",
+   "id": "poolside/laguna-s-2.1",
+   "tests": {
+    "fake-bug": {
+     "score": 41,
+     "correctness": 35,
+     "quality": 6,
+     "date": "2026-07-22"
+    }
+   },
+   "weighted": 41,
+   "coverage": 1
+  },
+  {
+   "model": "nvidia/nemotron-3-super",
+   "id": "nvidia/nemotron-3-super",
+   "tests": {
+    "fake-bug": {
+     "score": 41,
+     "correctness": 35,
+     "quality": 6,
+     "date": "2026-08-01"
+    }
+   },
+   "weighted": 41,
+   "coverage": 1
+  },
+  {
+   "model": "qwen/qwen3.6-35b-a3b",
+   "id": "qwen/qwen3.6-35b-a3b",
+   "tests": {
+    "halo": {
+     "score": 8,
+     "correctness": 7,
+     "quality": 1,
+     "date": "2026-07-14"
+    },
+    "xcom": {
+     "score": 72,
+     "correctness": 52,
+     "quality": 20,
+     "date": "2026-07-14"
+    },
+    "print3d": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-07-14"
+    },
+    "salespage": {
+     "score": 98,
+     "correctness": 70,
+     "quality": 28,
+     "date": "2026-07-14"
+    },
+    "fake-bug": {
+     "score": 50,
+     "correctness": 35,
+     "quality": 15,
+     "date": "2026-07-14"
+    }
+   },
+   "weighted": 37.38,
+   "coverage": 5
+  },
+  {
+   "model": "Google: Gemini 3 Flash Preview",
+   "id": "google/gemini-3-flash-preview",
+   "tests": {
+    "halo": {
+     "score": 18,
+     "correctness": 10,
+     "quality": 8,
+     "date": "2026-07-28"
+    },
+    "xcom": {
+     "score": 17,
+     "correctness": 10,
+     "quality": 7,
+     "date": "2026-07-28"
+    },
+    "print3d": {
+     "score": 8,
+     "correctness": 5,
+     "quality": 3,
+     "date": "2026-07-28"
+    },
+    "salespage": {
+     "score": 74,
+     "correctness": 56,
+     "quality": 18,
+     "date": "2026-07-28"
+    },
+    "fake-bug": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-07-28"
+    },
+    "datatool": {
+     "score": 87,
+     "correctness": 63,
+     "quality": 24,
+     "date": "2026-08-19"
+    }
+   },
+   "weighted": 36.4,
+   "coverage": 6
+  },
+  {
+   "model": "VOID Muse Spark 1.1 (subagent)",
+   "id": "manual/pi-muse-spark-1.1",
+   "tests": {
+    "fake-bug": {
+     "score": 30,
+     "correctness": 0,
+     "quality": 30,
+     "date": "2026-07-14"
+    }
+   },
+   "weighted": 30,
+   "coverage": 1
+  },
+  {
+   "model": "qwen/qwen3.5-9b",
+   "id": "qwen/qwen3.5-9b",
+   "tests": {
+    "halo": {
+     "score": 14,
+     "correctness": 10,
+     "quality": 4,
+     "date": "2026-07-15"
+    },
+    "xcom": {
+     "score": 4,
+     "correctness": 3,
+     "quality": 1,
+     "date": "2026-07-15"
+    },
+    "print3d": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-07-15"
+    },
+    "salespage": {
+     "score": 73,
+     "correctness": 57,
+     "quality": 16,
+     "date": "2026-07-15"
+    },
+    "fake-bug": {
+     "score": 100,
+     "correctness": 70,
+     "quality": 30,
+     "date": "2026-07-15"
+    }
+   },
+   "weighted": 23.08,
+   "coverage": 5
+  },
+  {
+   "model": "NVIDIA: Nemotron 3.5 Lightning (free)",
+   "id": "nvidia/nemotron-3.5-lightning:free",
+   "tests": {
+    "halo": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-08-11"
+    },
+    "xcom": {
+     "score": 0,
+     "correctness": 0,
+     "quality": 0,
+     "date": "2026-08-11"
+    }
+   },
+   "weighted": 0,
+   "coverage": 2
+  }
+ ]
+}

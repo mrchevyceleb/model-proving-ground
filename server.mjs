@@ -16,6 +16,9 @@ import { finalizeAutoScore } from "./reasoning-grader.mjs";
 import { holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
 import { initSupabaseSync } from "./supabase-sync.mjs";
 import { handleArena, startArtifactServer, stopAllLaunches } from "./arena/server.mjs";
+import { ARENA_ROOT } from "./arena/core.mjs";
+import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
+import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
@@ -355,7 +358,7 @@ function legacySlug(value){
   return `${slug}-${hash.toString(36)}`;
 }
 function migrateLegacyResults(){
-  const aliases=new Map(TESTS.flatMap(test=>[[test.name,test.id],[test.shortName,test.id]]));
+  const aliases=new Map(Object.values(TEST_BY_ID).flatMap(test=>[[test.name,test.id],[test.shortName,test.id]]));
   for(const[name,id]of Object.entries({
     "Halo clone":"halo","XCOM clone":"xcom","3D-printable model":"print3d",
     "Fake-bug triage":"fake-bug"
@@ -493,9 +496,16 @@ function cleanHtmlArtifact(raw){
 const THREE_JS_MODULE_CDN=THREE_JS_CDN.replace(/build\/three\.min\.js$/i,"build/three.module.js");
 // Artifact iframe only. Three.js CDN scripts, no network APIs.
 const ARTIFACT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: ${THREE_JS_CDN} ${THREE_JS_MODULE_CDN}; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'`;
+// V3 one-shot builds pick their own libraries, still with no network APIs and no remote images.
+const ONESHOT_CDNS="https://cdn.jsdelivr.net https://unpkg.com https://esm.sh";
+const ONESHOT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src blob:; style-src 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src data: blob:; media-src data: blob:; font-src data: https://fonts.gstatic.com; connect-src 'none'; base-uri 'none'; form-action 'none'`;
 // Trusted /play shell. Must not inherit the artifact's connect-src 'none' or
 // Cursor/Edge tooling (ws://localhost:3777) and WebGL compositing go black.
 const PLAY_WRAPPER_CSP=`default-src 'none'; script-src 'unsafe-inline' blob: ${THREE_JS_CDN} ${THREE_JS_MODULE_CDN}; style-src 'unsafe-inline'; frame-src *; img-src data: blob:; worker-src blob:; connect-src *; base-uri 'none'`;
+// Render pages are served from a local file server, so 'self' covers the model's own files.
+const ONESHOT_RENDER_CSP=`default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+// srcdoc inherits the wrapper's policy, so it has to allow what ONESHOT_CSP allows.
+const ONESHOT_PLAY_WRAPPER_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; style-src 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; frame-src *; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src *; base-uri 'none'`;
 // Diagnostic hook (keep literally in sync with `hook` in tester.html injectSandbox).
 // On the standalone /play page it also renders a visible THREE \u2713/\u2717 status pill.
 const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
@@ -636,7 +646,8 @@ function playableHtmlDocument(raw,testId,{droneSpeed=1}={}){
     error.status=409;
     throw error;
   }
-  const cspMeta=`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
+  const oneShot=TEST_BY_ID[testId]?.tier==="oneshot";
+  const cspMeta=`<meta http-equiv="Content-Security-Policy" content="${oneShot?ONESHOT_CSP:ARTIFACT_CSP}">`;
   const bannerHint=testId==="xcom"?" · left-click amber tiles / hostiles · right-drag orbits"
     :testId==="diablo"?" · click to move and attack"
     :(testId==="halo"||testId==="drone-nyc")?" · click the page to capture mouse"
@@ -665,9 +676,9 @@ function playableHtmlDocument(raw,testId,{droneSpeed=1}={}){
   else html+=playbackChrome;
   return html;
 }
-function standalonePlayerDocument(artifact,title="Generated benchmark artifact"){
+function standalonePlayerDocument(artifact,title="Generated benchmark artifact",{allowDownloads=false}={}){
   const srcdoc=String(artifact||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="allow-scripts allow-pointer-lock" allow="fullscreen" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe></body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}" allow="fullscreen" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe></body></html>`;
 }
 
 const activeArtifactSmokeChildren=new Set();
@@ -1067,7 +1078,7 @@ function loadPersistedJob(id){
     cancelRequested:row.status==="cancelling",items
   };
 }
-const VALID_REASONING_LEVELS=new Set(["none","minimal","low","medium","high","xhigh"]);
+const VALID_REASONING_LEVELS=new Set(["none","minimal","low","medium","high","xhigh","max"]);
 function normalizeReasoningLevel(level){
   if(level==null||level==="") return null;
   const value=String(level).trim().toLowerCase();
@@ -1734,30 +1745,32 @@ async function runSimpleTest(model, test, onProgress, jobId=null){
   }
 }
 
-function agentChildEnv(source){
+function agentChildEnv(...sources){
   const env={};
   for(const key of ["PATH","Path","PATHEXT","SystemRoot","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","HOME","USERPROFILE","LANG","LC_ALL","NODE_NO_WARNINGS"]){
     if(process.env[key]!=null)env[key]=process.env[key];
   }
-  const prov=providerFor(source);
-  // Only expose the credential the selected provider needs, so an LM Studio child
-  // never receives the Qwen or OpenRouter key.
-  if(prov.id==="openrouter") env.OPENROUTER_API_KEY=OPENROUTER_KEY;
-  else if(prov.id==="qwen"){ env.QWEN_API_KEY=QWEN_KEY; env.QWEN_BASE_URL=QWEN_API_BASE; }
-  else if(prov.id==="zai"){ env.Z_AI_API_KEY=ZAI_KEY; env.ZAI_BASE_URL=ZAI_API_BASE; }
-  else if(prov.id==="xai"){ env.GROK_API_KEY=XAI_KEY; env.XAI_BASE_URL=XAI_API_BASE; }
-  else if(prov.id==="google"){ env.GOOGLE_API_KEY=GOOGLE_KEY; env.GOOGLE_API_BASE=GOOGLE_API_BASE; }
+  for(const source of sources){
+    const prov=providerFor(source);
+    // Only expose the credential the selected provider needs, so an LM Studio child
+    // never receives the Qwen or OpenRouter key.
+    if(prov.id==="openrouter") env.OPENROUTER_API_KEY=OPENROUTER_KEY;
+    else if(prov.id==="qwen"){ env.QWEN_API_KEY=QWEN_KEY; env.QWEN_BASE_URL=QWEN_API_BASE; }
+    else if(prov.id==="zai"){ env.Z_AI_API_KEY=ZAI_KEY; env.ZAI_BASE_URL=ZAI_API_BASE; }
+    else if(prov.id==="xai"){ env.GROK_API_KEY=XAI_KEY; env.XAI_BASE_URL=XAI_API_BASE; }
+    else if(prov.id==="google"){ env.GOOGLE_API_KEY=GOOGLE_KEY; env.GOOGLE_API_BASE=GOOGLE_API_BASE; }
+  }
   return env;
 }
-function runAgentTest(model, test, onProgress, jobId=null){
+function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extraSources=[], timeoutMs=AGENT_TEST_TIMEOUT_MS }={}){
   return new Promise((resolve, reject)=>{
     const started=Date.now();
     const prov=providerFor(model.source);
     const endpoint=`${prov.base}/chat/completions`;
-    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", providerModelId(model, prov), "--endpoint", endpoint, "--source", prov.id, "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[])];
+    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", providerModelId(model, prov), "--endpoint", endpoint, "--source", prov.id, "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[]), ...extraArgs];
     const child=spawn(process.execPath,args,{
       cwd:__dirname,
-      env:agentChildEnv(model.source),
+      env:agentChildEnv(model.source,...extraSources),
       windowsHide:true,
       stdio:["ignore","pipe","pipe"]
     });
@@ -1769,8 +1782,8 @@ function runAgentTest(model, test, onProgress, jobId=null){
       child.kill();
       release();
       settled=true;
-      reject(new Error(`Agent test timed out after ${Math.round(AGENT_TEST_TIMEOUT_MS/60000)} minutes`));
-    },AGENT_TEST_TIMEOUT_MS);
+      reject(new Error(`Agent test timed out after ${Math.round(timeoutMs/60000)} minutes`));
+    },timeoutMs);
     const consume=(chunk,isError=false)=>{
       const text=chunk.toString();
       if(isError) stderr=(stderr+text).slice(-200_000);
@@ -1798,7 +1811,8 @@ function runAgentTest(model, test, onProgress, jobId=null){
       settled=true; clearTimeout(timeout);
       const match=[...output.matchAll(/PG_RESULT_JSON:(\{.*\})\s*$/gm)].at(-1);
       if(code!==0 || !match){
-        reject(new Error(`Agent runner exited ${code}. ${(stderr || output).slice(-1000)}`));
+        const reason=extraArgs.length&&match?JSON.parse(match[1]).error:null;
+        reject(new Error(reason||`Agent runner exited ${code}. ${(stderr || output).slice(-1000)}`));
         return;
       }
       let result;
@@ -1811,6 +1825,130 @@ function runAgentTest(model, test, onProgress, jobId=null){
         correctness:Number(result.correctness || 0),
         metadata:result
       });
+    });
+  });
+}
+
+// V3 one-shot: the runner handles retries and resume, this adds the routes and the render.
+// Outside the repo and user profile on purpose: Claude Code walks parent folders for
+// CLAUDE.md and skills, and a subscription run must not pick those up.
+const ONESHOT_ROOT=path.resolve(process.env.PG_ONESHOT_DIR||path.join(ARENA_ROOT,"v3"));
+const ONESHOT_BACKSTOP_MS=Math.max(60_000,Number(process.env.PG_ONESHOT_BACKSTOP_MS||4*60*60_000));
+const RENDER_TIMEOUT_MS=Math.max(60_000,Number(process.env.PG_RENDER_TIMEOUT_MS||45*60_000));
+const oneShotDir=resultId=>path.join(ONESHOT_ROOT,`r${Number(resultId)}`);
+function oneShotFallback(model,prov){
+  const id=String(model.openrouter_id||"");
+  if(prov.id==="openrouter"){
+    if(id.startsWith("x-ai/")&&XAI_KEY) return providerFor("xai");
+    if(id.startsWith("google/")&&GOOGLE_KEY) return providerFor("google");
+    return null;
+  }
+  return prov.id!=="lm-studio"&&OPENROUTER_KEY&&id.includes("/")?providerFor("openrouter"):null;
+}
+// Top levels differ by model (max, xhigh or high) and OpenRouter's labels can differ from the
+// vendor's, so read the real ones. Picking xhigh or max in the roster means "as far as it goes".
+const EFFORT_RANK=["none","minimal","low","medium","high","xhigh","max"];
+let openRouterModels=null;
+async function openRouterCatalog(){
+  if(openRouterModels&&Date.now()-openRouterModels.at<10*60_000) return openRouterModels.byId;
+  try{
+    const response=await fetch(`${OPENROUTER_API}/models`,{signal:AbortSignal.timeout(15_000)});
+    const {data}=await response.json();
+    openRouterModels={at:Date.now(),byId:new Map(data.map(entry=>[entry.id,entry]))};
+    return openRouterModels.byId;
+  }catch{return openRouterModels?.byId||new Map()}
+}
+async function oneShotLimits(model){
+  const level=model.reasoning_level;
+  if(providerFor(model.source).id!=="openrouter") return {reasoning:level,maxTokens:null};
+  const catalog=await openRouterCatalog();
+  const id=String(model.openrouter_id||"");
+  const entry=catalog.get(id)||catalog.get(id.split(":")[0]);
+  const top=[...(entry?.reasoning?.supported_efforts||[])].sort((a,b)=>EFFORT_RANK.indexOf(b)-EFFORT_RANK.indexOf(a))[0];
+  const wantsTop=level==="xhigh"||level==="max";
+  return {reasoning:wantsTop?(top||"xhigh"):level,maxTokens:entry?.top_provider?.max_completion_tokens||null};
+}
+async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStopping){
+  const started=Date.now();
+  const runDir=oneShotDir(resultId);
+  const runKey=String(db.prepare("SELECT created FROM results WHERE id=?").get(resultId)?.created??"");
+  const limits=await oneShotLimits(baseModel);
+  const model={...baseModel,reasoning_level:limits.reasoning};
+  updateResultStatus(resultId,{reasoning_level:limits.reasoning});
+  const route=subscriptionRoute(baseModel);
+  let viaPlan=null,planError=null;
+  if(route){
+    try{
+      viaPlan=await runSubscriptionTest({route,test,effort:limits.reasoning||"high",runDir,runKey,onProgress,isStopping,
+        trackChild:child=>{if(jobId) trackAgentChild(jobId,child);return()=>{if(jobId) untrackAgentChild(jobId,child)}}});
+    }catch(error){
+      if(error.modelFailure||isStopping()) throw error;
+      // Plan expired or out of quota: start clean on the API so the video still happens.
+      planError=String(error.message||error).slice(0,300);
+      for(const name of ["work","session","cli.json"]) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
+    }
+  }
+  if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started);
+  const fallback=oneShotFallback(model,providerFor(model.source));
+  const result=await runAgentTest(model,test,onProgress,jobId,{
+    timeoutMs:ONESHOT_BACKSTOP_MS+10*60_000,
+    extraSources:fallback?[fallback.id]:[],
+    extraArgs:["--run-dir",runDir,"--run-key",runKey,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
+  });
+  const output=fs.readFileSync(result.metadata.outputPath,"utf8");
+  return finishOneShot({...result,output,correctness:null,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started);
+}
+async function finishOneShot(result,test,runDir,jobId,onProgress,started){
+  let metadata=result.metadata;
+  if(test.render==="hyperframes"){
+    onProgress({phase:"rendering",elapsedMs:Date.now()-started});
+    metadata={...metadata,...await queueRender(()=>renderTrailer(runDir,test,jobId))};
+  }
+  return {...result,metadata,durationMs:Date.now()-started};
+}
+let renderQueue=Promise.resolve();
+function queueRender(task){
+  const run=renderQueue.then(task,task);
+  renderQueue=run.catch(()=>{});
+  return run;
+}
+// A failed render is the model's result, not a harness error: it keeps its source and the
+// error shows in the viewer. The music goes in here so no model has to place it.
+function renderTrailer(runDir,test,jobId){
+  const source=path.join(runDir,"work"),dest=path.join(runDir,"render"),out=path.join(runDir,"trailer.mp4");
+  fs.rmSync(dest,{recursive:true,force:true});fs.rmSync(out,{force:true});
+  fs.cpSync(source,dest,{recursive:true});
+  fs.copyFileSync(path.join(__dirname,"fixtures","v3",test.id,test.music),path.join(dest,"pg-music.mp3"));
+  const entry=path.join(dest,"index.html");
+  const html=fs.readFileSync(entry,"utf8");
+  const audio=`<audio id="pg-music" class="clip" src="pg-music.mp3" data-start="0" data-duration="45" data-track-index="90" data-volume="1"></audio>`;
+  const rooted=html.replace(/<[a-z]+\b[^>]*\bdata-composition-id\b[^>]*>/i,match=>match+audio);
+  if(rooted===html) return Promise.resolve({renderError:"index.html has no composition root"});
+  // Model code runs in a real browser here, so it gets the same no-network policy as the viewer.
+  const csp=`<meta http-equiv="Content-Security-Policy" content="${ONESHOT_RENDER_CSP}">`;
+  const withCsp=doc=>/<head[^>]*>/i.test(doc)?doc.replace(/<head[^>]*>/i,match=>match+csp):csp+doc;
+  fs.writeFileSync(entry,withCsp(rooted));
+  // Other pages get it too, or a navigation could leave the policy behind. Files that open
+  // with <template> are sub-compositions, which only ever run inside the entry page.
+  for(const {path:file} of listWorkspaceFiles(dest)){
+    const full=path.join(dest,file);
+    if(full===entry||!/\.html?$/i.test(file)) continue;
+    const doc=fs.readFileSync(full,"utf8");
+    if(!/^\s*<template\b/i.test(doc)) fs.writeFileSync(full,withCsp(doc));
+  }
+  const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/KEY|TOKEN|SECRET/i.test(name)));
+  return new Promise(resolve=>{
+    const child=spawn("npx",["hyperframes","render",".","-o",JSON.stringify(out),"--fps","30","--quality","standard","--quiet"],{cwd:dest,env,shell:true,windowsHide:true,stdio:["ignore","pipe","pipe"]});
+    if(jobId) trackAgentChild(jobId,child);
+    let log="";
+    const consume=chunk=>{log=(log+chunk).slice(-4000)};
+    child.stdout.on("data",consume);child.stderr.on("data",consume);
+    const timer=setTimeout(()=>terminateProcessTree(child),RENDER_TIMEOUT_MS);
+    const finish=fields=>{clearTimeout(timer);if(jobId) untrackAgentChild(jobId,child);resolve(fields)};
+    child.on("error",error=>finish({renderError:String(error.message||error)}));
+    child.on("close",code=>{
+      if(code!==0||!fs.existsSync(out)) return finish({renderError:`Render failed (exit ${code}). ${log.slice(-1200)}`});
+      finish({video:{bytes:fs.statSync(out).size}});
     });
   });
 }
@@ -1865,7 +2003,9 @@ async function runJobItem(job,item){
     let result;
     while(true){
       try{
-        result=item.test.tier==="agent"
+        result=item.test.tier==="oneshot"
+          ?await runOneShotTest(item.model,item.test,onProgress,job.id,item.resultId,()=>job.cancelRequested||shuttingDown)
+          :item.test.tier==="agent"
           ?await runAgentTest(item.model,item.test,onProgress,job.id)
           :await runSimpleTest(item.model,item.test,onProgress,job.id);
         break;
@@ -1873,7 +2013,7 @@ async function runJobItem(job,item){
         // Whole-test auto-retry ONLY for provider-class failures (5xx, network drop,
         // overloaded backend, rate limit). Model-side failures and our own timeout
         // aborts are real results and must never be retried.
-        if(job.cancelRequested||shuttingDown)throw error;
+        if(job.cancelRequested||shuttingDown||item.test.tier==="oneshot")throw error;
         if(!TEST_AUTO_RETRIES||autoRetries>=TEST_AUTO_RETRIES||!isRetryableProviderError(error))throw error;
         autoRetries++;
         onProgress({phase:"provider-retry",elapsedMs:Date.now()-item.started,autoRetry:autoRetries,providerError:String(error.message||error).slice(0,140)});
@@ -2030,7 +2170,7 @@ async function handleApi(req,res,url){
       // private holdout season is active, the reasoning prompts are overridden
       // here too so the viewer shows the literal bytes actually sent.
       const blueprints = {};
-      for(const test of TESTS){
+      for(const test of Object.values(TEST_BY_ID)){
         const bp = buildPromptBlueprint(test.id);
 
         blueprints[test.id] = bp;
@@ -2181,7 +2321,7 @@ async function handleApi(req,res,url){
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
       const source=["lm-studio","manual","qwen","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
-      const VALID_REASONING=["none","minimal","low","medium","high","xhigh"];
+      const VALID_REASONING=["none","minimal","low","medium","high","xhigh","max"];
       const reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       const hasTags=body.tags!==undefined;
       const tags=hasTags?normalizeTags(body.tags):[];
@@ -2234,7 +2374,7 @@ async function handleApi(req,res,url){
       if(body.color!=null){ updates.push("color=?"); values.push(String(body.color).slice(0,20)); }
       if(body.sortOrder!=null){ updates.push("sort_order=?"); values.push(clampInt(body.sortOrder,0,10000)); }
       if(body.reasoningLevel!==undefined){
-        const VALID=["none","minimal","low","medium","high","xhigh"];
+        const VALID=["none","minimal","low","medium","high","xhigh","max"];
         const level=VALID.includes(body.reasoningLevel)?body.reasoningLevel:null;
         updates.push("reasoning_level=?"); values.push(level);
       }
@@ -2366,6 +2506,18 @@ async function handleApi(req,res,url){
       res.writeHead(200,{"Content-Type":"model/stl","Content-Length":stl.length,"Content-Disposition":`attachment; filename="${filename}"`,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
       return res.end(stl);
     }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
+    if(match && req.method==="GET"){
+      const file=path.join(oneShotDir(match[1]),"trailer.mp4");
+      if(!fs.existsSync(file)) return sendJson(res,404,{ error:"This result has no rendered video" });
+      const size=fs.statSync(file).size;
+      const range=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range||"");
+      const start=range?(range[1]?Number(range[1]):Math.max(0,size-Number(range[2]))):0;
+      const end=range&&range[1]&&range[2]?Math.min(Number(range[2]),size-1):size-1;
+      if(start>end||start>=size){res.writeHead(416,{"Content-Range":`bytes */${size}`});return res.end()}
+      res.writeHead(range?206:200,{"Content-Type":"video/mp4","Content-Length":end-start+1,"Accept-Ranges":"bytes",...(range?{"Content-Range":`bytes ${start}-${end}/${size}`}:{}),"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
+      return fs.createReadStream(file,{start,end}).pipe(res);
+    }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/play$/);
     if(match && req.method==="GET"){
       // Full-tab player uses a trusted wrapper plus an opaque-origin sandboxed
@@ -2379,12 +2531,12 @@ async function handleApi(req,res,url){
       const rubric=parseJson(row.rubric_json,{})||{};
       const droneSpeed=row.test_id==="drone-nyc"&&(rubric.artifactPreflight?.ok||rubric.videoReady)?1:2.5;
       const artifact=playableHtmlDocument(row.output,row.test_id,{droneSpeed});
-      const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`);
+      const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,{allowDownloads:Boolean(test.allowDownloads)});
       const body=Buffer.from(html,"utf8");
       res.writeHead(200,{
         "Content-Type":"text/html; charset=utf-8",
         "Content-Length":body.length,
-        "Content-Security-Policy":PLAY_WRAPPER_CSP,
+        "Content-Security-Policy":test.tier==="oneshot"?ONESHOT_PLAY_WRAPPER_CSP:PLAY_WRAPPER_CSP,
         "Cache-Control":"no-store",
         "X-Content-Type-Options":"nosniff",
         "Referrer-Policy":"no-referrer"
@@ -2430,7 +2582,7 @@ async function handleApi(req,res,url){
       // One run per test, always. buildRuns in the request body is ignored.
       const reasoningOverride=body.reasoningLevel===undefined?undefined:body.reasoningLevel;
       if(reasoningOverride!==undefined && reasoningOverride!==null && reasoningOverride!=="" && !normalizeReasoningLevel(reasoningOverride)){
-        return sendJson(res,400,{ error:"Invalid reasoningLevel. Use none|minimal|low|medium|high|xhigh or empty for default." });
+        return sendJson(res,400,{ error:"Invalid reasoningLevel. Use none|minimal|low|medium|high|xhigh|max or empty for default." });
       }
       const job=createPersistedJob(models,tests,reasoningOverride);
       jobs.set(job.id,job);jobQueue.push(job);processQueue();

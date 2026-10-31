@@ -11,7 +11,7 @@
     "make-holdouts": "node scripts/make-holdouts.mjs",
     "test": "node --experimental-sqlite --test tests/*.test.mjs",
     "test:ui": "playwright test",
-    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check sandbox-evaluator.mjs && node --check benchmark-config.mjs && node --check scripts/mpg-bench.mjs && node --check scripts/mpg-drive.mjs && node --check scripts/artifact-smoke.mjs && node --check arena/run.mjs && node --check arena/job.mjs && node --check arena/core.mjs && node --check arena/router.mjs && node --check arena/server.mjs && node --check arena/tests.mjs && node --check arena/manage.mjs",
+    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check sandbox-evaluator.mjs && node --check benchmark-config.mjs && node --check oneshot-bundle.mjs && node --check oneshot-cli.mjs && node --check scripts/mpg-bench.mjs && node --check scripts/mpg-drive.mjs && node --check scripts/artifact-smoke.mjs && node --check arena/run.mjs && node --check arena/job.mjs && node --check arena/core.mjs && node --check arena/router.mjs && node --check arena/server.mjs && node --check arena/tests.mjs && node --check arena/manage.mjs",
     "arena": "node arena/run.mjs"
   },
   "engines": {
