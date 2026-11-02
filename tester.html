@@ -345,6 +345,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .catalog-search{padding:16px 20px 10px;display:flex;gap:8px}
 .catalog-search input{flex:1;border:1px solid var(--line-bright);background:#100f16;color:var(--ink);border-radius:12px;padding:12px 14px;font-size:13px}
 .catalog-meta{padding:0 21px 10px;color:var(--muted);font:9px var(--mono)}
+.catalog-sync-btn{margin-left:8px;padding:3px 7px;border:1px solid var(--line-bright);border-radius:6px;background:var(--panel-3);color:var(--text);font:9px var(--mono);cursor:pointer}
+.catalog-sync-btn:hover{background:var(--acid);color:#101014;border-color:var(--acid)}
+.catalog-sync-btn[disabled]{opacity:.6;cursor:progress}
 .catalog-list{overflow:auto;padding:0 12px 16px}
 .catalog-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:12px 10px;border-bottom:1px solid var(--line);border-radius:11px}
 .catalog-row:hover{background:var(--panel-2)}
@@ -613,13 +616,23 @@ const state={
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"elden-ring",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
   leaderSort:localStorage.getItem("pg_leader_sort")||"rank",
   tagVocabulary:["open","closed","frontier","local"],rosterTagFilter:localStorage.getItem("pg_roster_tag")||"all",tagManageOpen:false,tagEditorModelId:null,
-  promptBlueprints:{},queueOpen:false
+  promptBlueprints:{},queueOpen:false,catalogSync:null
 };
 // Expose state on window for local debugging and Playwright checks.
 // The studio is loopback-only, so this is a dev affordance, not a leak.
 if(typeof window!=="undefined") window.state=state;
 const detailCache=new Map();
 const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
+// Compact "3m ago" label for catalog auto-roster status.
+const sinceLabel=ms=>{
+  if(!ms) return "never";
+  const diff=Date.now()-Number(ms);
+  if(!Number.isFinite(diff)||diff<0) return "just now";
+  if(diff<60_000) return "just now";
+  if(diff<3_600_000) return `${Math.floor(diff/60_000)}m ago`;
+  if(diff<86_400_000) return `${Math.floor(diff/3_600_000)}h ago`;
+  return `${Math.floor(diff/86_400_000)}d ago`;
+};
 const formatMoney=value=>{
   if(value==null||!Number.isFinite(Number(value)))return"-";
   const n=Number(value);
@@ -2131,9 +2144,33 @@ async function downloadCurrentArtifact(){
 async function loadCatalog(source=state.catalogSource){
   try{
     if(source==="lm-studio"){const payload=await api("/api/local-catalog");state.localCatalog=payload.models;state.localCatalogLoaded=true}
-    if(source==="openrouter"&&!state.catalogLoaded){const payload=await api("/api/catalog");state.catalog=payload.models;state.catalogLoaded=true}
+    if(source==="openrouter"&&!state.catalogLoaded){const payload=await api("/api/catalog");state.catalog=payload.models;state.catalogSync=payload.autoSync||null;state.catalogLoaded=true}
     renderCatalog();
   }catch(error){$("catalogMeta").textContent=error.message;$("catalogList").innerHTML=`<div class="compare-empty"><h3>Catalog unavailable</h3><p>${escapeHtml(error.message)}</p></div>`}
+}
+// Force a roster top-up now instead of waiting for the server's next check.
+async function syncRosterNow(){
+  const btn=$("catalogSyncBtn");
+  if(btn?.dataset.busy) return;
+  if(btn){btn.dataset.busy="1";btn.disabled=true;btn.textContent="Syncing..."}
+  try{
+    const summary=await api("/api/catalog/sync",{method:"POST"});
+    state.catalogSync=summary.autoSync||state.catalogSync;
+    const added=Array.isArray(summary.added)?summary.added:[];
+    if(added.length){
+      await refreshModels();
+      render();
+      if(state.catalogSource==="openrouter") renderCatalog();
+      toast(`${added.length} new model${added.length===1?"":"s"} added to the roster: ${added.slice(0,3).map(item=>item.display_name).join(", ")}${added.length>3?"…":""}`);
+    }else if(summary.baseline){
+      renderCatalog();
+      toast("Catalog baseline recorded - new releases now roster themselves");
+    }else{
+      renderCatalog();
+      toast(summary.skipped?"OpenRouter key missing - catalog sync unavailable":"Roster already up to date");
+    }
+  }catch(error){toast(error.message)}
+  finally{if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Sync roster now"}}
 }
 async function selectCatalogSource(source){
   state.catalogSource=source;
@@ -2170,7 +2207,14 @@ function renderCatalog(){
   let matches=models.filter(model=>!existing.has(model.id)&&(!query||model.id.toLowerCase().includes(query)||model.name.toLowerCase().includes(query)));
   const priceRank=model=>model.promptPrice==null||model.completionPrice==null?Number.POSITIVE_INFINITY:model.promptPrice+model.completionPrice;
   if(!query)matches.sort((a,b)=>priceRank(a)-priceRank(b));matches=matches.slice(0,80);
-  $("catalogMeta").textContent=source==="lm-studio"?`${models.length} available local models · ${matches.length} shown · endpoint on this machine`:`${models.length.toLocaleString()} live models · ${matches.length} shown · prices per million tokens`;
+  if(source==="lm-studio"){$("catalogMeta").textContent=`${models.length} available local models · ${matches.length} shown · endpoint on this machine`}
+  else{
+    const sync=state.catalogSync||{},last=sync.lastSync,addedCount=Array.isArray(last?.added)?last.added.length:0;
+    const checkNote=last?`last check ${sinceLabel(last.at)}${addedCount?` · ${addedCount} added`:last.baseline?" · baseline set":""}`:"never checked";
+    const syncNote=sync.enabled===false?`auto-roster off · ${checkNote}`:`auto-roster every ${sync.intervalMinutes||30}m · ${checkNote}`;
+    $("catalogMeta").innerHTML=`${models.length.toLocaleString()} live models · ${matches.length} shown · prices per million tokens · ${escapeHtml(syncNote)} <button class="catalog-sync-btn" id="catalogSyncBtn" type="button">Sync roster now</button>`;
+    $("catalogSyncBtn").addEventListener("click",syncRosterNow);
+  }
   $("catalogList").innerHTML=matches.length?matches.map(model=>{const pricing=source==="lm-studio"?`<span>local · no usage cost</span>`:model.promptPrice==null||model.completionPrice==null?`<span>variable pricing</span>`:`<strong>$${(model.promptPrice*1e6).toFixed(2)}</strong> in<br>$${(model.completionPrice*1e6).toFixed(2)} out`;return`<div class="catalog-row"><div><b>${escapeHtml(model.name)}${source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:""}${model.agentReady?`<span class="agent-badge">TOOLS</span>`:""}</b><div class="slug">${escapeHtml(model.id)}</div></div><div class="catalog-price">${pricing}</div><button class="tiny-add" data-add-model="${escapeHtml(model.id)}">+ Add</button></div>`}).join(""):`<div class="compare-empty"><h3>${source==="lm-studio"?"No local models available":"No unpinned model matches"}</h3><p>${source==="lm-studio"?"Download a model in LM Studio, load it in the local server, then refresh this catalog.":"Paste an exact provider/model-id above to add it directly."}</p></div>`;
   $("catalogList").querySelectorAll("[data-add-model]").forEach(button=>button.addEventListener("click",()=>addModel(button.dataset.addModel,source)));
 }
@@ -2256,6 +2300,15 @@ async function importBackup(file){
 async function init(){
   try{
     state.config=await api("/api/config");
+    state.catalogSync=state.config.autoSync||null;
+    // Announce models the server rostered on its own since this browser last looked.
+    (()=>{
+      const last=state.catalogSync?.lastSync,added=Array.isArray(last?.added)?last.added:[];
+      if(!added.length||localStorage.getItem("pg_catalog_sync_seen")===String(last.at)) return;
+      localStorage.setItem("pg_catalog_sync_seen",String(last.at));
+      const names=added.slice(0,3).map(item=>item.display_name).join(", ");
+      toast(`${added.length} new model${added.length===1?"":"s"} rostered: ${names}${added.length>3?"…":""}`);
+    })();
     try{state.promptBlueprints=(await api("/api/tests/prompts")).tests||{}}catch(error){state.promptBlueprints={};console.warn("prompt blueprint load failed",error);toast("Could not load test prompts - viewer will be limited")}
     const savedView=localStorage.getItem("pg_view");if(["workbench","compare","leaderboard"].includes(savedView))state.view=savedView;
     state.activeModelId=Number(localStorage.getItem("pg_active_model"))||null;
@@ -2269,7 +2322,10 @@ async function init(){
     // Preload published OpenRouter pricing so the dashboard can show per-model input/output
     // costs for reference. Non-blocking: a missing key or offline leaves pricing as "unavailable".
     if(state.config?.keyConfigured&&!state.catalogLoaded){
-      api("/api/catalog").then(payload=>{state.catalog=payload.models||[];state.catalogLoaded=true;render();}).catch(()=>{});
+      api("/api/catalog").then(payload=>{
+        state.catalog=payload.models||[];state.catalogSync=payload.autoSync||state.config?.autoSync||null;state.catalogLoaded=true;
+        render();
+      }).catch(()=>{});
     }
     if(!state.activeModelId&&state.models.length)state.activeModelId=state.models[0].id;
     $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio local ready · OpenRouter key missing";

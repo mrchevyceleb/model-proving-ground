@@ -958,6 +958,7 @@ async function fetchCatalog(){
       name:model.name || model.id,
       provider:model.id?.split("/")[0] || "",
       contextLength:model.context_length || null,
+      createdAt:Number.isFinite(Number(model.created)) ? Number(model.created) * 1000 : null,
       promptPrice,
       completionPrice,
       priceSource:list ? "list" : "openrouter",
@@ -968,6 +969,99 @@ async function fetchCatalog(){
   }).filter(model=>model.id && model.architecture.endsWith("->text")).sort((a,b)=>a.name.localeCompare(b.name));
   catalogCache = { at:Date.now(), models };
   return models;
+}
+
+// --- Roster auto-sync -------------------------------------------------------
+// The roster used to be entirely manual: the live catalog only fed the "add a
+// specimen" picker, so a model released today stayed invisible until someone
+// pinned it. It now tops itself up. The FIRST sync after this ships only
+// records a baseline of the catalog as it stands (nothing floods in
+// retroactively); every sync after that adds whatever newly appeared, newest
+// release at the top of the roster.
+const CATALOG_SYNC_ENABLED = process.env.PG_CATALOG_SYNC !== "0";
+const CATALOG_SYNC_MINUTES = Math.max(5, Number(process.env.PG_CATALOG_SYNC_MINUTES) || 30);
+const CATALOG_KNOWN_KEY = "catalog_known_ids";
+const CATALOG_BASELINE_KEY = "catalog_baseline_at";
+const CATALOG_LAST_SYNC_KEY = "catalog_last_sync";
+function readStudioMeta(key, fallback=null){
+  try{
+    const row=db.prepare("SELECT value FROM studio_meta WHERE key=?").get(key);
+    return row ? row.value : fallback;
+  }catch{ return fallback; }
+}
+function writeStudioMeta(key,value){
+  db.prepare("INSERT INTO studio_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,String(value));
+}
+function readJsonMeta(key,fallback){
+  try{
+    const parsed=JSON.parse(readStudioMeta(key,"") || "null");
+    return parsed ?? fallback;
+  }catch{ return fallback; }
+}
+// OpenRouter variant ids (:free, :extended, :nitro, :online) and router
+// meta-models are not distinct releases, so the roster never auto-pins them.
+function isCatalogJunkId(id){
+  const raw=String(id||"").trim();
+  if(!raw) return true;
+  if(raw.includes(":")) return true;
+  if(/^(openrouter|system|auto)\//i.test(raw)) return true;
+  return false;
+}
+function catalogSyncSnapshot(){
+  const lastSync=readJsonMeta(CATALOG_LAST_SYNC_KEY,null);
+  return {
+    enabled:CATALOG_SYNC_ENABLED,
+    intervalMinutes:CATALOG_SYNC_MINUTES,
+    baselineAt:Number(readStudioMeta(CATALOG_BASELINE_KEY,0)) || null,
+    lastSync
+  };
+}
+async function syncCatalogToRoster({reason="scheduled"}={}){
+  // The OpenRouter catalog is public, so a missing key does not block the roster sync.
+  const models=await fetchCatalog();
+  const currentIds=models.map(model=>model.id);
+  // Roster rows already in the DB (including archived ones) are never re-added,
+  // so removing a specimen from the roster sticks.
+  const knownInDb=db.prepare("SELECT openrouter_id FROM models").all().map(row=>String(row.openrouter_id||""));
+  if(!readStudioMeta(CATALOG_BASELINE_KEY)){
+    writeStudioMeta(CATALOG_KNOWN_KEY,JSON.stringify([...new Set([...currentIds,...knownInDb])]));
+    writeStudioMeta(CATALOG_BASELINE_KEY,String(Date.now()));
+    const summary={ at:Date.now(), reason, baseline:true, added:[], catalogSize:currentIds.length };
+    writeStudioMeta(CATALOG_LAST_SYNC_KEY,JSON.stringify(summary));
+    console.log(`  Catalog sync: baseline recorded (${currentIds.length} live models). New releases will roster themselves from here.`);
+    return { ok:true, ...summary };
+  }
+  const known=new Set(readJsonMeta(CATALOG_KNOWN_KEY,[]).map(String));
+  const present=new Set([...known,...knownInDb]);
+  const fresh=models
+    .filter(model=>!present.has(model.id) && !isCatalogJunkId(model.id))
+    .sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+  const added=[];
+  let floorOrder=Number(db.prepare("SELECT COALESCE(MIN(sort_order),0) AS value FROM models").get().value)||0;
+  for(const model of fresh){
+    const displayName=String(model.name||model.id).slice(0,100);
+    const provider=String(model.provider||"openrouter").slice(0,60);
+    // Same default the manual pin path uses: a model that can think starts at max.
+    const reasoningLevel=(model.supportedParameters||[]).includes("reasoning") ? "max" : null;
+    const count=Number(db.prepare("SELECT COUNT(*) AS count FROM models").get().count)||0;
+    floorOrder-=1;
+    const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .run(allocateModelId(),model.id,displayName,provider,"openrouter",COLORS[count%COLORS.length],Number(model.createdAt)||Date.now(),floorOrder,reasoningLevel,"[]");
+    added.push({ id:Number(info.lastInsertRowid), openrouter_id:model.id, display_name:displayName, provider });
+  }
+  const summary={ at:Date.now(), reason, baseline:false, added, catalogSize:currentIds.length };
+  writeStudioMeta(CATALOG_KNOWN_KEY,JSON.stringify([...new Set([...currentIds,...knownInDb,...added.map(item=>item.openrouter_id)])]));
+  writeStudioMeta(CATALOG_LAST_SYNC_KEY,JSON.stringify(summary));
+  if(added.length) console.log(`  Catalog sync: added ${added.length} new model(s): ${added.map(item=>item.openrouter_id).join(", ")}`);
+  return { ok:true, ...summary };
+}
+let catalogSyncTimer=null;
+function startCatalogSync(){
+  if(!CATALOG_SYNC_ENABLED) return;
+  const run=reason=>syncCatalogToRoster({reason}).catch(error=>console.warn("  Catalog sync failed:",error?.message||error));
+  setTimeout(()=>run("boot"),8_000).unref?.();
+  catalogSyncTimer=setInterval(()=>run("interval"),CATALOG_SYNC_MINUTES*60_000);
+  catalogSyncTimer.unref?.();
 }
 async function fetchLocalCatalog(){
   if(Date.now()-localCatalogCache.at < 15_000 && localCatalogCache.models.length) return localCatalogCache.models;
@@ -2169,7 +2263,7 @@ async function handleApi(req,res,url){
       });
     }
     if(req.method==="GET" && pathname==="/api/config"){
-      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null });
+      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null, autoSync:catalogSyncSnapshot() });
     }
     if(req.method==="GET" && pathname==="/api/tests/prompts"){
       // Operator-only (loopback server). Returns the EXACT messages + params the
@@ -2196,7 +2290,11 @@ async function handleApi(req,res,url){
     }
     if(req.method==="GET" && pathname==="/api/catalog"){
       const models=await fetchCatalog();
-      return sendJson(res,200,{ models, fetchedAt:catalogCache.at, source:"openrouter" });
+      return sendJson(res,200,{ models, fetchedAt:catalogCache.at, source:"openrouter", autoSync:catalogSyncSnapshot() });
+    }
+    if(req.method==="POST" && pathname==="/api/catalog/sync"){
+      const summary=await syncCatalogToRoster({ reason:"manual" });
+      return sendJson(res,200,{ ...summary, autoSync:catalogSyncSnapshot() });
     }
     if(req.method==="GET" && pathname==="/api/local-catalog"){
       const models=await fetchLocalCatalog();
@@ -2694,7 +2792,9 @@ server.listen(PORT,"127.0.0.1",()=>{
   console.log(`  LM Studio:  ${LM_STUDIO_API}`);
   console.log("  (close this window to stop the server)\n");
   if(jobQueue.length)console.log(`  Resuming ${jobQueue.length} durable benchmark job(s).\n`);
+  if(CATALOG_SYNC_ENABLED) console.log(`  Catalog:    auto-adding new OpenRouter releases every ${CATALOG_SYNC_MINUTES}m`);
   processQueue();
+  startCatalogSync();
   // Only open a browser from an interactive desktop. A server started over SSH or
   // through WMI runs in Session 0, where Edge would launch hidden on the real
   // profile and swallow every Edge window the user opens afterwards.
@@ -2706,6 +2806,7 @@ function shutdown(){
   if(shuttingDown)return;
   shuttingDown=true;
   try{ clearInterval(checkpointTimer); }catch{}
+  try{ clearInterval(catalogSyncTimer); }catch{}
   abortAllJobResources();
   stopAllLaunches();
   for(const child of activeOpenScadChildren)terminateProcessTree(child);

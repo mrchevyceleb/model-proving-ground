@@ -36,6 +36,8 @@ Anthropic models run through Claude Code on Matt's subscription and OpenAI model
 
 Every model runs at its real maximum thinking. OpenRouter's top label varies by model (`max`, `xhigh` or `high`) and can differ from the vendor's name for it, so `oneShotLimits` in `server.mjs` reads each model's levels and output cap from the OpenRouter catalog at run time. In the roster, XHigh and Max both mean "as far as this model goes"; lower settings are sent as chosen.
 
+The roster tops itself up. `server.mjs` checks the live OpenRouter catalog at boot and every `PG_CATALOG_SYNC_MINUTES` (default 30) and adds any model that newly appeared, pinned at the top with the same defaults as a manual pin. The first check after this shipped only recorded a baseline of the catalog as it stood (`catalog_baseline_at`) so nothing flooded in retroactively. Variant ids (`:free`, `:extended`, `:nitro`, `:online`) and router meta-models are skipped, and anything already in the DB — including models Matt removed — is never re-added. `PG_CATALOG_SYNC=0` turns it off; the catalog modal's "Sync roster now" button forces a check.
+
 The Pengi Trailer renders with `npx hyperframes render` after the run, adding `fixtures/v3/pengi-trailer/pengi-trailer-music.mp3` itself. A failed render stays a completed result with its error shown, because it's the model's failure. The video is served from `/api/results/<id>/video`.
 
 ## Architecture
