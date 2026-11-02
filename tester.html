@@ -714,6 +714,10 @@ function resultSpend(result,model){
   const u=result.usage||{};
   const billed=u.cost!=null?Number(u.cost):null;
   if(billed!=null&&Number.isFinite(billed)&&billed>0)return{cost:billed,estimated:false};
+  // Plan runs: the CLI prices its own usage with cache reads at their real rate, which a flat
+  // tokens × list price can't (a long Claude Code run is mostly cheap cache reads).
+  const planPriced=Number(u.planPricedCost);
+  if(u.planPricedCost!=null&&Number.isFinite(planPriced)&&planPriced>0)return{cost:planPriced,estimated:true};
   const rates=pricingFor(model||modelById(result.model_id));
   if(rates?.in===0&&rates?.out===0)return{cost:0,estimated:false};
   const prompt=Number(u.prompt_tokens||0)||0;
@@ -738,6 +742,7 @@ function usageBreakdown(resultOrResults){
     const r=Number(u.completion_tokens_details?.reasoning_tokens||u.reasoning_tokens||0)||0;
     if(r>0){reasoning+=r;hasReasoning=true}
     if(u.cost!=null&&Number.isFinite(Number(u.cost))){cost+=Number(u.cost);hasCost=true}
+    else if(Number(u.planPricedCost)>0){cost+=Number(u.planPricedCost);hasCost=true}
   }
   if(!total)total=prompt+completion;
   const answer=hasReasoning?Math.max(0,completion-reasoning):completion;
@@ -1375,7 +1380,7 @@ function renderWorkbench(){
       <div class="metric-stack">
         <article class="metric-card" title="${stats.finalScore!=null?(stats.flatAverage!=null&&stats.flatAverage!==stats.finalScore?`Flat mean ${stats.flatAverage}/100`:`Average of all ${state.config.tests.length} tests`):`Partial ${stats.scored.length}/${state.config.tests.length} scored · finish the battery to unlock the score`}"><div class="metric-label">Score</div><div class="metric-value ${stats.finalScore==null?"pending":""}">${stats.finalScore??"··"}<small> / 100</small></div></article>
         <article class="metric-card"><div class="metric-label">Scored tests</div><div class="metric-value">${stats.scored.length}<small> / ${state.config.tests.length}</small></div></article>
-        <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span title="${stats.costEstimated?"Estimated from vendor list price × tokens (provider did not bill usage.cost)":"Current suite spend from latest result per test"}">${stats.cost==null?"no spend data":formatMoney(stats.cost)+(stats.costEstimated?" est":"")+" spent"}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}</span><span title="Completion tokens / suite runtime">${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}</span></div></article>
+        <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span title="${stats.costEstimated?"Estimated API cost: plan runs use the CLI’s own pricing (cache reads at their real rate), other unbilled runs use list price × tokens":"Current suite spend from latest result per test"}">${stats.cost==null?"no spend data":formatMoney(stats.cost)+(stats.costEstimated?" est":"")+" spent"}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}</span><span title="Completion tokens / suite runtime">${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}</span></div></article>
       </div>
     </div>
     <div class="suite-bar"><div><span class="eyebrow">Fixed battery · 70 correctness + 30 quality</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
@@ -1644,7 +1649,7 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
       :'Average of all tests';
   const costCell=stats.cost==null
     ?`<div class="leader-econ" title="No provider-reported suite cost and no rate×token estimate available"><b>-</b><span class="sub">no spend data</span></div>`
-    :`<div class="leader-econ" title="${stats.costEstimated?"Estimated from vendor list price × tokens (provider did not bill usage.cost)":"Current suite spend from latest result per test"}"><b>${formatMoney(stats.cost)}</b><span class="sub">${stats.costEstimated?"est suite":"suite"}</span></div>`;
+    :`<div class="leader-econ" title="${stats.costEstimated?"Estimated API cost: plan runs use the CLI’s own pricing (cache reads at their real rate), other unbilled runs use list price × tokens":"Current suite spend from latest result per test"}"><b>${formatMoney(stats.cost)}</b><span class="sub">${stats.costEstimated?"est suite":"suite"}</span></div>`;
   const taskCell=stats.costPerTask==null
     ?`<div class="leader-econ"><b>-</b><span class="sub">/task</span></div>`
     :`<div class="leader-econ" title="Average cost across ${stats.tasks} latest completed/running tests${stats.costEstimated?" (estimated)":""}"><b>${formatMoney(stats.costPerTask)}</b><span class="sub">${stats.costEstimated?"est ":""}/task · ${stats.tasks}</span></div>`;
