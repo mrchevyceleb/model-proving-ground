@@ -1855,8 +1855,9 @@ function oneShotFallback(model,prov){
 // vendor's, so read the real ones. Picking xhigh or max in the roster means "as far as it goes".
 const EFFORT_RANK=["none","minimal","low","medium","high","xhigh","max"];
 let openRouterModels=null;
-async function openRouterCatalog(){
-  if(openRouterModels&&Date.now()-openRouterModels.at<10*60_000) return openRouterModels.byId;
+// A model released after the last fetch forces a refresh, so new models work right away.
+async function openRouterCatalog(wantedId=null){
+  if(openRouterModels&&Date.now()-openRouterModels.at<10*60_000&&(!wantedId||openRouterModels.byId.has(wantedId))) return openRouterModels.byId;
   try{
     const response=await fetch(`${OPENROUTER_API}/models`,{signal:AbortSignal.timeout(15_000)});
     const {data}=await response.json();
@@ -1867,8 +1868,8 @@ async function openRouterCatalog(){
 async function oneShotLimits(model){
   const level=model.reasoning_level;
   if(providerFor(model.source).id!=="openrouter") return {reasoning:level,maxTokens:null};
-  const catalog=await openRouterCatalog();
   const id=String(model.openrouter_id||"");
+  const catalog=await openRouterCatalog(id);
   const entry=catalog.get(id)||catalog.get(id.split(":")[0]);
   const top=[...(entry?.reasoning?.supported_efforts||[])].sort((a,b)=>EFFORT_RANK.indexOf(b)-EFFORT_RANK.indexOf(a))[0];
   const wantsTop=level==="xhigh"||level==="max";
@@ -2329,7 +2330,7 @@ async function handleApi(req,res,url){
       const body=await readBody(req);
       const source=["lm-studio","manual","qwen","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
       const VALID_REASONING=["none","minimal","low","medium","high","xhigh","max"];
-      const reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
+      let reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       const hasTags=body.tags!==undefined;
       const tags=hasTags?normalizeTags(body.tags):[];
       if(tags.length) ensureTagsInVocabulary(tags);
@@ -2357,6 +2358,11 @@ async function handleApi(req,res,url){
       if(source==="openrouter"&&!/^[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/.test(modelId)) return sendJson(res,400,{ error:"Enter a valid OpenRouter model id" });
       const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=?").get(modelId);
       if(existing&&existing.source!==source) return sendJson(res,409,{ error:"That model id is already pinned from another source" });
+      // Every model runs at its real max, so a new OpenRouter model that can think starts there.
+      if(body.reasoningLevel===undefined&&source==="openrouter"){
+        const entry=(await openRouterCatalog(modelId)).get(modelId);
+        reasoningLevel=entry?(entry.supported_parameters||[]).includes("reasoning")?"max":null:(existing?.reasoning_level??"max");
+      }
       const displayName=String(body.displayName || modelId.split("/").at(-1)).trim().slice(0,100);
       const provider=String(body.provider || (source==="lm-studio"?"LM Studio":modelId.split("/")[0])).trim().slice(0,60);
       const color=String(body.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
