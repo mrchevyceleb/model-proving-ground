@@ -228,7 +228,7 @@ if(!modelColumns.has("reasoning_level")) db.exec("ALTER TABLE models ADD COLUMN 
 if(!modelColumns.has("tags_json")) db.exec("ALTER TABLE models ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
 
 // Roster tag vocabulary. Built-ins seed once; custom tags can be added/deleted from the UI.
-const DEFAULT_MODEL_TAGS=["open","closed","frontier","local"];
+const DEFAULT_MODEL_TAGS=["open","closed","frontier","local","auto"];
 db.exec(`CREATE TABLE IF NOT EXISTS studio_meta(
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -939,8 +939,8 @@ function listPriceFor(id){
   const key=listPriceKeyFor(raw);
   return key ? LIST_PRICE_PER_M[key] : null;
 }
-async function fetchCatalog(){
-  if(Date.now()-catalogCache.at < 5*60_000 && catalogCache.models.length) return catalogCache.models;
+async function fetchCatalog({force=false}={}){
+  if(!force && Date.now()-catalogCache.at < 5*60_000 && catalogCache.models.length) return catalogCache.models;
   const headers = OPENROUTER_KEY ? { Authorization:`Bearer ${OPENROUTER_KEY}` } : {};
   const response = await fetch(`${OPENROUTER_API}/models`, { headers, signal:AbortSignal.timeout(30_000) });
   if(!response.ok) throw new Error(`OpenRouter catalog HTTP ${response.status}`);
@@ -983,6 +983,13 @@ const CATALOG_SYNC_MINUTES = Math.max(5, Number(process.env.PG_CATALOG_SYNC_MINU
 const CATALOG_KNOWN_KEY = "catalog_known_ids";
 const CATALOG_BASELINE_KEY = "catalog_baseline_at";
 const CATALOG_LAST_SYNC_KEY = "catalog_last_sync";
+// Auto-additions are queued here until a browser has actually told Matt about
+// them, so a later no-op sync can never swallow the announcement.
+const CATALOG_PENDING_KEY = "catalog_pending_adds";
+// A real catalog has hundreds of text models. Anything near-empty is a provider
+// glitch or a schema change, and treating it as truth would either record a
+// useless baseline or make the next healthy check roster the whole catalog.
+const CATALOG_MIN_MODELS = 25;
 function readStudioMeta(key, fallback=null){
   try{
     const row=db.prepare("SELECT value FROM studio_meta WHERE key=?").get(key);
@@ -1009,16 +1016,38 @@ function isCatalogJunkId(id){
 }
 function catalogSyncSnapshot(){
   const lastSync=readJsonMeta(CATALOG_LAST_SYNC_KEY,null);
+  const pendingAdds=readJsonMeta(CATALOG_PENDING_KEY,[]);
+  // Auto-added specimens carry the "auto" tag, so Matt can always see which
+  // models put themselves on the roster long after the toast faded.
+  let autoAdded=0;
+  try{ autoAdded=Number(db.prepare(`SELECT COUNT(*) AS count FROM models WHERE archived=0 AND tags_json LIKE '%"auto"%'`).get().count)||0; }catch{}
   return {
     enabled:CATALOG_SYNC_ENABLED,
     intervalMinutes:CATALOG_SYNC_MINUTES,
     baselineAt:Number(readStudioMeta(CATALOG_BASELINE_KEY,0)) || null,
-    lastSync
+    lastSync,
+    pendingAdds,
+    autoAdded
   };
 }
-async function syncCatalogToRoster({reason="scheduled"}={}){
+function queueCatalogAddsForAnnouncement(added,reason){
+  if(!added.length) return;
+  const cutoff=Date.now()-30*24*60*60_000;
+  const entries=readJsonMeta(CATALOG_PENDING_KEY,[])
+    .filter(entry=>entry&&Number(entry.at)>cutoff)
+    .slice(-9);
+  entries.push({ at:Date.now(), reason, models:added.map(item=>({ openrouter_id:item.openrouter_id, display_name:item.display_name })) });
+  writeStudioMeta(CATALOG_PENDING_KEY,JSON.stringify(entries));
+}
+// One sync at a time: the boot timer, the interval and the modal's button can all
+// land together, and two runners would both see the same model as new.
+let catalogSyncInFlight=null;
+function syncCatalogToRoster({reason="scheduled"}={}){
+  if(catalogSyncInFlight) return catalogSyncInFlight;
+  catalogSyncInFlight=(async()=>{
   // The OpenRouter catalog is public, so a missing key does not block the roster sync.
-  const models=await fetchCatalog();
+  const models=await fetchCatalog({ force:reason==="manual" });
+  if(models.length<CATALOG_MIN_MODELS) throw new Error(`OpenRouter catalog looked empty (${models.length} text models) - leaving the roster untouched`);
   const currentIds=models.map(model=>model.id);
   // Roster rows already in the DB (including archived ones) are never re-added,
   // so removing a specimen from the roster sticks.
@@ -1036,24 +1065,44 @@ async function syncCatalogToRoster({reason="scheduled"}={}){
   const fresh=models
     .filter(model=>!present.has(model.id) && !isCatalogJunkId(model.id))
     .sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+  // A model that briefly vanishes from the catalog must not lose its "known"
+  // status, or it would be rostered again out of nowhere when it comes back.
+  const nextKnown=new Set([...known,...currentIds,...knownInDb]);
   const added=[];
   let floorOrder=Number(db.prepare("SELECT COALESCE(MIN(sort_order),0) AS value FROM models").get().value)||0;
-  for(const model of fresh){
-    const displayName=String(model.name||model.id).slice(0,100);
-    const provider=String(model.provider||"openrouter").slice(0,60);
-    // Same default the manual pin path uses: a model that can think starts at max.
-    const reasoningLevel=(model.supportedParameters||[]).includes("reasoning") ? "max" : null;
-    const count=Number(db.prepare("SELECT COUNT(*) AS count FROM models").get().count)||0;
-    floorOrder-=1;
-    const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .run(allocateModelId(),model.id,displayName,provider,"openrouter",COLORS[count%COLORS.length],Number(model.createdAt)||Date.now(),floorOrder,reasoningLevel,"[]");
-    added.push({ id:Number(info.lastInsertRowid), openrouter_id:model.id, display_name:displayName, provider });
+  db.exec("BEGIN IMMEDIATE");
+  try{
+    for(const model of fresh){
+      const displayName=String(model.name||model.id).slice(0,100);
+      const provider=String(model.provider||"openrouter").slice(0,60);
+      // Same default the manual pin path uses: a model that can think starts at max.
+      const reasoningLevel=(model.supportedParameters||[]).includes("reasoning") ? "max" : null;
+      const count=Number(db.prepare("SELECT COUNT(*) AS count FROM models").get().count)||0;
+      floorOrder-=1;
+      const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(openrouter_id) DO NOTHING")
+        .run(allocateModelId(),model.id,displayName,provider,"openrouter",COLORS[count%COLORS.length],Number(model.createdAt)||Date.now(),floorOrder,reasoningLevel,JSON.stringify(["auto"]));
+      nextKnown.add(model.id);
+      if(!info.changes) continue;
+      added.push({ id:Number(info.lastInsertRowid), openrouter_id:model.id, display_name:displayName, provider });
+    }
+    const summary={ at:Date.now(), reason, baseline:false, added, catalogSize:currentIds.length };
+    if(added.length){
+      // Existing databases only seed the default vocabulary once, so the filter
+      // chip and the tag editor need the tag added explicitly.
+      try{ ensureTagsInVocabulary(["auto"]); }catch(error){ console.warn("  Catalog sync: could not add the auto tag to the vocabulary:",error?.message||error); }
+    }
+    writeStudioMeta(CATALOG_KNOWN_KEY,JSON.stringify([...nextKnown]));
+    writeStudioMeta(CATALOG_LAST_SYNC_KEY,JSON.stringify(summary));
+    queueCatalogAddsForAnnouncement(added,reason);
+    db.exec("COMMIT");
+    if(added.length) console.log(`  Catalog sync: added ${added.length} new model(s): ${added.map(item=>item.openrouter_id).join(", ")}`);
+    return { ok:true, ...summary };
+  }catch(error){
+    try{ db.exec("ROLLBACK"); }catch{}
+    throw error;
   }
-  const summary={ at:Date.now(), reason, baseline:false, added, catalogSize:currentIds.length };
-  writeStudioMeta(CATALOG_KNOWN_KEY,JSON.stringify([...new Set([...currentIds,...knownInDb,...added.map(item=>item.openrouter_id)])]));
-  writeStudioMeta(CATALOG_LAST_SYNC_KEY,JSON.stringify(summary));
-  if(added.length) console.log(`  Catalog sync: added ${added.length} new model(s): ${added.map(item=>item.openrouter_id).join(", ")}`);
-  return { ok:true, ...summary };
+  })().finally(()=>{ catalogSyncInFlight=null; });
+  return catalogSyncInFlight;
 }
 let catalogSyncTimer=null;
 function startCatalogSync(){
@@ -2287,6 +2336,10 @@ async function handleApi(req,res,url){
       if(!output.trim())return sendJson(res,400,{error:"Artifact output is required"});
       const report=await runArtifactPreflight(output,testId);
       return sendJson(res,200,report);
+    }
+    if(req.method==="GET" && pathname==="/api/catalog/status"){
+      // Tiny payload the studio polls so a long-open tab notices a roster top-up.
+      return sendJson(res,200,{ autoSync:catalogSyncSnapshot() });
     }
     if(req.method==="GET" && pathname==="/api/catalog"){
       const models=await fetchCatalog();

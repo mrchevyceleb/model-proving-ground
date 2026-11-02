@@ -32,6 +32,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .orb.two{width:90px;height:90px;left:31%;top:8%;animation-delay:-7s;border-color:rgba(66,215,200,.17)}
 @keyframes float{0%,100%{transform:translate3d(0,0,0) rotate(0)}50%{transform:translate3d(-18px,28px,0) rotate(9deg)}}
 .app-shell{position:relative;z-index:1;display:grid;grid-template-columns:var(--sidebar) minmax(0,1fr);min-height:100vh}
+/* Mobile drawer scrim. Hidden everywhere by default: it lives inside .app-shell so
+   it paints under the drawer (z-index 20 vs 19) instead of over it, and it must
+   never become a grid item. */
+.sidebar-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:19}
 .sidebar{position:sticky;top:0;height:100vh;border-right:1px solid var(--line);background:rgba(14,13,20,.92);backdrop-filter:blur(18px);display:flex;flex-direction:column;z-index:20}
 .brand{height:90px;padding:20px 20px 16px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
 .brand-mark{width:43px;height:43px;flex:none;border-radius:14px;background:var(--acid);color:#111018;display:grid;place-items:center;font-weight:900;font-size:23px;transform:rotate(-5deg);box-shadow:0 10px 30px rgba(232,255,101,.13);animation:breathe 4s ease-in-out infinite}
@@ -82,6 +86,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .roster-tag-add button:hover{border-color:var(--line-bright)}
 .model-tags{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
 .model-tag{display:inline-flex;align-items:center;border:1px solid color-mix(in srgb,var(--line-bright),transparent 20%);border-radius:999px;padding:1px 6px;font:7.5px var(--mono);letter-spacing:.35px;text-transform:uppercase;color:var(--muted);background:rgba(255,255,255,.03)}
+.model-tag[data-tag="auto"]{border-color:color-mix(in srgb,var(--cyan),transparent 45%);color:var(--cyan);background:rgba(66,215,200,.12)}
 .model-tag[data-tag="open"]{color:var(--good);border-color:rgba(107,220,139,.28);background:rgba(107,220,139,.08)}
 .model-tag[data-tag="closed"]{color:var(--bad);border-color:rgba(255,108,108,.28);background:rgba(255,108,108,.08)}
 .model-tag[data-tag="frontier"]{color:var(--violet);border-color:rgba(139,124,255,.28);background:rgba(139,124,255,.1)}
@@ -343,11 +348,17 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .catalog-source{border:1px solid transparent;border-radius:9px 9px 0 0;background:transparent;color:var(--muted);padding:9px 11px;font-size:10px;cursor:pointer}
 .catalog-source:hover{color:var(--ink);background:var(--panel-2)}.catalog-source.active{color:var(--acid);border-color:var(--line-bright);border-bottom-color:#17151f;background:#17151f}
 .catalog-search{padding:16px 20px 10px;display:flex;gap:8px}
-.catalog-search input{flex:1;border:1px solid var(--line-bright);background:#100f16;color:var(--ink);border-radius:12px;padding:12px 14px;font-size:13px}
+.catalog-search input{flex:1;min-width:0;border:1px solid var(--line-bright);background:#100f16;color:var(--ink);border-radius:12px;padding:12px 14px;font-size:13px}
+@media(max-width:600px){.catalog-search{flex-wrap:wrap}.catalog-search input{flex:1 1 100%}.catalog-search .primary-btn{width:100%;min-height:40px}}
 .catalog-meta{padding:0 21px 10px;color:var(--muted);font:9px var(--mono)}
-.catalog-sync-btn{margin-left:8px;padding:3px 7px;border:1px solid var(--line-bright);border-radius:6px;background:var(--panel-3);color:var(--text);font:9px var(--mono);cursor:pointer}
-.catalog-sync-btn:hover{background:var(--acid);color:#101014;border-color:var(--acid)}
-.catalog-sync-btn[disabled]{opacity:.6;cursor:progress}
+.catalog-sync-line{display:flex;flex-wrap:wrap;align-items:center;gap:7px 10px}
+.catalog-sync-line .catalog-count{flex:1 1 100%;color:var(--muted);font-size:10px;letter-spacing:.02em}
+.catalog-sync-line .catalog-state{flex:1 1 auto;min-width:0;color:var(--ink);opacity:.78;font:11px/1.5 var(--sans);letter-spacing:0}
+.catalog-sync-btn{display:inline-flex;align-items:center;justify-content:center;min-width:150px;min-height:28px;padding:5px 12px;border:1px solid var(--line-bright);border-radius:999px;background:var(--panel-3);color:var(--text);font:10px var(--mono);letter-spacing:.02em;cursor:pointer;transition:transform .15s ease,background .15s ease,color .15s ease}
+.catalog-sync-btn:hover{background:var(--acid);color:#101014;border-color:var(--acid);transform:translateY(-1px)}
+.catalog-sync-btn:active{transform:translateY(0) scale(.98)}
+.catalog-sync-btn[disabled]{opacity:.6;cursor:progress;transform:none}
+@media(max-width:900px){.catalog-sync-btn{margin-top:2px;width:100%;min-height:40px;font-size:11px}}
 .catalog-list{overflow:auto;padding:0 12px 16px}
 .catalog-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:12px 10px;border-bottom:1px solid var(--line);border-radius:11px}
 .catalog-row:hover{background:var(--panel-2)}
@@ -487,8 +498,8 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 </head>
 <body>
 <div class="ambient" aria-hidden="true"><div class="orb one"></div><div class="orb two"></div></div>
-<div class="sidebar-scrim" id="sidebarScrim"></div>
 <div class="app-shell">
+  <div class="sidebar-scrim" id="sidebarScrim"></div>
   <aside class="sidebar" aria-label="Benchmark navigation">
     <div class="brand"><div class="brand-mark">S</div><div class="brand-copy"><strong>Stone Labs</strong><span>proving ground · v3</span></div></div>
     <nav class="nav" aria-label="Views">
@@ -616,7 +627,7 @@ const state={
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"elden-ring",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
   leaderSort:localStorage.getItem("pg_leader_sort")||"rank",
   tagVocabulary:["open","closed","frontier","local"],rosterTagFilter:localStorage.getItem("pg_roster_tag")||"all",tagManageOpen:false,tagEditorModelId:null,
-  promptBlueprints:{},queueOpen:false,catalogSync:null
+  promptBlueprints:{},queueOpen:false,catalogSync:null,catalogSyncBusy:false
 };
 // Expose state on window for local debugging and Playwright checks.
 // The studio is loopback-only, so this is a dev affordance, not a leak.
@@ -1486,6 +1497,7 @@ async function refreshModels(){state.models=await api("/api/models");if(!modelBy
 async function refreshResults(){state.results=await api("/api/results?limit=5000")}
 async function refreshJobs(){state.jobs=await api("/api/jobs")}
 let pollTimer=null;
+let catalogMetaTimer=null;
 function jobFingerprint(){
   // Include live phase/progress so the queue drawer and banners refresh mid-run.
   return state.jobs.map(job=>[
@@ -2148,29 +2160,82 @@ async function loadCatalog(source=state.catalogSource){
     renderCatalog();
   }catch(error){$("catalogMeta").textContent=error.message;$("catalogList").innerHTML=`<div class="compare-empty"><h3>Catalog unavailable</h3><p>${escapeHtml(error.message)}</p></div>`}
 }
+async function refreshTagVocabulary(){
+  try{
+    const payload=await api("/api/model-tags");
+    state.tagVocabulary=payload.tags||state.tagVocabulary;
+  }catch{}
+}
 // Force a roster top-up now instead of waiting for the server's next check.
 async function syncRosterNow(){
-  const btn=$("catalogSyncBtn");
-  if(btn?.dataset.busy) return;
-  if(btn){btn.dataset.busy="1";btn.disabled=true;btn.textContent="Syncing..."}
+  if(state.catalogSyncBusy) return;
+  state.catalogSyncBusy=true;
+  const hadFocus=document.activeElement?.id==="catalogSyncBtn";
+  renderCatalog();
   try{
     const summary=await api("/api/catalog/sync",{method:"POST"});
     state.catalogSync=summary.autoSync||state.catalogSync;
     const added=Array.isArray(summary.added)?summary.added:[];
     if(added.length){
+      // announceCatalogAdds marks them seen, so the roster heartbeat won't repeat it.
+      const announced=announceCatalogAdds(summary.autoSync);
+      const hasPending=Array.isArray(summary.autoSync?.pendingAdds)&&summary.autoSync.pendingAdds.length>0;
+      if(!announced&&!hasPending){
+        const names=added.slice(0,3).map(item=>item.display_name).join(", ");
+        toast(`Added to your roster: ${names}${added.length>3?"…":""}`);
+      }
+      if(state.tagVocabulary&&!state.tagVocabulary.includes("auto")) state.tagVocabulary=[...state.tagVocabulary,"auto"];
       await refreshModels();
+      await refreshTagVocabulary();
       render();
       if(state.catalogSource==="openrouter") renderCatalog();
-      toast(`${added.length} new model${added.length===1?"":"s"} added to the roster: ${added.slice(0,3).map(item=>item.display_name).join(", ")}${added.length>3?"…":""}`);
     }else if(summary.baseline){
-      renderCatalog();
-      toast("Catalog baseline recorded - new releases now roster themselves");
+      toast("Watching the OpenRouter catalog from now on - new releases will add themselves");
     }else{
-      renderCatalog();
-      toast(summary.skipped?"OpenRouter key missing - catalog sync unavailable":"Roster already up to date");
+      toast(summary.skipped?"OpenRouter key missing - catalog sync unavailable":"No new models since the last check");
     }
   }catch(error){toast(error.message)}
-  finally{if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Sync roster now"}}
+  finally{
+    state.catalogSyncBusy=false;
+    if(state.catalogSource==="openrouter"){
+      renderCatalog();
+      // The busy re-render replaces the button, so put focus back where it was.
+      if(hadFocus) $("catalogSyncBtn")?.focus();
+    }
+  }
+}
+// Announce every auto-added model the browser has not told Matt about yet, then
+// remember where it stopped so a reload never repeats itself.
+function announceCatalogAdds(autoSync){
+  const pending=Array.isArray(autoSync?.pendingAdds)?autoSync.pendingAdds:[];
+  const seen=Number(localStorage.getItem("pg_catalog_sync_seen"))||0;
+  const unseen=pending.filter(entry=>Number(entry?.at)>seen&&Array.isArray(entry.models)&&entry.models.length);
+  if(!unseen.length) return false;
+  const models=unseen.flatMap(entry=>entry.models);
+  localStorage.setItem("pg_catalog_sync_seen",String(Math.max(...unseen.map(entry=>Number(entry.at)||0))));
+  const names=models.slice(0,3).map(item=>item.display_name).join(", ");
+  toast(`New on OpenRouter - added to your roster: ${names}${models.length>3?"…":""}`);
+  return true;
+}
+// Light heartbeat so a tab left open all day still shows models the server
+// rostered in the background.
+async function pollCatalogSync(){
+  try{
+    const payload=await api("/api/catalog/status");
+    const next=payload.autoSync||null;
+    if(!next) return;
+    const previousAt=Number(state.catalogSync?.lastSync?.at)||0;
+    state.catalogSync=next;
+    const announced=announceCatalogAdds(next);
+    if(Number(next.lastSync?.at)>previousAt){
+      await refreshModels();
+      // The server adds "auto" to the vocabulary when it rosters a model, so pull
+      // the tag list too or the filter chip and editor stay a reload behind.
+      await refreshTagVocabulary();
+      render();
+      if(state.catalogSource==="openrouter"&&document.querySelector("#catalogModal")?.classList.contains("open")) renderCatalog();
+    }else if(announced) render();
+  }catch{}
 }
 async function selectCatalogSource(source){
   state.catalogSource=source;
@@ -2201,19 +2266,47 @@ function renderManualModelForm(){
   $("manualName").focus();
 }
 async function openCatalog(){openModal("catalogModal");$("catalogSearch").focus();await selectCatalogSource(state.catalogSource)}
+// The "Last check" clock is real information, so it keeps ticking while the
+// modal stays open instead of freezing at the moment it was drawn.
+function scheduleCatalogMetaTick(){
+  clearTimeout(catalogMetaTimer);
+  catalogMetaTimer=setTimeout(()=>{
+    const modal=document.querySelector("#catalogModal");
+    if(!modal?.classList.contains("open")||state.catalogSource!=="openrouter") return;
+    renderCatalogMeta();
+    scheduleCatalogMetaTick();
+  },30_000);
+}
+function renderCatalogMeta(){
+  const info=state.catalogMatchInfo||{ source:"openrouter", total:0, shown:0 };
+  if(info.source!=="openrouter") return;
+  const sync=state.catalogSync||{},last=sync.lastSync,addedCount=Array.isArray(last?.added)?last.added.length:0,autoAdded=Number(sync.autoAdded)||0;
+  const checkedAt=last?`Last check ${sinceLabel(last.at)}.`:"Not checked yet.";
+  const stateCopy=sync.enabled===false
+    ? `Auto-adding is off, so new models wait for you. ${checkedAt}`
+    : last?.baseline
+      ? `Watching for new releases. ${checkedAt} Everything live right now was already on file.`
+      : `New releases add themselves to your roster. ${checkedAt}${autoAdded?` ${autoAdded} model${autoAdded===1?"":"s"} arrived this way.`:addedCount?` ${addedCount} added on the last check.`:""}`;
+  const busy=Boolean(state.catalogSyncBusy);
+  const meta=$("catalogMeta");
+  if(!meta) return;
+  meta.innerHTML=`<div class="catalog-sync-line"><span class="catalog-count">${Number(info.total).toLocaleString()} live models · ${info.shown} shown · prices per million tokens</span><span class="catalog-state">${escapeHtml(stateCopy)}</span><button class="catalog-sync-btn" id="catalogSyncBtn" type="button"${busy?" disabled":""}>${busy?"Checking...":"Check for new models"}</button></div>`;
+  if(!busy) $("catalogSyncBtn").addEventListener("click",syncRosterNow);
+}
 function renderCatalog(){
   const source=state.catalogSource,models=source==="lm-studio"?state.localCatalog:state.catalog;
   const query=$("catalogSearch").value.trim().toLowerCase(),existing=new Set(state.models.filter(model=>model.source===source).map(model=>model.openrouter_id));
   let matches=models.filter(model=>!existing.has(model.id)&&(!query||model.id.toLowerCase().includes(query)||model.name.toLowerCase().includes(query)));
   const priceRank=model=>model.promptPrice==null||model.completionPrice==null?Number.POSITIVE_INFINITY:model.promptPrice+model.completionPrice;
-  if(!query)matches.sort((a,b)=>priceRank(a)-priceRank(b));matches=matches.slice(0,80);
+  // Real releases first: free tiers are free for a reason and they crowded out
+  // every actual new model at the top of the picker.
+  const freeTier=model=>/(:free|\/free)$/.test(model.id)?1:0;
+  if(!query)matches.sort((a,b)=>freeTier(a)-freeTier(b)||priceRank(a)-priceRank(b));matches=matches.slice(0,80);
   if(source==="lm-studio"){$("catalogMeta").textContent=`${models.length} available local models · ${matches.length} shown · endpoint on this machine`}
   else{
-    const sync=state.catalogSync||{},last=sync.lastSync,addedCount=Array.isArray(last?.added)?last.added.length:0;
-    const checkNote=last?`last check ${sinceLabel(last.at)}${addedCount?` · ${addedCount} added`:last.baseline?" · baseline set":""}`:"never checked";
-    const syncNote=sync.enabled===false?`auto-roster off · ${checkNote}`:`auto-roster every ${sync.intervalMinutes||30}m · ${checkNote}`;
-    $("catalogMeta").innerHTML=`${models.length.toLocaleString()} live models · ${matches.length} shown · prices per million tokens · ${escapeHtml(syncNote)} <button class="catalog-sync-btn" id="catalogSyncBtn" type="button">Sync roster now</button>`;
-    $("catalogSyncBtn").addEventListener("click",syncRosterNow);
+    state.catalogMatchInfo={ source, total:models.length, shown:matches.length };
+    renderCatalogMeta();
+    scheduleCatalogMetaTick();
   }
   $("catalogList").innerHTML=matches.length?matches.map(model=>{const pricing=source==="lm-studio"?`<span>local · no usage cost</span>`:model.promptPrice==null||model.completionPrice==null?`<span>variable pricing</span>`:`<strong>$${(model.promptPrice*1e6).toFixed(2)}</strong> in<br>$${(model.completionPrice*1e6).toFixed(2)} out`;return`<div class="catalog-row"><div><b>${escapeHtml(model.name)}${source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:""}${model.agentReady?`<span class="agent-badge">TOOLS</span>`:""}</b><div class="slug">${escapeHtml(model.id)}</div></div><div class="catalog-price">${pricing}</div><button class="tiny-add" data-add-model="${escapeHtml(model.id)}">+ Add</button></div>`}).join(""):`<div class="compare-empty"><h3>${source==="lm-studio"?"No local models available":"No unpinned model matches"}</h3><p>${source==="lm-studio"?"Download a model in LM Studio, load it in the local server, then refresh this catalog.":"Paste an exact provider/model-id above to add it directly."}</p></div>`;
   $("catalogList").querySelectorAll("[data-add-model]").forEach(button=>button.addEventListener("click",()=>addModel(button.dataset.addModel,source)));
@@ -2302,13 +2395,7 @@ async function init(){
     state.config=await api("/api/config");
     state.catalogSync=state.config.autoSync||null;
     // Announce models the server rostered on its own since this browser last looked.
-    (()=>{
-      const last=state.catalogSync?.lastSync,added=Array.isArray(last?.added)?last.added:[];
-      if(!added.length||localStorage.getItem("pg_catalog_sync_seen")===String(last.at)) return;
-      localStorage.setItem("pg_catalog_sync_seen",String(last.at));
-      const names=added.slice(0,3).map(item=>item.display_name).join(", ");
-      toast(`${added.length} new model${added.length===1?"":"s"} rostered: ${names}${added.length>3?"…":""}`);
-    })();
+    announceCatalogAdds(state.catalogSync);
     try{state.promptBlueprints=(await api("/api/tests/prompts")).tests||{}}catch(error){state.promptBlueprints={};console.warn("prompt blueprint load failed",error);toast("Could not load test prompts - viewer will be limited")}
     const savedView=localStorage.getItem("pg_view");if(["workbench","compare","leaderboard"].includes(savedView))state.view=savedView;
     state.activeModelId=Number(localStorage.getItem("pg_active_model"))||null;
@@ -2331,6 +2418,12 @@ async function init(){
     $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio local ready · OpenRouter key missing";
     const phrases=state.config.tests.map(test=>`<b>${String(test.order).padStart(2,"0")}</b>${escapeHtml(test.name)} · ${escapeHtml(test.measures)}`).join(" &nbsp;&nbsp; ");$("tickerTrack").innerHTML=phrases+" &nbsp;&nbsp; "+phrases;
     setView(state.view);schedulePoll();
+  // Keep the roster honest in a tab that stays open: cheap status poll plus a
+  // check whenever Matt comes back to the tab.
+  if(!window.__pgCatalogHeartbeat){
+    window.__pgCatalogHeartbeat=setInterval(()=>{if(!document.hidden)pollCatalogSync()},60_000);
+    document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollCatalogSync()});
+  }
   }catch(error){$("workbenchView").innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">!</div><h2>Studio could not start</h2><p>${escapeHtml(error.message)}</p></div></div>`;toast(error.message)}
 }
 document.querySelectorAll(".nav-btn").forEach(button=>button.addEventListener("click",()=>setView(button.dataset.view)));

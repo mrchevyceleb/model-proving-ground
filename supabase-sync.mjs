@@ -181,6 +181,29 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
   // onto the freed id. Without this, one model row is silently overwritten
   // while its results stay attached to the id — re-attributing a whole
   // scored battery to the wrong model.
+  // Two machines can auto-roster the same new model before either sees the other,
+  // which gives one model two ids. models.openrouter_id is UNIQUE, so the second
+  // row cannot be inserted here; the alias keeps the remote id resolvable.
+  const TWIN_ALIAS_KEY = "sync_model_twins";
+  let twinAliases = null;
+  function loadTwinAliases(){
+    if(twinAliases) return twinAliases;
+    twinAliases = new Map();
+    try{
+      const row = db.prepare("SELECT value FROM studio_meta WHERE key=?").get(TWIN_ALIAS_KEY);
+      for(const pair of JSON.parse(row?.value || "[]")) twinAliases.set(Number(pair[0]), Number(pair[1]));
+    }catch{}
+    return twinAliases;
+  }
+  function rememberTwinAlias(remoteId, localId){
+    const aliases = loadTwinAliases();
+    if(aliases.get(Number(remoteId)) === Number(localId)) return;
+    aliases.set(Number(remoteId), Number(localId));
+    try{
+      db.prepare("INSERT INTO studio_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        .run(TWIN_ALIAS_KEY, JSON.stringify([...aliases].map(([from, to]) => [from, to])));
+    }catch{}
+  }
   function rehomeLocalModel(loserId){
     const freshId = allocateRehomeModelId();
     const now = Date.now();
@@ -233,6 +256,20 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     const localVersion = Math.max(Number(clock?.mtime) || 0, Number(tomb?.deleted_at) || 0);
     if(ru > localVersion){
       if(store === "models" && typeof data.openrouter_id === "string"){
+        // Same model, two ids: two machines auto-rostered the release before they
+        // ever saw each other. models.openrouter_id is UNIQUE, so applying this
+        // row would throw and abort the whole pull. The model is already here, so
+        // keep the local row (its results point at it) and skip the twin.
+        const twin = db.prepare("SELECT id FROM models WHERE openrouter_id=? AND id<>?").get(data.openrouter_id, data.id);
+        if(twin){
+          const msg = `sync twin: models '${data.openrouter_id}' exists locally on id ${twin.id}, ignoring remote id ${data.id}`;
+          console.warn(`[pg-sync] ${msg}`);
+          state.lastError = msg;
+          // Remember the alias so results/job_items that arrive pointing at the
+          // discarded id still land on the model that actually exists here.
+          rememberTwinAlias(data.id, twin.id);
+          return false;
+        }
         // Cross-machine id collision guard, evaluated ONLY when the remote row
         // actually wins LWW (a stale remote row must never trigger a re-home).
         // Two machines allocated the same autoincrement id to different models;
@@ -260,7 +297,14 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
           return false; // do not clobber; local row and clock stay authoritative here
         }
       }
-      upsertLocal(store, data);
+      // Dependent rows that point at a discarded twin model id are remapped onto
+      // the model row this machine actually kept, so scores are never orphaned.
+      let row = data;
+      if((store === "results" || store === "job_items") && data.model_id != null){
+        const aliasId = loadTwinAliases().get(Number(data.model_id));
+        if(aliasId) row = { ...data, model_id: aliasId };
+      }
+      upsertLocal(store, row);
       db.prepare("DELETE FROM sync_tombstone WHERE store=? AND id=?").run(store, id);
       db.prepare("INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES(?,?,?)").run(store, id, ru);
       return true;
