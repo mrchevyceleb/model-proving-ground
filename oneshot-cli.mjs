@@ -11,7 +11,7 @@ import { piCatalog, piProviderExtensions, resolvePiCommand } from "./arena/route
 import { claudeResultTotals } from "./arena/core.mjs";
 
 const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
-const BACKSTOP_MS = Number(process.env.PG_BACKSTOP_MS || 4*60*60_000);
+const NO_OUTPUT_MS = Math.max(STALL_MS, Number(process.env.PG_NO_OUTPUT_MS || 60*60_000));
 const CLI_ATTEMPTS = 3;
 const SYSTEM_PROMPT = ONESHOT_SYSTEM_PROMPT
   .replace("write_file and append_file both save immediately, so split large files across several calls. Call done() when you are finished.",
@@ -42,14 +42,16 @@ function claudeExe(){
   if(fs.existsSync(local)) return local;
   return spawnSync("where",["claude"],{encoding:"utf8"}).stdout?.split(/\r?\n/).find(line=>/\.exe$/i.test(line)) || "claude";
 }
-function buildCommand(route, prompt, effort, test, sessionDir, session){
+function buildCommand(route, prompt, effort, test, sessionDir, session, maxTokens){
   if(route.harness==="claude-code"){
     const args = ["-p",prompt,"--output-format","stream-json","--verbose","--include-partial-messages",
-      "--model",route.model,"--effort",effort,"--system-prompt",SYSTEM_PROMPT,"--max-turns",String(test.maxSteps),
+      "--model",route.model,"--effort",effort,"--system-prompt",SYSTEM_PROMPT,
       "--tools","Read,Write,Edit,Glob","--permission-mode","acceptEdits",
       "--setting-sources","project,local","--strict-mcp-config","--disable-slash-commands"];
     if(session) args.push("--resume",session);
-    return { cmd:claudeExe(), args, env:{ ...cliEnv(), CLAUDE_CONFIG_DIR:path.join(os.homedir(),".claude") } };
+    // Claude Code's default output limit is far below the model's, and a max-effort think
+    // can spend all of it before writing a word, so lift it to the model's real ceiling.
+    return { cmd:claudeExe(), args, env:{ ...cliEnv(), CLAUDE_CONFIG_DIR:path.join(os.homedir(),".claude"), CLAUDE_CODE_MAX_OUTPUT_TOKENS:String(maxTokens||128000) } };
   }
   const pi = resolvePiCommand();
   const extensions = [...piProviderExtensions(),path.join(import.meta.dirname,"oneshot-pi-jail.ts")];
@@ -90,31 +92,55 @@ function eventReader(harness, totals, onTurn){
   };
 }
 
+// Only real model work counts: streamed text, thinking or tool input, finished messages and
+// tool runs. Retry notices, rate-limit and system events, pings and anything unknown don't.
+const CLAUDE_STREAM_OUTPUT = new Set(["content_block_start","content_block_delta","content_block_stop","message_delta","message_stop"]);
+const PI_OUTPUT = new Set(["message_update","message_end","tool_execution_start","tool_execution_update","tool_execution_end","turn_end","agent_end"]);
+function isModelOutput(harness, event){
+  const type = String(event.type||"");
+  if(harness==="claude-code"){
+    if(type==="stream_event") return CLAUDE_STREAM_OUTPUT.has(String(event.event?.type||""));
+    if(type==="assistant" || type==="user") return Array.isArray(event.message?.content) && event.message.content.length>0;
+    return type==="result" && !event.is_error;
+  }
+  // Failed or aborted turns are not output, however Pi reports them.
+  const failed = message=>message && (message.errorMessage || message.stopReason==="error" || message.stopReason==="aborted");
+  if(type==="agent_end") return Array.isArray(event.messages) && !failed(event.messages.at(-1));
+  return PI_OUTPUT.has(type) && !failed(event.message);
+}
+
 function killTree(child){
   if(process.platform==="win32") spawn("taskkill",["/PID",String(child.pid),"/T","/F"],{stdio:"ignore",windowsHide:true}).on("error",()=>child.kill());
   else child.kill();
 }
-function runAttempt(command, read, trackChild, deadline){
+function runAttempt(command, read, trackChild, harness){
   return new Promise(resolve=>{
     const child = spawn(command.cmd, command.args, { cwd:command.cwd, env:command.env, windowsHide:true, shell:!!command.shell, stdio:["ignore","pipe","pipe"] });
     const release = trackChild(child);
-    let stall, tail = "", buffer = "", stderr = "";
-    const kick = ()=>{ clearTimeout(stall); stall = setTimeout(()=>{ tail = "stalled"; killTree(child); }, STALL_MS); };
-    kick();
-    const backstop = setTimeout(()=>{ tail = "hit the 4-hour backstop"; killTree(child); }, Math.max(0,deadline-Date.now()));
+    // Silence trips after STALL_MS. Retry notices and pings with no model output trip after
+    // NO_OUTPUT_MS, so a CLI quietly retrying a dead plan forever still ends.
+    let stall, tail = "", buffer = "", stderr = "", lastOutput = Date.now();
+    const kick = progressed=>{
+      const now = Date.now();
+      if(progressed) lastOutput = now;
+      clearTimeout(stall);
+      const quiet = NO_OUTPUT_MS-(now-lastOutput);
+      stall = setTimeout(()=>{ tail = quiet<STALL_MS ? `no model output for ${Math.round(NO_OUTPUT_MS/60000)} min` : "stalled"; killTree(child); }, Math.max(0,Math.min(STALL_MS,quiet)));
+    };
+    kick(true);
     child.stdout.on("data",chunk=>{
-      kick();
       buffer += chunk;
-      let index;
+      let index, progressed = false;
       while((index=buffer.indexOf("\n"))>=0){
         const line = buffer.slice(0,index).trim();
         buffer = buffer.slice(index+1);
         if(!line.startsWith("{")) continue;
-        try{ read(JSON.parse(line)); }catch{}
+        try{ const event = JSON.parse(line); if(isModelOutput(harness, event)) progressed = true; read(event); }catch{}
       }
+      kick(progressed);
     });
     child.stderr.on("data",chunk=>{ stderr = (stderr+chunk).slice(-1000); });
-    const finish = code=>{ clearTimeout(stall); clearTimeout(backstop); release(); resolve({ code, detail:tail||stderr.trim().slice(-300) }); };
+    const finish = code=>{ clearTimeout(stall); release(); resolve({ code, detail:tail||stderr.trim().slice(-300) }); };
     child.on("error",error=>{ tail = String(error.message||error); finish(1); });
     child.on("close",finish);
   });
@@ -122,8 +148,9 @@ function runAttempt(command, read, trackChild, deadline){
 
 // Throws { modelFailure:true } when the model simply delivered nothing. Any other throw
 // means the plan or CLI let us down and the caller should fall back to the API route.
-export async function runSubscriptionTest({ route, test, effort, runDir, runKey="", onProgress, trackChild, isStopping }){
-  const started = Date.now(), deadline = started+BACKSTOP_MS;
+export async function runSubscriptionTest({ route, test, effort, maxTokens=null, runDir, runKey="", onProgress, trackChild, isStopping }){
+  // No turn cap and no clock: only a stalled CLI (no output at all) counts as dead.
+  const started = Date.now();
   const work = path.join(runDir,"work");
   const statePath = path.join(runDir,"cli.json");
   const key = `${test.id}|${route.harness}|${route.model}|${runKey}`;
@@ -140,11 +167,10 @@ export async function runSubscriptionTest({ route, test, effort, runDir, runKey=
   try{ saved = JSON.parse(fs.readFileSync(statePath,"utf8")); }catch{}
   if(saved?.key!==key) saved = null;
   const totals = { session:saved?.session||null, in:saved?.in||0, out:saved?.out||0, planCost:saved?.planCost||0, error:null, ended:false };
-  let turns = saved?.turns||0, lastError = null, overBudget = false, stopChild = ()=>{};
+  let turns = saved?.turns||0, lastError = null;
   const onTurn = ()=>{
     turns++;
-    onProgress({ phase:"agent loop", step:turns, maxSteps:test.maxSteps, elapsedMs:Date.now()-started });
-    if(turns>test.maxSteps){ overBudget = true; stopChild(); }
+    onProgress({ phase:"agent loop", step:turns, elapsedMs:Date.now()-started });
   };
   const readEvent = eventReader(route.harness,totals,onTurn);
   // Saved the moment anything changes, so a studio crash mid-attempt can still resume.
@@ -158,16 +184,14 @@ export async function runSubscriptionTest({ route, test, effort, runDir, runKey=
     const now = [totals.session,totals.in,totals.out,turns].join();
     if(totals.session && now!==savedTotals){ savedTotals = now; save(false); }
   };
-  const track = child=>{ stopChild = ()=>killTree(child); return trackChild(child); };
-  for(let attempt=0;attempt<CLI_ATTEMPTS && !saved?.finished && !overBudget;attempt++){
+  for(let attempt=0;attempt<CLI_ATTEMPTS && !saved?.finished;attempt++){
     totals.error = null; totals.ended = false;
-    const command = { ...buildCommand(route, totals.session?"Continue.":prompt, effort, test, path.join(runDir,"session"), totals.session), cwd:work };
-    const result = await runAttempt(command, read, track, deadline);
+    const command = { ...buildCommand(route, totals.session?"Continue.":prompt, effort, test, path.join(runDir,"session"), totals.session, maxTokens), cwd:work };
+    const result = await runAttempt(command, read, trackChild, route.harness);
     if(isStopping()) throw new Error("Stopped");
-    if(overBudget || (result.code===0 && totals.ended && !totals.error)){ lastError = null; break; }
+    if(result.code===0 && totals.ended && !totals.error){ lastError = null; break; }
     lastError = totals.error || result.detail || `exit ${result.code}`;
     onProgress({ phase:"provider-retry", elapsedMs:Date.now()-started, providerError:String(lastError).slice(0,140) });
-    if(Date.now()>=deadline) break;
   }
   if(lastError) throw new Error(`${route.via}: ${lastError}`);
   save(true);

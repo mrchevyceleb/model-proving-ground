@@ -599,8 +599,8 @@ const oneshot = {
   category: "Build",
   tier: "oneshot",
   outputType: "html",
-  maxTokens: 131072,
-  maxSteps: 80
+  // No step cap: a one-shot run goes until the model calls done or truly dies.
+  maxTokens: 131072
 };
 
 export const HYPERFRAMES_RULES = `Technical rules for the hyperframes renderer, which you can't run:

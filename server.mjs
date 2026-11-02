@@ -1762,12 +1762,12 @@ function agentChildEnv(...sources){
   }
   return env;
 }
-function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extraSources=[], timeoutMs=AGENT_TEST_TIMEOUT_MS }={}){
+function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extraSources=[], timeoutMs=AGENT_TEST_TIMEOUT_MS, idleMs=0 }={}){
   return new Promise((resolve, reject)=>{
     const started=Date.now();
     const prov=providerFor(model.source);
     const endpoint=`${prov.base}/chat/completions`;
-    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", providerModelId(model, prov), "--endpoint", endpoint, "--source", prov.id, "--max-steps", String(test.maxSteps), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[]), ...extraArgs];
+    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", providerModelId(model, prov), "--endpoint", endpoint, "--source", prov.id, ...(test.maxSteps?["--max-steps", String(test.maxSteps)]:[]), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[]), ...extraArgs];
     const child=spawn(process.execPath,args,{
       cwd:__dirname,
       env:agentChildEnv(model.source,...extraSources),
@@ -1777,14 +1777,20 @@ function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extra
     if(jobId) trackAgentChild(jobId, child);
     let output="", stderr="", settled=false;
     const release=()=>{ if(jobId) untrackAgentChild(jobId, child); };
-    const timeout=setTimeout(()=>{
+    const stop=reason=>{
       if(settled) return;
-      child.kill();
+      terminateProcessTree(child);
       release();
       settled=true;
-      reject(new Error(`Agent test timed out after ${Math.round(timeoutMs/60000)} minutes`));
-    },timeoutMs);
+      reject(new Error(reason));
+    };
+    let timeout=timeoutMs>0?setTimeout(()=>stop(`Agent test timed out after ${Math.round(timeoutMs/60000)} minutes`),timeoutMs):null;
+    // A healthy one-shot runner is never quiet this long: it pulses every 30s while a stream is
+    // live, its own stall checks end a silent call within 15 min, and retry waits are capped at 5.
+    const idle=()=>{ if(!idleMs) return; clearTimeout(timeout); timeout=setTimeout(()=>stop(`Agent runner went silent for ${Math.round(idleMs/60000)} minutes`),idleMs); };
+    idle();
     const consume=(chunk,isError=false)=>{
+      idle();
       const text=chunk.toString();
       if(isError) stderr=(stderr+text).slice(-200_000);
       output=(output+text).slice(-1_500_000);
@@ -1833,7 +1839,7 @@ function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extra
 // Outside the repo and user profile on purpose: Claude Code walks parent folders for
 // CLAUDE.md and skills, and a subscription run must not pick those up.
 const ONESHOT_ROOT=path.resolve(process.env.PG_ONESHOT_DIR||path.join(ARENA_ROOT,"v3"));
-const ONESHOT_BACKSTOP_MS=Math.max(60_000,Number(process.env.PG_ONESHOT_BACKSTOP_MS||4*60*60_000));
+const ONESHOT_SILENT_MS=Math.max(30*60_000,Number(process.env.PG_ONESHOT_SILENT_MS||60*60_000));
 const RENDER_TIMEOUT_MS=Math.max(60_000,Number(process.env.PG_RENDER_TIMEOUT_MS||45*60_000));
 const oneShotDir=resultId=>path.join(ONESHOT_ROOT,`r${Number(resultId)}`);
 function oneShotFallback(model,prov){
@@ -1879,7 +1885,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   let viaPlan=null,planError=null;
   if(route){
     try{
-      viaPlan=await runSubscriptionTest({route,test,effort:limits.reasoning||"high",runDir,runKey,onProgress,isStopping,
+      viaPlan=await runSubscriptionTest({route,test,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,runDir,runKey,onProgress,isStopping,
         trackChild:child=>{if(jobId) trackAgentChild(jobId,child);return()=>{if(jobId) untrackAgentChild(jobId,child)}}});
     }catch(error){
       if(error.modelFailure||isStopping()) throw error;
@@ -1891,7 +1897,8 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started);
   const fallback=oneShotFallback(model,providerFor(model.source));
   const result=await runAgentTest(model,test,onProgress,jobId,{
-    timeoutMs:ONESHOT_BACKSTOP_MS+10*60_000,
+    // No clock on one-shot runs: the runner only ends when it goes completely silent.
+    timeoutMs:0, idleMs:ONESHOT_SILENT_MS,
     extraSources:fallback?[fallback.id]:[],
     extraArgs:["--run-dir",runDir,"--run-key",runKey,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
   });

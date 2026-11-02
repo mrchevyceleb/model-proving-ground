@@ -1026,6 +1026,7 @@ function jobPhaseLabel(job){
   if(job.status==="queued") return "queued";
   const phase=job.current?.phase||"running";
   if(job.current?.step!=null&&job.current?.maxSteps) return `${phase} · step ${job.current.step}/${job.current.maxSteps}`;
+  if(job.current?.step) return `${phase} · step ${job.current.step}`;
   if(job.current?.chars!=null) return `${phase} · ${Number(job.current.chars||0).toLocaleString()} chars`;
   if(job.current?.reasoningChars) return `${phase} · think ${Number(job.current.reasoningChars||0).toLocaleString()}`;
   return phase;

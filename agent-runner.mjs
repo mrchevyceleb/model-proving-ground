@@ -77,7 +77,8 @@ const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
 // bearer token, even when reached over a LAN or Docker hostname.
 let isNoAuth = SOURCE === "lm-studio" || localEndpoint;
-const MAX_STEPS = parseInt(flag("max-steps", String(TEST_BY_ID[task]?.maxSteps || 30)));
+// One-shot tests have no step cap unless --max-steps asks for one.
+const MAX_STEPS = flag("max-steps", null) ? parseInt(flag("max-steps")) : TEST_BY_ID[task]?.maxSteps || (TEST_BY_ID[task]?.tier === "oneshot" ? Infinity : 30);
 const REASONING_LEVEL = flag("reasoning", null);
 
 const TEST = TEST_BY_ID[task];
@@ -86,10 +87,11 @@ if(!ONESHOT && !["fake-bug","datatool"].includes(task)){
   console.error("Usage: node agent-runner.mjs <fake-bug|datatool|one-shot test id> --model <id> [--max-steps N]");
   process.exit(1);
 }
-// One-shot runs survive provider trouble: the only hard stop is the backstop, and a
-// stream only counts as dead after this long with no bytes at all.
+// One-shot runs have no clock. A stream only counts as dead after this long with no
+// bytes at all, and the provider only after this long without one good response.
 const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
-const BACKSTOP_MS = Math.max(60_000, Number(process.env.PG_ONESHOT_BACKSTOP_MS || 4*60*60_000));
+const NO_OUTPUT_MS = Math.max(STALL_MS, Number(process.env.PG_NO_OUTPUT_MS || 60*60_000));
+const DEAD_PROVIDER_MS = Math.max(60_000, Number(process.env.PG_DEAD_PROVIDER_MS || 4*60*60_000));
 const ROUTE_SWITCH_AFTER = 3;
 // Same model on another provider, used when the primary route is dead or keeps failing.
 const ROUTES = [{ API, SOURCE, model }];
@@ -328,20 +330,24 @@ function reasoningRequestFields(){
 // to look like an empty answer and triggered an invalid no-reasoning fallback.
 async function readChatSse(source,onChunk=()=>{}){
   const decoder=new TextDecoder();
-  let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null;
+  let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null,usageSeen=0;
   const details=[];
   const toolCalls=new Map();
+  // Returns true for real model output, so keepalive comments can't hold a dead stream open forever.
   const consume=line=>{
-    if(!line.startsWith("data:"))return;
+    if(!line.startsWith("data:"))return false;
     const payload=line.slice(5).trim();
-    if(!payload||payload==="[DONE]")return;
+    if(!payload||payload==="[DONE]")return false;
     let chunk;
-    try{ chunk=JSON.parse(payload); }catch{ return; }
+    try{ chunk=JSON.parse(payload); }catch{ return false; }
     if(chunk.error)throw new Error("Provider error: "+JSON.stringify(chunk.error).slice(0,500));
     if(chunk.usage)usage=chunk.usage;
     const choice=chunk.choices?.[0];
     if(choice?.usage)usage=choice.usage;
-    if(!choice)return;
+    // Usage counts only when its output total grows, so repeated snapshots stay heartbeats.
+    const generated=Number((chunk.usage||choice?.usage)?.completion_tokens||(chunk.usage||choice?.usage)?.output_tokens||0);
+    const usageGrew=generated>usageSeen; if(usageGrew) usageSeen=generated;
+    if(!choice)return usageGrew;
     const delta=choice.delta||{};
     if(typeof delta.content==="string")content+=delta.content;
     if(typeof delta.reasoning_content==="string")reasoning+=delta.reasoning_content;
@@ -366,15 +372,17 @@ async function readChatSse(source,onChunk=()=>{}){
       toolCalls.set(index,call);
     }
     if(choice.finish_reason)finishReason=choice.finish_reason;
+    // Empty deltas are heartbeats too; only real text, thinking, tool calls or an end count.
+    return Boolean(usageGrew||delta.content||delta.reasoning_content||delta.reasoning||delta.reasoning_details?.length||delta.tool_calls?.length||choice.finish_reason);
   };
   for await(const value of source){
-    onChunk();
     buffer+=decoder.decode(value,{stream:true});
-    let newline;
+    let newline, progressed=false;
     while((newline=buffer.indexOf("\n"))>=0){
-      consume(buffer.slice(0,newline).trim());
+      if(consume(buffer.slice(0,newline).trim()))progressed=true;
       buffer=buffer.slice(newline+1);
     }
+    onChunk(progressed);
   }
   buffer+=decoder.decode();
   if(buffer.trim())consume(buffer.trim());
@@ -406,10 +414,20 @@ function streamOneShotChat(messages, temperature, activeKey){
       readChatSse(res,kick).then(data=>{ accumulateUsage(data.usage||{}); finish(resolve,data); },error=>finish(reject,error));
     });
     // The studio's elapsed clock only moves on output, and one step can stream for many minutes.
-    let lastPulse=Date.now();
-    const kick=()=>{ if(Date.now()-lastPulse>30_000){ lastPulse=Date.now(); console.log("[stream] still receiving"); } clearTimeout(stall); stall=setTimeout(()=>req.destroy(new Error("network: stalled, no data for "+Math.round(STALL_MS/60000)+" min")),STALL_MS); };
+    // Silence trips after STALL_MS; keepalives with no model output trip after NO_OUTPUT_MS.
+    let lastPulse=Date.now(), lastOutput=Date.now();
+    const kick=(progressed=false)=>{
+      const now=Date.now();
+      if(progressed) lastOutput=now;
+      if(now-lastPulse>30_000){ lastPulse=now; console.log("[stream] still receiving"); }
+      clearTimeout(stall);
+      const quiet=NO_OUTPUT_MS-(now-lastOutput);
+      stall=setTimeout(()=>req.destroy(new Error(quiet<STALL_MS
+        ? "network: stalled, only keepalives for "+Math.round(NO_OUTPUT_MS/60000)+" min"
+        : "network: stalled, no data for "+Math.round(STALL_MS/60000)+" min")),Math.max(0,Math.min(STALL_MS,quiet)));
+    };
     req.on("error",error=>finish(reject,error));
-    kick();
+    kick(true);
     req.end(payload);
   });
 }
@@ -456,10 +474,11 @@ function switchRoute(messages, dead){
   return false;
 }
 const HARD_RETRIES=3;
+let lastProviderSuccess=Date.now();
 async function oneShotChatWithRetry(messages){
   let failures=0, hardFailures=0;
   for(;;){
-    try{ return await chatOnce(messages); }
+    try{ const reply=await chatOnce(messages); lastProviderSuccess=Date.now(); return reply; }
     catch(error){
       const retryable=isRetryableProviderError(error);
       // Models cap output differently, so a too-high limit is a harness problem, not a failed run.
@@ -476,7 +495,7 @@ async function oneShotChatWithRetry(messages){
         await sleep(20_000*hardFailures);
         continue;
       }
-      if(Date.now()-runStarted>=BACKSTOP_MS){ lastProviderCall.exhausted=true; throw error; }
+      if(Date.now()-lastProviderSuccess>=DEAD_PROVIDER_MS){ lastProviderCall.exhausted=true; throw error; }
       failures++;
       if(failures%ROUTE_SWITCH_AFTER===0) switchRoute(messages,false);
       const wait=retryWait(error, failures-1);
@@ -551,7 +570,6 @@ function saveCheckpoint(messages, step, finished){
   fs.renameSync(temp, STATE_PATH);
   for(const name of fs.readdirSync(RUN_DIR)) if(name.startsWith("snapshot-") && name!==snapshot) fs.rmSync(path.join(RUN_DIR,name),{recursive:true,force:true});
 }
-const runStarted=Date.now();
 async function main(){
   // Derive the seed messages from the single source of truth so the studio's
   // prompt viewer and this runner can never drift.
