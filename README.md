@@ -65,7 +65,7 @@ If startup says the DB is locked, stop the studio on the other machine (`npx --y
 3. Select the model in the left sidebar. For local models, make sure the model is loaded in LM Studio before running it.
 4. Run one test, or choose **Run all 9 tests**. Models with prior-season results can use the season catch-up so carried tests are not repeated.
 5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart.
-6. Open completed test cards to inspect artifacts and apply the 70/30 scorecard.
+6. Open completed test cards to inspect artifacts and give the run its 0-100 score.
 7. Mark two or more models for **Compare** to see score shapes and outputs side by side.
 8. Use **Ranks** for the season leaderboard.
 9. Select **Present** for a clean video-friendly view.
@@ -108,12 +108,7 @@ The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark
 
 ## Scoring
 
-Every test uses the same 0 to 100 structure:
-
-- **Correctness, 0 to 70:** objective requirements and behavior
-- **Quality, 0 to 30:** craft, rigor, recovery, clarity, and polish
-
-The two Agent tests are fully auto-scored from deterministic graders and telemetry. Build artifacts use the visible 70/30 rubric. A model receives an official Season 3 leaderboard average only when all nine tests are scored. Halo/XCOM/Print/Sales results carry forward from Season 2; the five new-or-changed tests are queued by the season catch-up.
+Every test takes one 0 to 100 score, set with a single slider in the inspector. The five yes/no checks per test are a tick-list that tallies the slider, not a separate column, and the auto-graded tests start the slider at the grader's total so you can overrule it in one move. A model receives an official Season 3 leaderboard average only when all nine tests are scored. Halo/XCOM/Print/Sales results carry forward from Season 2; the five new-or-changed tests are queued by the season catch-up.
 
 ## Views
 
@@ -139,7 +134,7 @@ Results live in the local `results.db` (mirrored to Supabase when sync is config
 
 - Exact model and benchmark version
 - Test status and generated output
-- Correctness, quality, rubric choices, and notes
+- Score (0-100), rubric choices, and notes
 - Runtime and finish reason
 - Token usage and reported OpenRouter cost
 - Agent grader evidence when applicable

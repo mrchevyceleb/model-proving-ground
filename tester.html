@@ -588,9 +588,8 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
   <div class="modal">
     <div class="modal-head"><div><span class="eyebrow">Emergency score</span><h2 id="scoreOverrideTitle">Set a score</h2><p id="scoreOverrideHint">Use this when the run failed or you scored it in another harness.</p></div><button class="close-btn" data-close="scoreOverrideModal" aria-label="Close">×</button></div>
     <div class="manual-result-body">
-      <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Correctness</span><b><span id="scoreOverrideCorrectnessValue">0</span>/70</b></div><input class="quality-range" id="scoreOverrideCorrectness" type="range" min="0" max="70" step="1" value="0"></div>
-      <div class="quality-block"><div class="quality-head"><span>Quality</span><b><span id="scoreOverrideQualityValue">0</span>/30</b></div><input class="quality-range" id="scoreOverrideQuality" type="range" min="0" max="30" step="1" value="0"></div>
-      <div class="score-total"><span>TOTAL SCORE</span><b id="scoreOverrideTotal">0</b></div>
+      <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Score</span><b><span id="scoreOverrideValue">0</span>/100</b></div><input class="quality-range" id="scoreOverrideScore" type="range" min="0" max="100" step="1" value="0"></div>
+      <div class="score-total"><span>SCORE</span><b id="scoreOverrideTotal">0</b></div>
       <label class="manual-field"><span>Notes (optional)</span><textarea id="scoreOverrideNotes" placeholder="Where this score came from. Another harness, a manual grade, a rescue run." rows="3"></textarea></label>
       <button class="primary-btn" id="scoreOverrideSave">Save score</button>
     </div>
@@ -1407,7 +1406,7 @@ function renderWorkbench(){
         <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span title="${stats.costEstimated?"Estimated API cost: plan runs use the CLI’s own pricing (cache reads at their real rate), other unbilled runs use list price × tokens":"Current suite spend from latest result per test"}">${stats.cost==null?"no spend data":formatMoney(stats.cost)+(stats.costEstimated?" est":"")+" spent"}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}</span><span title="Completion tokens / suite runtime">${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}</span></div></article>
       </div>
     </div>
-    <div class="suite-bar"><div><span class="eyebrow">Fixed battery · 70 correctness + 30 quality</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
+    <div class="suite-bar"><div><span class="eyebrow">Fixed battery · one score per run, 0-100</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
     <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>`;
   bindCommon(root);
   root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{
@@ -1693,46 +1692,40 @@ async function openLatestResult(modelId,testId){
   await openResultInspector((test&&eligibleResult(modelId,test))||latestResult(modelId,testId));
 }
 // Emergency score. A failed run, an empty run, or no run at all can still take
-// a correctness + quality score. Used when the battery had to be finished in
-// another harness. Does not invent an artifact.
+// a 0-100 score. Used when the battery had to be finished in another harness.
+// Does not invent an artifact.
 async function openScoreOverride(modelId,testId){
   const test=testById(testId);
   const model=modelById(modelId);
   if(!test||!model){toast("Pick a model and a test first");return}
   const existing=(eligibleResult(modelId,test)||latestResult(modelId,testId));
-  const baseCorrectness=Number.isFinite(Number(existing?.correctness))?Number(existing.correctness):0;
-  const baseQuality=Number.isFinite(Number(existing?.quality))?Number(existing.quality):0;
+  const baseScore=Number.isFinite(Number(existing?.score))?Number(existing.score):0;
   const notes=existing?.notes||"";
   const status=existing?statusLabel(existing)[0]:"not run";
   $("scoreOverrideTitle").textContent=test.name+" · "+model.display_name;
   $("scoreOverrideHint").textContent=existing
     ? "Current status: "+status+". Saving replaces the score on this test. It does not rerun anything."
     : "No run exists yet. Saving records the score only. There will be no artifact to open.";
-  $("scoreOverrideCorrectness").value=baseCorrectness;
-  $("scoreOverrideQuality").value=baseQuality;
+  $("scoreOverrideScore").value=baseScore;
   $("scoreOverrideNotes").value=notes;
   const paint=()=>{
-    const correctness=Math.max(0,Math.min(70,Number($("scoreOverrideCorrectness").value)||0));
-    const quality=Math.max(0,Math.min(30,Number($("scoreOverrideQuality").value)||0));
-    $("scoreOverrideCorrectnessValue").textContent=correctness;
-    $("scoreOverrideQualityValue").textContent=quality;
-    $("scoreOverrideTotal").textContent=correctness+quality;
+    const score=Math.max(0,Math.min(100,Number($("scoreOverrideScore").value)||0));
+    $("scoreOverrideValue").textContent=score;
+    $("scoreOverrideTotal").textContent=score;
   };
-  $("scoreOverrideCorrectness").oninput=paint;
-  $("scoreOverrideQuality").oninput=paint;
+  $("scoreOverrideScore").oninput=paint;
   paint();
   $("scoreOverrideSave").onclick=async()=>{
     const btn=$("scoreOverrideSave");
     if(btn.dataset.busy)return;
     btn.dataset.busy="1";btn.disabled=true;
-    const correctness=Math.max(0,Math.min(70,Number($("scoreOverrideCorrectness").value)||0));
-    const quality=Math.max(0,Math.min(30,Number($("scoreOverrideQuality").value)||0));
+    const score=Math.max(0,Math.min(100,Number($("scoreOverrideScore").value)||0));
     const note=$("scoreOverrideNotes").value;
     try{
       if(existing){
-        await api("/api/results/"+existing.id,{method:"PATCH",body:JSON.stringify({correctness,quality,notes:note,rubric:{quality,scoreOverride:true}})});
+        await api("/api/results/"+existing.id,{method:"PATCH",body:JSON.stringify({score,notes:note,rubric:{scoreOverride:true}})});
       }else{
-        await api("/api/results",{method:"POST",body:JSON.stringify({modelId,testId,output:"",scoreOnly:true,autoScore:false,correctness,quality,notes:note})});
+        await api("/api/results",{method:"POST",body:JSON.stringify({modelId,testId,output:"",scoreOnly:true,autoScore:false,score,notes:note})});
       }
       await refreshResults();
       render();
@@ -2020,89 +2013,82 @@ function renderAgentCoach(result,test){
   if(test.id==="fake-bug"){
     const s=summarizeFakeBugAgent(agent,result.output||"");
     const total=s.rows.length||Number(agent?.total)||10;
-    if(!s.rows.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ${total} triage decisions. Quality is auto-derived from true/false positives and negatives. Override only if you disagree.</p></div>`;
+    if(!s.rows.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ${total} triage decisions. The grader prices true/false positives and negatives on its own. Override only if you disagree.</p></div>`;
     const list=s.rows.map(r=>`<li><strong>#${r.report} ${r.kind}</strong> ${r.ok?"✓ correct":"✗ wrong"}: ${escapeHtml(r.desc)}</li>`).join("");
-    return`<div class="agent-brief"><h4>Plain-English triage scorecard · fully auto-scored</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/${total} decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards true positives + true negatives; penalizes believing fakes or missing real bugs. Slider is an override.</p></div></div>`;
+    return`<div class="agent-brief"><h4>Plain-English triage scorecard · fully auto-scored</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/${total} decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Grader detail</b><p>Rewards true positives + true negatives; penalizes believing fakes or missing real bugs. The slider is yours to overrule.</p></div></div>`;
   }
   if(test.id==="datatool"){
     const c=agent?.checks||[];
-    if(!c.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ledger.csv and exceptions.csv: structure, cash matching, FX amendment, voids/refunds, acquisition aliases, exception codes, and row identity. Quality rewards the landmines, not a reprint of the 70. Override only if you disagree.</p></div>`;
+    if(!c.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ledger.csv and exceptions.csv: structure, cash matching, FX amendment, voids/refunds, acquisition aliases, exception codes, and row identity. The grader also rewards the landmines, not a reprint of the ledger. Override only if you disagree.</p></div>`;
     const list=c.map(bucket=>`<li><strong>${escapeHtml(bucket.label||"check")}</strong> ${Number(bucket.got||0)}/${Number(bucket.points||0)}</li>`).join("");
-    return`<div class="agent-brief"><h4>Plain-English close scorecard · fully auto-scored</h4><ul>${list}</ul><div class="quality-guide"><b>Auto quality (0-30)</b><p>Rewards FX, acquisition, voids, and honest exceptions. Slider is an override.</p></div></div>`;
+    return`<div class="agent-brief"><h4>Plain-English close scorecard · fully auto-scored</h4><ul>${list}</ul><div class="quality-guide"><b>Grader detail</b><p>Rewards FX, acquisition, voids, and honest exceptions. The slider is yours to overrule.</p></div></div>`;
   }
   return"";
 }
 function renderReasoningBrief(result,test){
   const g=result.rubric?.reasoning;
   const autoQ=result.rubric?.autoQuality?.quality;
-  if(!g)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness and quality are both automatic from the deterministic grader.</p></div>`;
+  if(!g)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>The deterministic grader prices every run. Override only if you disagree.</p></div>`;
   const rows=(g.checks||[]).map(c=>`<li><b>${c.got}/${c.points}</b> ${escapeHtml(c.label)} <span style="color:var(--muted)">- ${escapeHtml(c.note||"")}</span></li>`).join("");
-  return`<div class="agent-brief"><h4>Fully auto-scored reasoning</h4><p>Correctness <b>${Number(g.correctness||0)}/70</b>${autoQ!=null?` · quality <b>${Number(autoQ)}/30</b>`:""} from a deterministic grader. Slider is an optional override.</p><ul>${rows}</ul></div>`;
+  return`<div class="agent-brief"><h4>Fully auto-scored reasoning</h4><p>${g.correctness!=null?`Correctness <b>${Number(g.correctness||0)}/70</b> `:""}${autoQ!=null?`· craft <b>${Number(autoQ)}/30</b> `:""}from a deterministic grader. The slider starts at its total; move it to overrule.</p><ul>${rows}</ul></div>`;
 }
 function renderQualityBands(test){
   if(!test.qualityBands||!test.qualityBands.length)return"";
-  return`<div class="quality-guide"><b>Quality bands (0-30) - anchor your score</b>${test.qualityBands.map(b=>`<p><b>${escapeHtml(b.range)}:</b> ${escapeHtml(b.desc)}</p>`).join("")}</div>`;
+  // Craft anchors stay, but their old 0-30 numbers are gone: every run now takes
+  // one 0-100 score, so the bands read worst-to-best without fake precision.
+  return`<div class="quality-guide"><b>Craft anchors · worst to best</b>${test.qualityBands.map(b=>`<p>${escapeHtml(b.desc)}</p>`).join("")}</div>`;
 }
 function renderScoreChecks(result,test){
   if(!test.checks?.length)return"";
   const done=result.rubric?.checks||[];
-  return`<div class="quality-guide"><b>Checks (${test.checks[0].points} points each)</b>${test.checks.map((check,index)=>`<label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" data-score-check="${index}" ${done.includes(index)?"checked":""}><span>${escapeHtml(check.label)}</span></label>`).join("")}</div>`;
+  return`<div class="quality-guide"><b>Checks (${test.checks[0].points} points each · tallies the slider)</b>${test.checks.map((check,index)=>`<label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" data-score-check="${index}" ${done.includes(index)?"checked":""}><span>${escapeHtml(check.label)}</span></label>`).join("")}</div>`;
 }
 function renderScorePanel(result,test){
   const rubric=result.rubric||{};
-  const auto=test.tier==="agent"||Boolean(test.grader),manualAuto=auto&&result.source==="manual";
-  const fullyAuto=auto&&!manualAuto; // Reason + Agent auto runs: correctness AND quality
-  const manualScore=!auto||manualAuto;
-  const baseCorrectness=Number.isFinite(Number(result.correctness))?Number(result.correctness):0;
-  const quality=isScoredResult(result)?Number(result.quality||0):Number(rubric.quality||rubric.autoQuality?.quality||0);
+  const auto=test.tier==="agent"||Boolean(test.grader);
   const autoBrief=auto?(test.tier==="agent"?renderAgentCoach(result,test):renderReasoningBrief(result,test)):"";
-  const qualityBands=fullyAuto?"":renderQualityBands(test);
-  const correctnessSlider=manualScore
-    ?`<div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Correctness</span><b><span id="correctnessSliderValue">${baseCorrectness}</span>/70</b></div><input class="quality-range" id="correctnessRange" type="range" min="0" max="70" step="1" value="${baseCorrectness}"></div>`
-    :"";
-  const autoBanner=auto&&!manualAuto
-    ?`<div class="auto-score"><b>${baseCorrectness+quality}/100</b><p>${fullyAuto?`Fully auto-scored: correctness ${baseCorrectness}/70 + quality ${quality}/30. Override below only if you disagree.`:`Correctness is automatic from the hidden grader. You only set the quality slider using the guide below.`}</p></div>${autoBrief}`
-    :manualAuto
-    ?`<div class="auto-score"><p>No auto-grader ran for this manual entry. Set correctness and quality with the sliders.</p></div>`
+  // One score, 0-100, for every test. An auto-grader total is only a starting
+  // point: the slider is what actually ranks the run. (Number(null) is 0, so
+  // the split has to be read explicitly or an unscored run looks like a 0.)
+  const numOrNull=(value)=>value==null||String(value).trim()===""?null:(Number.isFinite(Number(value))?Number(value):null);
+  const graderCorrectness=numOrNull(result.correctness);
+  const graderCraft=numOrNull(result.quality)??numOrNull(rubric.autoQuality?.quality);
+  const autoTotal=graderCorrectness!=null&&graderCraft!=null?graderCorrectness+graderCraft:null;
+  const baseScore=isScoredResult(result)&&Number.isFinite(Number(result.score))?Number(result.score):(autoTotal??0);
+  const autoBanner=autoTotal!=null
+    ?`<div class="auto-score"><b>${autoTotal}/100</b><p>${auto?`The grader scored this run ${autoTotal}/100 on its own. The slider starts there - move it if you disagree.`:`This run already carried ${autoTotal}/100 from the old correctness + quality split. The slider starts there.`}</p></div>${autoBrief}`
     :"";
   const metaUsage=usageBreakdown(result);
   const tokenMeta=metaUsage.hasReasoning
     ?`<div><span>Think tokens</span><b title="Billed as output tokens · completion_tokens_details.reasoning_tokens">${formatTok(metaUsage.reasoning)}</b></div><div><span>Answer tokens</span><b title="completion_tokens minus reasoning_tokens">${formatTok(metaUsage.answer)}</b></div>`
     :`<div><span>Completion</span><b title="Provider did not report a reasoning split">${formatTok(metaUsage.completion)}</b></div>`;
-  $("scorePanel").innerHTML=`<h3>${fullyAuto?"Auto score":"Score the run"}</h3><div class="measure">${escapeHtml(test.measures)}</div>
+  $("scorePanel").innerHTML=`<h3>Score the run</h3><div class="measure">${escapeHtml(test.measures)}</div>
     ${autoBanner}
-    ${correctnessSlider}
     ${renderScoreChecks(result,test)}
-    <div class="quality-block"><div class="quality-head"><span>${fullyAuto?"Quality (auto, overridable)":"Quality"}</span><b><span id="qualityValue">${quality}</span>/30</b></div><input class="quality-range" id="qualityRange" type="range" min="0" max="30" step="1" value="${quality}"></div>
-    ${qualityBands}
-    <div class="score-total"><span>TOTAL SCORE</span><b id="scoreTotal">${baseCorrectness+quality}</b></div>
-    <textarea class="notes-input" id="scoreNotes" placeholder="${fullyAuto?"Optional notes. Score is already final.":"What worked, what failed, and why this score?"}">${escapeHtml(result.notes||"")}</textarea>
-    <div class="score-actions">${(()=>{const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">${fullyAuto?"Override score":"Save score"}</button></div>
-    <div class="result-meta"><div><span>Correctness</span><b id="correctnessValue">${baseCorrectness}/70</b></div><div><span>Quality</span><b id="qualityMetaValue">${quality}/30</b></div><div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
+    <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Score</span><b><span id="scoreValue">${baseScore}</span>/100</b></div><input class="quality-range" id="scoreRange" type="range" min="0" max="100" step="1" value="${baseScore}"></div>
+    ${renderQualityBands(test)}
+    <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
+    <div class="score-actions">${(()=>{const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">Save score</button></div>
+    <div class="result-meta"><div><span>Score</span><b id="scoreMetaValue">${baseScore}/100</b></div>${autoTotal!=null?`<div><span>Grader</span><b>${autoTotal}/100</b></div>`:""}<div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
   const checkedScoreBoxes=()=>[...$("scorePanel").querySelectorAll("[data-score-check]")].filter(box=>box.checked).map(box=>Number(box.dataset.scoreCheck));
   $("scorePanel").querySelectorAll("[data-score-check]").forEach(box=>box.addEventListener("change",()=>{
-    const range=$("correctnessRange");
-    range.value=checkedScoreBoxes().reduce((sum,index)=>sum+test.checks[index].points,0);
+    const totalPoints=test.checks.reduce((sum,check)=>sum+Number(check.points||0),0)||70;
+    const earned=checkedScoreBoxes().reduce((sum,index)=>sum+Number(test.checks[index].points||0),0);
+    const range=$("scoreRange");
+    range.value=earned?Math.max(0,Math.min(100,Math.round(earned/totalPoints*100))):0;
     range.dispatchEvent(new Event("input",{bubbles:true}));
   }));
   const recalc=()=>{
-    const correctness=manualScore
-      ?Math.max(0,Math.min(70,Number($("correctnessRange")?.value??baseCorrectness)))
-      :baseCorrectness;
-    const qualityNow=Number($("qualityRange").value);
-    if($("correctnessSliderValue"))$("correctnessSliderValue").textContent=correctness;
-    $("qualityValue").textContent=qualityNow;
-    $("correctnessValue").textContent=correctness+"/70";
-    if($("qualityMetaValue"))$("qualityMetaValue").textContent=qualityNow+"/30";
-    $("scoreTotal").textContent=correctness+qualityNow;
-    return{correctness,quality:qualityNow};
+    const score=Math.max(0,Math.min(100,Number($("scoreRange")?.value??baseScore)||0));
+    $("scoreValue").textContent=score;
+    $("scoreMetaValue").textContent=score+"/100";
+    return{score};
   };
-  $("qualityRange").addEventListener("input",recalc);
-  if(manualScore)$("correctnessRange")?.addEventListener("input",recalc);
+  $("scoreRange").addEventListener("input",recalc);
   $("saveScore").addEventListener("click",async()=>{
     const scores=recalc();
     try{
-      const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{quality:scores.quality,...(test.checks?{checks:checkedScoreBoxes()}:{})}})});
+      const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{...(test.checks?{checks:checkedScoreBoxes()}:{})}})});
       detailCache.delete(result.id);
       state.inspectorResult={...result,...updated,output:result.output};
       await refreshResults();
@@ -2329,7 +2315,7 @@ function openDocumentResult(prefillTestId){
 function updateManualResultHint(){
   const test=testById($("manualResultTest")?.value),hint=$("manualResultHint");
   if(!test||!hint)return;
-  hint.textContent=test.tier==="agent"?"Paste the agent transcript or log. You'll enter the correctness score yourself (no auto-grader runs for manual entries).":"Paste the exact output the model produced for this test (HTML, OpenSCAD, or text). Markdown code fences are stripped automatically.";
+  hint.textContent=test.tier==="agent"?"Paste the agent transcript or log. You'll score it on the one 0-100 slider afterwards (no auto-grader runs for manual entries).":"Paste the exact output the model produced for this test (HTML, OpenSCAD, or text). Markdown code fences are stripped automatically.";
 }
 async function saveManualResult(){
   const model=activeModel();
@@ -2360,8 +2346,8 @@ async function refreshAll(){try{await Promise.all([refreshModels(),refreshResult
 function exportCsv(){
   if(!state.results.length){toast("No benchmark results to export");return}
   const quote=value=>`"${String(value??"").replace(/"/g,'""')}"`;
-  const rows=[["Model","Model ID","Test","Status","Score","Correctness","Quality","Date","Runtime ms","Prompt tokens","Completion tokens","Reasoning tokens","Answer tokens","Cost","Notes"]];
-  for(const result of state.results){const model=modelById(result.model_id),u=usageBreakdown(result);rows.push([result.model,model?.openrouter_id||"",result.test,result.status,result.score,result.correctness,result.quality,result.date,result.duration_ms,u.prompt,u.completion,u.hasReasoning?u.reasoning:"",u.hasReasoning?u.answer:u.completion,u.cost,result.notes])}
+  const rows=[["Model","Model ID","Test","Status","Score","Grader score","Date","Runtime ms","Prompt tokens","Completion tokens","Reasoning tokens","Answer tokens","Cost","Notes"]];
+  for(const result of state.results){const model=modelById(result.model_id),u=usageBreakdown(result);const graderSplit=[result.correctness,result.quality].every(value=>value!=null&&String(value).trim()!=="")?Number(result.correctness)+Number(result.quality):"";rows.push([result.model,model?.openrouter_id||"",result.test,result.status,result.score,graderSplit,result.date,result.duration_ms,u.prompt,u.completion,u.hasReasoning?u.reasoning:"",u.hasReasoning?u.answer:u.completion,u.cost,result.notes])}
   const csv=rows.map(row=>row.map(quote).join(",")).join("\r\n"),link=document.createElement("a");link.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));link.download="stone-labs-proving-ground-results.csv";link.click();URL.revokeObjectURL(link.href);toast(`${state.results.length} results exported`)
 }
 async function exportJson(){

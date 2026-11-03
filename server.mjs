@@ -2417,8 +2417,11 @@ async function handleApi(req,res,url){
           const modelId=idMap.get(Number(r.model_id));
           if(!modelId){ skipped++; continue; }
           const displayName=db.prepare("SELECT display_name FROM models WHERE id=?").get(modelId).display_name;
+          // Nullable integers must stay null on the way through: Number(null) is 0,
+          // which would give a single-score run a fake 0/0 grader split on import.
+          const nullableInt=(value)=>{ if(value==null||String(value).trim()==="") return null; const number=Number(value); return Number.isFinite(number)?Math.round(number):null; };
           const values=[
-            String(displayName||r.model||""), String(r.test||""), String(r.score||""), String(r.corr||""), String(r.qual||""), String(r.date||""), String(r.notes||""), String(r.type||""), String(r.output||""), Number(r.created||Date.now()), String(r.test_id||""), modelId, String(r.status||"complete"), Number(r.correctness??null), Number(r.quality??null), Number(r.scored??0), Number(r.duration_ms??null), String(r.error||null), String(r.finish_reason||null), String(r.usage_json||null), String(r.rubric_json||null), String(r.batch_id||null), Number(r.started??null), Number(r.completed??null), String(r.benchmark_version||BENCHMARK_VERSION), String(r.source||"auto"), Number(r.run_index??1), Number(r.run_total??1), String(r.reasoning_level||null)
+            String(displayName||r.model||""), String(r.test||""), String(r.score||""), String(r.corr||""), String(r.qual||""), String(r.date||""), String(r.notes||""), String(r.type||""), String(r.output||""), Number(r.created||Date.now()), String(r.test_id||""), modelId, String(r.status||"complete"), nullableInt(r.correctness), nullableInt(r.quality), Number(r.scored??0), nullableInt(r.duration_ms), String(r.error||null), String(r.finish_reason||null), String(r.usage_json||null), String(r.rubric_json||null), String(r.batch_id||null), nullableInt(r.started), nullableInt(r.completed), String(r.benchmark_version||BENCHMARK_VERSION), String(r.source||"auto"), Number(r.run_index??1), Number(r.run_total??1), String(r.reasoning_level||null)
           ];
           if(mode==="replace"){
             db.prepare(`INSERT INTO results(${resultColumns.join(",")}) VALUES(${new Array(resultColumns.length).fill("?").join(",")})`)
@@ -2584,6 +2587,8 @@ async function handleApi(req,res,url){
       const durationMs=clampInt(body.durationMs,0,Number.MAX_SAFE_INTEGER);
       let correctness=clampInt(body.correctness,0,70);
       let quality=clampInt(body.quality,0,30);
+      // One score, 0-100: the single slider Matt grades every run with.
+      const singleScore=clampInt(body.score,0,100);
       // Accept full usage from mpg-drive (token counts for efficiency metrics).
       // Whitelist known fields only — never spread untrusted body.usage.
       // Fall back to cost-only for older clients.
@@ -2639,8 +2644,12 @@ async function handleApi(req,res,url){
         correctness=clampInt(body.correctness,0,70);
         quality=clampInt(body.quality,0,30);
       }
-      const scored=correctness!=null && quality!=null ? 1 : 0;
-      const score=scored ? String(Number(correctness)+Number(quality)) : "";
+      // A single 0-100 score wins unless an auto-grader already priced the run
+      // (its correctness + quality detail stays authoritative for those tests).
+      const scored=auto ? 1 : singleScore!=null || (correctness!=null && quality!=null) ? 1 : 0;
+      const score=auto
+        ? String(Number(correctness)+Number(quality))
+        : singleScore!=null ? String(singleScore) : scored ? String(Number(correctness)+Number(quality)) : "";
       const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed,reasoning_level,correctness,quality,corr,qual,score,scored,rubric_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,scoreOnly?"override":"complete",durationMs,
@@ -2717,15 +2726,21 @@ async function handleApi(req,res,url){
       const body=await readBody(req);
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
+      // One score, 0-100. Matt grades every run with a single slider, so that
+      // number is the result. Auto-graded tests still keep their correctness /
+      // quality detail, and legacy callers that send the split get its sum.
+      const singleScore=clampInt(body.score,0,100);
       const correctness=clampInt(body.correctness,0,70);
       const quality=clampInt(body.quality,0,30);
-      if(correctness==null || quality==null) return sendJson(res,400,{ error:"Correctness and quality scores are required" });
+      const legacyScore=correctness!=null && quality!=null ? correctness+quality : null;
+      const finalScore=singleScore!=null ? singleScore : legacyScore;
+      if(finalScore==null) return sendJson(res,400,{ error:"A score from 0 to 100 is required" });
       const notes=String(body.notes || "").slice(0,4000);
       const existingRubric=parseJson(row.rubric_json,{}) || {};
       const submittedRubric=body.rubric && typeof body.rubric==="object" ? body.rubric : {};
       const rubric={ ...existingRubric, ...submittedRubric };
-      db.prepare(`UPDATE results SET correctness=?,quality=?,score=?,corr=?,qual=?,notes=?,rubric_json=?,scored=1 WHERE id=?`)
-        .run(correctness,quality,String(correctness+quality),String(correctness),String(quality),notes,JSON.stringify(rubric),Number(match[1]));
+      db.prepare(`UPDATE results SET score=?,scored=1,correctness=COALESCE(?,correctness),quality=COALESCE(?,quality),corr=COALESCE(?,corr),qual=COALESCE(?,qual),notes=?,rubric_json=? WHERE id=?`)
+        .run(String(finalScore),correctness,quality,correctness!=null?String(correctness):null,quality!=null?String(quality):null,notes,JSON.stringify(rubric),Number(match[1]));
       return sendJson(res,200,publicResult(db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]))));
     }
     if(match && req.method==="DELETE"){

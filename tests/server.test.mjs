@@ -378,6 +378,11 @@ test("result detail and rubric scoring preserve stored agent metadata",async()=>
   assert.equal(scored.body.scored,1);
   assert.equal(scored.body.rubric.agent.total,15);
   assert.equal(scored.body.rubric.quality,21);
+  // The studio now grades every run with one 0-100 slider.
+  const single=await request(`/api/results/${id}`,{method:"PATCH",body:JSON.stringify({score:88,notes:"One slider"})});
+  assert.equal(single.body.score,"88");
+  assert.equal(single.body.scored,1);
+  assert.equal(single.body.rubric.agent.total,15);
 });
 
 test("HTML artifacts can be opened as a full-tab browser player",async()=>{
