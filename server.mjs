@@ -954,8 +954,13 @@ function listPriceFor(id){
   const key=listPriceKeyFor(raw);
   return key ? LIST_PRICE_PER_M[key] : null;
 }
+// One catalog fetch at a time: the 1-minute roster sync, the modal's fresh
+// reload and the pricing preload can all land together.
+let catalogFetchInFlight=null;
 async function fetchCatalog({force=false}={}){
   if(!force && Date.now()-catalogCache.at < 5*60_000 && catalogCache.models.length) return catalogCache.models;
+  if(catalogFetchInFlight) return catalogFetchInFlight;
+  catalogFetchInFlight=(async()=>{
   const headers = OPENROUTER_KEY ? { Authorization:`Bearer ${OPENROUTER_KEY}` } : {};
   const response = await fetch(`${OPENROUTER_API}/models`, { headers, signal:AbortSignal.timeout(30_000) });
   if(!response.ok) throw new Error(`OpenRouter catalog HTTP ${response.status}`);
@@ -984,6 +989,8 @@ async function fetchCatalog({force=false}={}){
   }).filter(model=>model.id && model.architecture.endsWith("->text")).sort((a,b)=>a.name.localeCompare(b.name));
   catalogCache = { at:Date.now(), models };
   return models;
+  })().finally(()=>{ catalogFetchInFlight=null; });
+  return catalogFetchInFlight;
 }
 
 // --- Roster auto-sync -------------------------------------------------------
@@ -992,9 +999,10 @@ async function fetchCatalog({force=false}={}){
 // pinned it. It now tops itself up. The FIRST sync after this ships only
 // records a baseline of the catalog as it stands (nothing floods in
 // retroactively); every sync after that adds whatever newly appeared, newest
-// release at the top of the roster.
+// release at the top of the roster. OpenRouter has no new-model push, so
+// near-realtime means polling: the server checks every minute by default.
 const CATALOG_SYNC_ENABLED = process.env.PG_CATALOG_SYNC !== "0";
-const CATALOG_SYNC_MINUTES = Math.max(5, Number(process.env.PG_CATALOG_SYNC_MINUTES) || 30);
+const CATALOG_SYNC_MINUTES = Math.max(1, Number(process.env.PG_CATALOG_SYNC_MINUTES) || 1);
 const CATALOG_KNOWN_KEY = "catalog_known_ids";
 const CATALOG_BASELINE_KEY = "catalog_baseline_at";
 const CATALOG_LAST_SYNC_KEY = "catalog_last_sync";
@@ -1061,7 +1069,8 @@ function syncCatalogToRoster({reason="scheduled"}={}){
   if(catalogSyncInFlight) return catalogSyncInFlight;
   catalogSyncInFlight=(async()=>{
   // The OpenRouter catalog is public, so a missing key does not block the roster sync.
-  const models=await fetchCatalog({ force:reason==="manual" });
+  // Always fetch fresh: the 5-minute cache would defeat the 1-minute interval.
+  const models=await fetchCatalog({ force:true });
   if(models.length<CATALOG_MIN_MODELS) throw new Error(`OpenRouter catalog looked empty (${models.length} text models) - leaving the roster untouched`);
   const currentIds=models.map(model=>model.id);
   // Roster rows already in the DB (including archived ones) are never re-added,
@@ -2358,7 +2367,9 @@ async function handleApi(req,res,url){
       return sendJson(res,200,{ autoSync:catalogSyncSnapshot() });
     }
     if(req.method==="GET" && pathname==="/api/catalog"){
-      const models=await fetchCatalog();
+      // ?fresh=1 (the Add Model modal on open) bypasses the 5-minute cache so a
+      // model released minutes ago is already listed.
+      const models=await fetchCatalog({ force:url.searchParams.get("fresh")==="1" });
       return sendJson(res,200,{ models, fetchedAt:catalogCache.at, source:"openrouter", autoSync:catalogSyncSnapshot() });
     }
     if(req.method==="POST" && pathname==="/api/catalog/sync"){

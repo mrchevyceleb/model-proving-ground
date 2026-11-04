@@ -1505,6 +1505,11 @@ async function refreshResults(){state.results=await api("/api/results?limit=5000
 async function refreshJobs(){state.jobs=await api("/api/jobs")}
 let pollTimer=null;
 let catalogMetaTimer=null;
+let catalogLoadSeq=0;
+// The last server sync actually applied to state.models. Kept apart from
+// state.catalogSync, which catalog fetches also advance without refreshing
+// the roster.
+let catalogRosterSyncedAt=0;
 function jobFingerprint(){
   // Include live phase/progress so the queue drawer and banners refresh mid-run.
   return state.jobs.map(job=>[
@@ -2133,12 +2138,16 @@ async function downloadCurrentArtifact(){
     }
   }
 }
+// Always refetch fresh: this runs on every modal open, so a model released
+// minutes ago is already in the picker instead of a page-load snapshot.
 async function loadCatalog(source=state.catalogSource){
+  const seq=++catalogLoadSeq,requested=source;
+  const stillCurrent=()=>seq===catalogLoadSeq&&state.catalogSource===requested;
   try{
-    if(source==="lm-studio"){const payload=await api("/api/local-catalog");state.localCatalog=payload.models;state.localCatalogLoaded=true}
-    if(source==="openrouter"&&!state.catalogLoaded){const payload=await api("/api/catalog");state.catalog=payload.models;state.catalogSync=payload.autoSync||null;state.catalogLoaded=true}
+    if(source==="lm-studio"){const payload=await api("/api/local-catalog");if(!stillCurrent())return;state.localCatalog=payload.models;state.localCatalogLoaded=true}
+    if(source==="openrouter"){const payload=await api("/api/catalog?fresh=1");if(!stillCurrent())return;state.catalog=payload.models;state.catalogSync=payload.autoSync||null;state.catalogLoaded=true}
     renderCatalog();
-  }catch(error){$("catalogMeta").textContent=error.message;$("catalogList").innerHTML=`<div class="compare-empty"><h3>Catalog unavailable</h3><p>${escapeHtml(error.message)}</p></div>`}
+  }catch(error){if(!stillCurrent())return;$("catalogMeta").textContent=error.message;$("catalogList").innerHTML=`<div class="compare-empty"><h3>Catalog unavailable</h3><p>${escapeHtml(error.message)}</p></div>`}
 }
 async function refreshTagVocabulary(){
   try{
@@ -2168,6 +2177,7 @@ async function syncRosterNow(){
       await refreshModels();
       await refreshTagVocabulary();
       render();
+      catalogRosterSyncedAt=Number(summary.autoSync?.lastSync?.at)||catalogRosterSyncedAt;
       if(state.catalogSource==="openrouter") renderCatalog();
     }else if(summary.baseline){
       toast("Watching the OpenRouter catalog from now on - new releases will add themselves");
@@ -2204,7 +2214,7 @@ async function pollCatalogSync(){
     const payload=await api("/api/catalog/status");
     const next=payload.autoSync||null;
     if(!next) return;
-    const previousAt=Number(state.catalogSync?.lastSync?.at)||0;
+    const previousAt=catalogRosterSyncedAt;
     state.catalogSync=next;
     const announced=announceCatalogAdds(next);
     if(Number(next.lastSync?.at)>previousAt){
@@ -2213,7 +2223,8 @@ async function pollCatalogSync(){
       // the tag list too or the filter chip and editor stay a reload behind.
       await refreshTagVocabulary();
       render();
-      if(state.catalogSource==="openrouter"&&document.querySelector("#catalogModal")?.classList.contains("open")) renderCatalog();
+      catalogRosterSyncedAt=Number(next.lastSync?.at)||catalogRosterSyncedAt;
+      if(state.catalogSource==="openrouter"&&document.querySelector("#catalogModal")?.classList.contains("open")) loadCatalog("openrouter");
     }else if(announced) render();
   }catch{}
 }
@@ -2261,7 +2272,8 @@ function renderCatalogMeta(){
   const info=state.catalogMatchInfo||{ source:"openrouter", total:0, shown:0 };
   if(info.source!=="openrouter") return;
   const sync=state.catalogSync||{},last=sync.lastSync,addedCount=Array.isArray(last?.added)?last.added.length:0,autoAdded=Number(sync.autoAdded)||0;
-  const checkedAt=last?`Last check ${sinceLabel(last.at)}.`:"Not checked yet.";
+  const intervalMinutes=Number(sync.intervalMinutes)||1;
+  const checkedAt=last?`Last check ${sinceLabel(last.at)}${sync.enabled===false?"":` · checking every ${intervalMinutes===1?"minute":`${intervalMinutes} minutes`}`}.`:"Not checked yet.";
   const stateCopy=sync.enabled===false
     ? `Auto-adding is off, so new models wait for you. ${checkedAt}`
     : last?.baseline
@@ -2383,6 +2395,7 @@ async function init(){
   try{
     state.config=await api("/api/config");
     state.catalogSync=state.config.autoSync||null;
+    catalogRosterSyncedAt=Number(state.catalogSync?.lastSync?.at)||0;
     // The server rebuilds tester.html from disk every load but keeps its own code
     // in memory. If the source changed after it booted, the browser is running
     // new JS against an old API and saves fail for no visible reason.
@@ -2414,7 +2427,7 @@ async function init(){
   // Keep the roster honest in a tab that stays open: cheap status poll plus a
   // check whenever Matt comes back to the tab.
   if(!window.__pgCatalogHeartbeat){
-    window.__pgCatalogHeartbeat=setInterval(()=>{if(!document.hidden)pollCatalogSync()},60_000);
+    window.__pgCatalogHeartbeat=setInterval(()=>{if(!document.hidden)pollCatalogSync()},15_000);
     document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollCatalogSync()});
   }
   }catch(error){$("workbenchView").innerHTML=`<div class="empty-main"><div class="empty-main-card"><div class="specimen">!</div><h2>Studio could not start</h2><p>${escapeHtml(error.message)}</p></div></div>`;toast(error.message)}
