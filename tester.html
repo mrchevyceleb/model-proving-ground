@@ -169,6 +169,13 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .export-menu button:hover{background:var(--ink);color:#111018}
 .export-wrap .export-menu[hidden]{display:none}
 .ticker{height:29px;border-bottom:1px solid var(--line);overflow:hidden;white-space:nowrap;background:#100f17;color:var(--muted);font:9.5px var(--mono);letter-spacing:.7px;text-transform:uppercase}
+/* Running server booted before the last source edit: the browser has new code,
+   the API does not. Saves fail on old validation rules, so say it plainly. */
+.stale-banner{display:flex;align-items:center;gap:9px;padding:9px 18px;background:#3a1d13;border-bottom:1px solid #6d3418;color:#ffd8a8;font:10.5px var(--mono);letter-spacing:.3px}
+.stale-banner[hidden]{display:none}
+.stale-banner b{color:#ffb066}
+.stale-banner button{margin-left:auto;background:none;border:1px solid #6d3418;color:#ffd8a8;border-radius:7px;padding:3px 9px;font:9px var(--mono);cursor:pointer}
+.stale-banner button:hover{background:#6d3418}
 .ticker-track{display:inline-block;padding:8px 0;animation:ticker 38s linear infinite}
 .ticker-track b{color:var(--acid);margin:0 14px}
 @keyframes ticker{to{transform:translateX(-50%)}}
@@ -549,6 +556,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
       <input type="file" id="importFile" accept="application/json,.json" hidden>
       <button class="top-action" id="presentBtn" title="Enter video presentation mode">▣ <span>Present</span></button>
     </header>
+    <div class="stale-banner" id="staleBanner" hidden></div>
     <div class="ticker"><div class="ticker-track" id="tickerTrack"></div></div>
 
     <section class="view active" id="workbenchView" aria-label="Benchmark workbench"></section>
@@ -2038,11 +2046,6 @@ function renderQualityBands(test){
   // one 0-100 score, so the bands read worst-to-best without fake precision.
   return`<div class="quality-guide"><b>Craft anchors · worst to best</b>${test.qualityBands.map(b=>`<p>${escapeHtml(b.desc)}</p>`).join("")}</div>`;
 }
-function renderScoreChecks(result,test){
-  if(!test.checks?.length)return"";
-  const done=result.rubric?.checks||[];
-  return`<div class="quality-guide"><b>Checks (${test.checks[0].points} points each · tallies the slider)</b>${test.checks.map((check,index)=>`<label style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" data-score-check="${index}" ${done.includes(index)?"checked":""}><span>${escapeHtml(check.label)}</span></label>`).join("")}</div>`;
-}
 function renderScorePanel(result,test){
   const rubric=result.rubric||{};
   const auto=test.tier==="agent"||Boolean(test.grader);
@@ -2064,20 +2067,11 @@ function renderScorePanel(result,test){
     :`<div><span>Completion</span><b title="Provider did not report a reasoning split">${formatTok(metaUsage.completion)}</b></div>`;
   $("scorePanel").innerHTML=`<h3>Score the run</h3><div class="measure">${escapeHtml(test.measures)}</div>
     ${autoBanner}
-    ${renderScoreChecks(result,test)}
     <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Score</span><b><span id="scoreValue">${baseScore}</span>/100</b></div><input class="quality-range" id="scoreRange" type="range" min="0" max="100" step="1" value="${baseScore}"></div>
     ${renderQualityBands(test)}
     <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
     <div class="score-actions">${(()=>{const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">Save score</button></div>
     <div class="result-meta"><div><span>Score</span><b id="scoreMetaValue">${baseScore}/100</b></div>${autoTotal!=null?`<div><span>Grader</span><b>${autoTotal}/100</b></div>`:""}<div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
-  const checkedScoreBoxes=()=>[...$("scorePanel").querySelectorAll("[data-score-check]")].filter(box=>box.checked).map(box=>Number(box.dataset.scoreCheck));
-  $("scorePanel").querySelectorAll("[data-score-check]").forEach(box=>box.addEventListener("change",()=>{
-    const totalPoints=test.checks.reduce((sum,check)=>sum+Number(check.points||0),0)||70;
-    const earned=checkedScoreBoxes().reduce((sum,index)=>sum+Number(test.checks[index].points||0),0);
-    const range=$("scoreRange");
-    range.value=earned?Math.max(0,Math.min(100,Math.round(earned/totalPoints*100))):0;
-    range.dispatchEvent(new Event("input",{bubbles:true}));
-  }));
   const recalc=()=>{
     const score=Math.max(0,Math.min(100,Number($("scoreRange")?.value??baseScore)||0));
     $("scoreValue").textContent=score;
@@ -2088,7 +2082,7 @@ function renderScorePanel(result,test){
   $("saveScore").addEventListener("click",async()=>{
     const scores=recalc();
     try{
-      const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value,rubric:{...(test.checks?{checks:checkedScoreBoxes()}:{})}})});
+      const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value})});
       detailCache.delete(result.id);
       state.inspectorResult={...result,...updated,output:result.output};
       await refreshResults();
@@ -2363,6 +2357,15 @@ function toggleExportMenu(show){
   if(show==null)menu.hidden=!menu.hidden;else menu.hidden=!show;
 }
 function closeExportMenu(){ $("exportMenu").hidden=true; }
+function renderStaleBanner(files){
+  const banner=$("staleBanner");
+  if(!banner) return;
+  const stale=Array.isArray(files)?files:[];
+  if(!stale.length){banner.hidden=true;return}
+  banner.innerHTML=`<span>⚠ <b>The studio server is running old code.</b> ${escapeHtml(stale.join(", "))} changed after it booted, so saving a score will fail. Restart the studio to load it.</span><button type="button" id="staleDismiss">Dismiss</button>`;
+  banner.hidden=false;
+  $("staleDismiss")?.addEventListener("click",()=>{banner.hidden=true});
+}
 async function importBackup(file){
   if(!file)return;
   try{
@@ -2380,6 +2383,10 @@ async function init(){
   try{
     state.config=await api("/api/config");
     state.catalogSync=state.config.autoSync||null;
+    // The server rebuilds tester.html from disk every load but keeps its own code
+    // in memory. If the source changed after it booted, the browser is running
+    // new JS against an old API and saves fail for no visible reason.
+    renderStaleBanner(state.config.staleSources);
     // Announce models the server rostered on its own since this browser last looked.
     announceCatalogAdds(state.catalogSync);
     try{state.promptBlueprints=(await api("/api/tests/prompts")).tests||{}}catch(error){state.promptBlueprints={};console.warn("prompt blueprint load failed",error);toast("Could not load test prompts - viewer will be limited")}

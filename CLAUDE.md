@@ -24,7 +24,7 @@ Do not change the lineup without Matt asking.
 
 The order is deliberate: it opens and closes on the biggest tests. The prompts are short and casual on purpose, because the point is raw creativity, so don't add requirements to them. Harness rules go in `ONESHOT_SYSTEM_PROMPT` or a test's `harnessNote`.
 
-Every test takes one score, 0 to 100, set on a single slider in the inspector: Matt grades the run, the leaderboard averages that number, and all tests weigh the same. The five yes/no checks per test are still shown as a tick-list that tallies the slider, and the auto-graded tests (reasoning, agent) start the slider at the grader's total instead of forcing a split. V1 (season-3.1, nine tests) is retired: its frozen board is `archive/v1-board.json`, and its tests stay in `benchmark-config.mjs` as `V1_TESTS` so stored results still resolve. The canonical definitions and prompts live in `benchmark-config.mjs`.
+Every test takes one score, 0 to 100, set on a single slider in the inspector: Matt grades the run, the leaderboard averages that number, and all tests weigh the same. The slider is the only scoring control on screen: the old per-test yes/no tick-list is gone. The tests that are auto-graded (reasoning, agent) start the slider at the grader's total instead of forcing a split. V1 (season-3.1, nine tests) is retired: its frozen board is `archive/v1-board.json`, and its tests stay in `benchmark-config.mjs` as `V1_TESTS` so stored results still resolve. The canonical definitions and prompts live in `benchmark-config.mjs`.
 
 ## One-shot harness (V3)
 

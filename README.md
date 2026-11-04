@@ -108,7 +108,7 @@ The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark
 
 ## Scoring
 
-Every test takes one 0 to 100 score, set with a single slider in the inspector. The five yes/no checks per test are a tick-list that tallies the slider, not a separate column, and the auto-graded tests start the slider at the grader's total so you can overrule it in one move. A model receives an official Season 3 leaderboard average only when all nine tests are scored. Halo/XCOM/Print/Sales results carry forward from Season 2; the five new-or-changed tests are queued by the season catch-up.
+Every test takes one 0 to 100 score, set with a single slider in the inspector. The slider is the only scoring control, and the auto-graded tests start it at the grader's total so you can overrule it in one move. A model receives an official Season 3 leaderboard average only when all nine tests are scored. Halo/XCOM/Print/Sales results carry forward from Season 2; the five new-or-changed tests are queued by the season catch-up.
 
 ## Views
 

@@ -22,6 +22,21 @@ import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
+// A server started before the last source edit runs the OLD code while the
+// browser is handed the NEW tester.html off disk. A scoring save then dies on a
+// validation rule that no longer exists, which looks like "save is broken" with
+// no clue why. Track it and say so instead.
+const BOOTED_AT = Date.now();
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","agent-runner.mjs","oneshot-bundle.mjs","sandbox-evaluator.mjs","reasoning-grader.mjs","supabase-sync.mjs"];
+function staleSources(){
+  const stale=[];
+  for(const file of BOOT_SOURCES){
+    try{
+      if(fs.statSync(path.join(__dirname,file)).mtimeMs>BOOTED_AT) stale.push(file);
+    }catch{}
+  }
+  return stale;
+}
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
 
 // Results live in the repo-local results.db. Supabase (supabase-sync.mjs) is the
@@ -2305,6 +2320,7 @@ async function handleApi(req,res,url){
         queuedJobs:jobQueue.length,
         artifactPreflight:{enabled:ARTIFACT_PREFLIGHT_ENABLED,tests:[...VIDEO_PREFLIGHT_TESTS],repairLimit:ARTIFACT_REPAIR_LIMIT},
         version:BENCHMARK_VERSION,
+        staleSources:staleSources(),
         holdout: holdoutsActive() ? activeSeasonMeta() : null,
         dbPath:DB_PATH,
         dbShared: path.resolve(DB_PATH) !== path.resolve(LOCAL_DB_PATH),
@@ -2312,7 +2328,7 @@ async function handleApi(req,res,url){
       });
     }
     if(req.method==="GET" && pathname==="/api/config"){
-      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null, autoSync:catalogSyncSnapshot() });
+      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null, autoSync:catalogSyncSnapshot(), staleSources:staleSources() });
     }
     if(req.method==="GET" && pathname==="/api/tests/prompts"){
       // Operator-only (loopback server). Returns the EXACT messages + params the
