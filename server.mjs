@@ -993,15 +993,15 @@ async function fetchCatalog({force=false}={}){
   return catalogFetchInFlight;
 }
 
-// --- Roster auto-sync -------------------------------------------------------
-// The roster used to be entirely manual: the live catalog only fed the "add a
-// specimen" picker, so a model released today stayed invisible until someone
-// pinned it. It now tops itself up. The FIRST sync after this ships only
-// records a baseline of the catalog as it stands (nothing floods in
-// retroactively); every sync after that adds whatever newly appeared, newest
-// release at the top of the roster. OpenRouter has no new-model push, so
-// near-realtime means polling: the server checks every minute by default.
-const CATALOG_SYNC_ENABLED = process.env.PG_CATALOG_SYNC !== "0";
+// --- Roster auto-sync (opt-in) --------------------------------------------
+// The roster is Matt's curated sidebar: models only land there when he pins
+// them from the picker, which always refetches the live OpenRouter catalog
+// fresh. Auto-rostering every new release flooded the sidebar with models he
+// will never test, so it is OFF unless PG_CATALOG_SYNC=1. When enabled, the
+// FIRST sync only records a baseline of the catalog as it stands (nothing
+// floods in retroactively); every sync after that adds whatever newly
+// appeared, newest release at the top, polling every minute by default.
+const CATALOG_SYNC_ENABLED = process.env.PG_CATALOG_SYNC === "1";
 const CATALOG_SYNC_MINUTES = Math.max(1, Number(process.env.PG_CATALOG_SYNC_MINUTES) || 1);
 const CATALOG_KNOWN_KEY = "catalog_known_ids";
 const CATALOG_BASELINE_KEY = "catalog_baseline_at";

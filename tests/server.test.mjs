@@ -266,10 +266,10 @@ test("health and public config expose the seven-test V3 battery",async()=>{
   assert.equal(config.body.tests.some(item=>"prompt" in item),false);
 });
 
-test("catalog status reports near-realtime roster sync by default",async()=>{
+test("catalog status reports roster auto-add off by default, 1-minute interval when enabled",async()=>{
   const status=await request("/api/catalog/status");
   assert.equal(status.response.status,200);
-  assert.equal(status.body.autoSync.enabled,true);
+  assert.equal(status.body.autoSync.enabled,false);
   assert.equal(status.body.autoSync.intervalMinutes,1);
 });
 

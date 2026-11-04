@@ -2157,6 +2157,9 @@ async function refreshTagVocabulary(){
 }
 // Force a roster top-up now instead of waiting for the server's next check.
 async function syncRosterNow(){
+  // Auto-adding off: the button just pulls the live catalog again. The roster
+  // only grows when Matt pins a model himself.
+  if(state.catalogSync?.enabled===false){ await loadCatalog("openrouter"); toast("Catalog refreshed - straight from OpenRouter"); return; }
   if(state.catalogSyncBusy) return;
   state.catalogSyncBusy=true;
   const hadFocus=document.activeElement?.id==="catalogSyncBtn";
@@ -2275,14 +2278,14 @@ function renderCatalogMeta(){
   const intervalMinutes=Number(sync.intervalMinutes)||1;
   const checkedAt=last?`Last check ${sinceLabel(last.at)}${sync.enabled===false?"":` · checking every ${intervalMinutes===1?"minute":`${intervalMinutes} minutes`}`}.`:"Not checked yet.";
   const stateCopy=sync.enabled===false
-    ? `Auto-adding is off, so new models wait for you. ${checkedAt}`
+    ? `Auto-adding is off - pin the ones you want. This list is live from OpenRouter.`
     : last?.baseline
       ? `Watching for new releases. ${checkedAt} Everything live right now was already on file.`
       : `New releases add themselves to your roster. ${checkedAt}${autoAdded?` ${autoAdded} model${autoAdded===1?"":"s"} arrived this way.`:addedCount?` ${addedCount} added on the last check.`:""}`;
   const busy=Boolean(state.catalogSyncBusy);
   const meta=$("catalogMeta");
   if(!meta) return;
-  meta.innerHTML=`<div class="catalog-sync-line"><span class="catalog-count">${Number(info.total).toLocaleString()} live models · ${info.shown} shown · prices per million tokens</span><span class="catalog-state">${escapeHtml(stateCopy)}</span><button class="catalog-sync-btn" id="catalogSyncBtn" type="button"${busy?" disabled":""}>${busy?"Checking...":"Check for new models"}</button></div>`;
+  meta.innerHTML=`<div class="catalog-sync-line"><span class="catalog-count">${Number(info.total).toLocaleString()} live models · ${info.shown} shown · prices per million tokens</span><span class="catalog-state">${escapeHtml(stateCopy)}</span><button class="catalog-sync-btn" id="catalogSyncBtn" type="button"${busy?" disabled":""}>${busy?"Checking...":sync.enabled===false?"Refresh catalog":"Check for new models"}</button></div>`;
   if(!busy) $("catalogSyncBtn").addEventListener("click",syncRosterNow);
 }
 function renderCatalog(){
