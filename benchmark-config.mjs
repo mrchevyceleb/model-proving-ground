@@ -631,7 +631,7 @@ export const TESTS = [
       "Stamina and heavy hits make it feel like Elden Ring"
     ),
     qualityBands: craftBands("Broken or a capsule swinging at a capsule.", "Plays, but floaty, unfair or generic.", "Tense and heavy. You want another attempt."),
-    prompt: "make an elden ring clone that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. impress me."
+    prompt: "make an elden ring clone that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. Playable with a gamesir controller connected via usb dongle. impress me."
   },
   {
     ...oneshot,
@@ -734,7 +734,7 @@ export const TESTS = [
       "Players move like people and it feels like 2K"
     ),
     qualityBands: craftBands("A ball and some capsules.", "A playable game, but it doesn't feel like basketball.", "You'd play one more quarter."),
-    prompt: "make an nba 2k clone in 3d, a real game of basketball I can play. it should feel super realistic, like the real thing on my console. impress me."
+    prompt: "make an nba 2k clone in 3d, a real game of basketball I can play. it should feel super realistic, like the real thing on my console. Playable with a gamesir controller connected via usb dongle. impress me."
   },
   {
     ...oneshot,
