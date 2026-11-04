@@ -323,7 +323,9 @@ function reasoningRequestFields(){
     const map={none:"minimal",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"max",max:"max"};
     return { reasoning_effort: map[String(REASONING_LEVEL).toLowerCase()] || "max" };
   }
-  return { reasoning:{ effort:REASONING_LEVEL } };
+  // OpenRouter accepts only one of effort / max_tokens, never both.
+  if(reasoningOff) return { reasoning:{ effort:"none" } };
+  return reasoningTokenCap ? { reasoning:{ max_tokens:reasoningTokenCap } } : { reasoning:{ effort:REASONING_LEVEL } };
 }
 // Moonshot can think for longer than undici's five-minute headers timeout.
 // Stream the response and preserve native tool calls; dropping those calls used
@@ -457,6 +459,12 @@ async function chatOnce(messages){
 // "after N retries" only when retries actually happened.
 const lastProviderCall={ retries:0, exhausted:false };
 let tokenCap = Math.min(TEST?.maxTokens || 0, Number(flag("max-tokens", 0)) || Infinity);
+// Set reactively when a turn's thinking eats the whole completion budget before
+// any tool call (Hy4 reasoned 65536/65536 tokens in a planning loop, twice, and
+// delivered nothing). First cap reasoning tokens; providers that ignore that
+// (Tencent does) then get thinking switched off entirely, which unblocks them.
+let reasoningTokenCap = null;
+let reasoningOff = false;
 function retryWait(error, attempt){ return Math.min(retryAfterMsFromError(error, attempt), 5*60_000); }
 // Never let the old provider's thinking blocks reach a new one.
 function stripProviderReasoning(messages){
@@ -482,7 +490,7 @@ async function oneShotChatWithRetry(messages){
     catch(error){
       const retryable=isRetryableProviderError(error);
       // Models cap output differently, so a too-high limit is a harness problem, not a failed run.
-      if(!retryable && /max[_ ]?(?:completion[_ ]?)?tokens|maximum.*tokens|context length/i.test(String(error.message)) && tokenCap>8192){
+      if(!retryable && !/reasoning\.max_tokens|only one of/i.test(String(error.message)) && /max[_ ]?(?:completion[_ ]?)?tokens|maximum.*tokens|context length/i.test(String(error.message)) && tokenCap>8192){
         tokenCap=Math.max(8192,Math.floor(tokenCap/2));
         console.log("[retry] lowering max_tokens to "+tokenCap);
         continue;
@@ -591,6 +599,7 @@ async function main(){
   let deathCause = null;     // "api" = transport/provider failure, null = model behavior
   let deathError = null;
   let idleStall = 0;       // consecutive turns with no tool calls
+  let starvedStall = 0;    // turns where thinking ate the whole token budget
   let wroteOnce = false;   // has the model attempted any write_file yet?
   let liveSteps = 0;       // steps where the model actually responded
 
@@ -598,6 +607,7 @@ async function main(){
   while(step < MAX_STEPS && !finished){
     step++;
     let data, msg, emptyRetries=0;
+    const usageBefore={ completion:Number(usage.completion_tokens||0), reasoning:Number(usage.reasoning_tokens||0) };
     try{
       const turn=await chat(messages);
       data=turn.data; msg=turn.message; emptyRetries=turn.emptyRetries||0;
@@ -624,6 +634,23 @@ async function main(){
     if(calls.length === 0){
       // model spoke without acting - nudge once, else treat as finished
       console.log("[step "+step+"] (no tool call) "+String(msg.content||"").slice(0,120));
+      // Thinking can expand to fill the whole completion budget (Hy4 reasoned
+      // 65536/65536 tokens, twice, emitting no tool call). That is a budget
+      // problem, not a finished model: cap reasoning tokens and make it act.
+      const completionDelta=Number(usage.completion_tokens||0)-usageBefore.completion;
+      const reasoningDelta=Number(usage.reasoning_tokens||0)-usageBefore.reasoning;
+      const starved=Number.isFinite(tokenCap)&&tokenCap>0&&completionDelta>=tokenCap*0.95&&(reasoningDelta>=completionDelta*0.9||!String(msg.content||"").trim());
+      if(starved && ++starvedStall<=3){
+        if(starvedStall===1){
+          reasoningTokenCap=Math.max(2048,Math.floor(tokenCap/2));
+          console.log("[step "+step+"] thinking used the whole token budget · capping reasoning at "+reasoningTokenCap+" tokens and retrying ("+starvedStall+"/3)");
+        }else{
+          reasoningOff=true; reasoningTokenCap=null;
+          console.log("[step "+step+"] thinking still used the whole token budget · switching thinking off and retrying ("+starvedStall+"/3)");
+        }
+        messages.push({ role:"user", content:"Your thinking used the whole token budget before any tool call, so nothing was saved. Thinking is cut back now. Stop planning: call write_file NOW with the first chunk, then keep building in smaller pieces." });
+        continue;
+      }
       if(++idleStall > 1){ finished = true; break; }
       messages.push({ role:"user", content:`Keep going using the tools (${toolHint}), or call done() if finished.` });
       continue;
