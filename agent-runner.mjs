@@ -438,7 +438,7 @@ async function chatOnce(messages){
   // Google Gemini 3+ (incl. Argon): Google says keep temperature at the default 1.0;
   // lower values cause looping in multi-step reasoning (Argon looped 40 steps at 0).
   // Tencent Hy4 loops in its thinking at 0 (proved on Banana Drama and Elden Ring).
-  const temperature = temperatureOverride ?? ((moonshotMode || isGoogleSource || /^tencent//i.test(model)) ? 1 : 0);
+  const temperature = temperatureOverride ?? ((moonshotMode || isGoogleSource || String(model).toLowerCase().startsWith("tencent/")) ? 1 : 0);
   const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
   if(ONESHOT) return streamOneShotChat(messages, temperature, activeKey);
   const streaming=moonshotMode;
