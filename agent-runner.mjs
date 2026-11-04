@@ -324,8 +324,7 @@ function reasoningRequestFields(){
     return { reasoning_effort: map[String(REASONING_LEVEL).toLowerCase()] || "max" };
   }
   // OpenRouter accepts only one of effort / max_tokens, never both.
-  if(reasoningOff) return { reasoning:{ effort:"none" } };
-  return reasoningTokenCap ? { reasoning:{ max_tokens:reasoningTokenCap } } : { reasoning:{ effort:REASONING_LEVEL } };
+  return { reasoning:{ effort:REASONING_LEVEL } };
 }
 // Moonshot can think for longer than undici's five-minute headers timeout.
 // Stream the response and preserve native tool calls; dropping those calls used
@@ -438,7 +437,8 @@ async function chatOnce(messages){
   // Keep temperature 0 for every other provider so the battery stays deterministic there.
   // Google Gemini 3+ (incl. Argon): Google says keep temperature at the default 1.0;
   // lower values cause looping in multi-step reasoning (Argon looped 40 steps at 0).
-  const temperature = (moonshotMode || isGoogleSource) ? 1 : 0;
+  // Tencent Hy4 loops in its thinking at 0 (proved on Banana Drama and Elden Ring).
+  const temperature = temperatureOverride ?? ((moonshotMode || isGoogleSource || /^tencent//i.test(model)) ? 1 : 0);
   const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
   if(ONESHOT) return streamOneShotChat(messages, temperature, activeKey);
   const streaming=moonshotMode;
@@ -459,12 +459,11 @@ async function chatOnce(messages){
 // "after N retries" only when retries actually happened.
 const lastProviderCall={ retries:0, exhausted:false };
 let tokenCap = Math.min(TEST?.maxTokens || 0, Number(flag("max-tokens", 0)) || Infinity);
-// Set reactively when a turn's thinking eats the whole completion budget before
-// any tool call (Hy4 reasoned 65536/65536 tokens in a planning loop, twice, and
-// delivered nothing). First cap reasoning tokens; providers that ignore that
-// (Tencent does) then get thinking switched off entirely, which unblocks them.
-let reasoningTokenCap = null;
-let reasoningOff = false;
+// Reasoning models can loop at temperature 0: Hy4 repeated "Need maybe use ..."
+// for 65536/65536 thinking tokens and never called a tool. At temperature 1 it
+// wrote files after ~20k tokens at the same max thinking. Set when a turn's
+// thinking eats the whole budget; thinking is never reduced.
+let temperatureOverride = null;
 function retryWait(error, attempt){ return Math.min(retryAfterMsFromError(error, attempt), 5*60_000); }
 // Never let the old provider's thinking blocks reach a new one.
 function stripProviderReasoning(messages){
@@ -634,21 +633,17 @@ async function main(){
     if(calls.length === 0){
       // model spoke without acting - nudge once, else treat as finished
       console.log("[step "+step+"] (no tool call) "+String(msg.content||"").slice(0,120));
-      // Thinking can expand to fill the whole completion budget (Hy4 reasoned
-      // 65536/65536 tokens, twice, emitting no tool call). That is a budget
-      // problem, not a finished model: cap reasoning tokens and make it act.
+      // Thinking that fills the whole budget with no tool call is a degenerate
+      // loop (temperature 0) or overlong planning, not a finished model. Drop the
+      // dead turn, move to temperature 1 and retry at full thinking.
       const completionDelta=Number(usage.completion_tokens||0)-usageBefore.completion;
       const reasoningDelta=Number(usage.reasoning_tokens||0)-usageBefore.reasoning;
       const starved=Number.isFinite(tokenCap)&&tokenCap>0&&completionDelta>=tokenCap*0.95&&(reasoningDelta>=completionDelta*0.9||!String(msg.content||"").trim());
       if(starved && ++starvedStall<=3){
-        if(starvedStall===1){
-          reasoningTokenCap=Math.max(2048,Math.floor(tokenCap/2));
-          console.log("[step "+step+"] thinking used the whole token budget · capping reasoning at "+reasoningTokenCap+" tokens and retrying ("+starvedStall+"/3)");
-        }else{
-          reasoningOff=true; reasoningTokenCap=null;
-          console.log("[step "+step+"] thinking still used the whole token budget · switching thinking off and retrying ("+starvedStall+"/3)");
-        }
-        messages.push({ role:"user", content:"Your thinking used the whole token budget before any tool call, so nothing was saved. Thinking is cut back now. Stop planning: call write_file NOW with the first chunk, then keep building in smaller pieces." });
+        messages.pop();
+        temperatureOverride=1;
+        console.log("[step "+step+"] thinking used the whole token budget with no tool call · retrying at temperature 1, thinking unchanged ("+starvedStall+"/3)");
+        if(starvedStall===2) messages.push({ role:"user", content:"Your last reply spent the whole token budget thinking and saved nothing. Write the project in pieces: call write_file with the first file now, then keep going with write_file and append_file." });
         continue;
       }
       if(++idleStall > 1){ finished = true; break; }
