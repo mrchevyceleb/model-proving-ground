@@ -49,8 +49,8 @@ const INSTANCE_ID = randomUUID();
 const HOST_NAME = os.hostname() || "unknown-host";
 
 const DB_PATH = process.env.PG_DB_PATH ? path.resolve(process.env.PG_DB_PATH) : LOCAL_DB_PATH;
-// Cross-machine single-writer coordination is handled by the Supabase lock
-// There is no local file lock and no global writer lock; Supabase coordinates peers.
+// Cross-machine coordination is handled by Supabase peer sync.
+// There is no local file lock or global writer lock; isolated PG_DB_PATH runs are local-only.
 function envClampedInt(name, fallback, {min, max}){
   const raw = process.env[name];
   if (raw == null || raw === "") return fallback;
@@ -414,8 +414,8 @@ db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_test ON results(model_id,t
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_job_items_job_position ON job_items(job_id,position)");
 
-// Supabase shared state: acquire the remote single-writer lock, then merge the
-// canonical remote rows into this local DB before any queue recovery runs.
+// Supabase shared state: merge canonical remote rows into this local DB before
+// any queue recovery runs.
 // Disabled automatically for explicit PG_DB_PATH runs (tests, side DBs).
 const sync = await initSupabaseSync({
   db,
@@ -1716,13 +1716,15 @@ async function makeVideoReady(model,test,last,baseMessages,onProgress,started,si
 function isAbortError(error){
   if(!error) return false;
   if(error.name==="AbortError") return true;
-  const msg=String(error.message||"");
-  return /aborted|AbortError|cancelled by user/i.test(msg);
+  return /cancelled by user/i.test(String(error.message||""));
 }
 function isRetryableProviderError(error){
   if(!error || isAbortError(error)) return false;
   if(error.retryableProvider) return true;
   const msg=String(error.message||error);
+  // node:http reports a premature response close as Error("aborted"), usually
+  // with ECONNRESET. That is a provider drop, not an explicit user AbortError.
+  if(/^aborted$/i.test(msg)) return true;
   if(/HTTP\s*5\d\d/i.test(msg)) return true;
   if(/Internal Server Error/i.test(msg)) return true;
   if(/Stream ended before a terminal/i.test(msg)) return true;
