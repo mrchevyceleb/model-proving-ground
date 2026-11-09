@@ -438,14 +438,17 @@ if(sync.enabled){
 
 // A crash may leave the currently claimed item marked running. Requeue it so
 // the exact model/test resumes on the next launch instead of disappearing.
-db.exec("BEGIN IMMEDIATE");
-try{
-  db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL WHERE status='running'").run();
-  db.prepare("UPDATE results SET status='queued',error=NULL,started=NULL WHERE id IN (SELECT result_id FROM job_items WHERE status='queued')").run();
-  db.prepare("UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE status IN ('running','queued','cancelling') AND EXISTS (SELECT 1 FROM job_items WHERE job_items.job_id=jobs.id AND job_items.status='queued')").run();
-  db.prepare("UPDATE results SET status='interrupted',error=COALESCE(error,'Run has no durable queue record') WHERE status IN ('queued','running') AND id NOT IN (SELECT result_id FROM job_items)").run();
-  db.exec("COMMIT");
-}catch(error){ db.exec("ROLLBACK");throw error; }
+// A paused peer owns no workers: never requeue another machine's shared run.
+if(!PAUSE_QUEUE){
+  db.exec("BEGIN IMMEDIATE");
+  try{
+    db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL WHERE status='running'").run();
+    db.prepare("UPDATE results SET status='queued',error=NULL,started=NULL WHERE id IN (SELECT result_id FROM job_items WHERE status='queued')").run();
+    db.prepare("UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE status IN ('running','queued','cancelling') AND EXISTS (SELECT 1 FROM job_items WHERE job_items.job_id=jobs.id AND job_items.status='queued')").run();
+    db.prepare("UPDATE results SET status='interrupted',error=COALESCE(error,'Run has no durable queue record') WHERE status IN ('queued','running') AND id NOT IN (SELECT result_id FROM job_items)").run();
+    db.exec("COMMIT");
+  }catch(error){ db.exec("ROLLBACK");throw error; }
+}
 
 function sendJson(res, code, data){
   const body = JSON.stringify(data);
@@ -1284,7 +1287,7 @@ function createPersistedJob(models,tests,reasoningOverride=undefined){
   return{id,status:"queued",created,started:null,completed:null,done:0,failed:0,current:null,error:null,cancelRequested:false,items};
 }
 
-for(const row of db.prepare("SELECT id FROM jobs WHERE status='queued' ORDER BY created,id").all()){
+if(!PAUSE_QUEUE)for(const row of db.prepare("SELECT id FROM jobs WHERE status='queued' ORDER BY created,id").all()){
   const job=loadPersistedJob(row.id);
   if(job){jobs.set(job.id,job);jobQueue.push(job);}
 }
@@ -1359,8 +1362,8 @@ function partialArtifactWorthKeeping(output,test,{continuation=false}={}){
   return false;
 }
 
-function providerHttpsPost(urlString, { headers, body, signal, timeoutMs=SIMPLE_COMPLETION_TIMEOUT_MS } = {}){
-  // Raw https instead of global fetch/undici. Node fetch defaults
+function providerPost(urlString, { headers, body, signal, timeoutMs=SIMPLE_COMPLETION_TIMEOUT_MS } = {}){
+  // Raw node http/https instead of global fetch/undici. Node fetch defaults
   // headersTimeout/bodyTimeout to 300_000ms (~5m). That is NOT studio
   // architecture. Simple tests are 90 min; thinking models can sit silent
   // before the first token.
@@ -1368,10 +1371,11 @@ function providerHttpsPost(urlString, { headers, body, signal, timeoutMs=SIMPLE_
   const payload = typeof body === "string" ? body : JSON.stringify(body || {});
   const hdrs = { ...(headers || {}), "Content-Length": Buffer.byteLength(payload) };
   return new Promise((resolve, reject) => {
-    const req = https.request({
+    const transport=url.protocol==="http:"?http:https;
+    const req = transport.request({
       protocol: url.protocol,
       hostname: url.hostname,
-      port: url.port || 443,
+      port: url.port || (url.protocol==="http:"?80:443),
       path: url.pathname + url.search,
       method: "POST",
       headers: hdrs,
@@ -1440,7 +1444,7 @@ async function streamSimpleCompletion(model,test,{maxTokens,messages,allowLength
       body.enable_thinking=true;
     }
   }
-  const response=await providerHttpsPost(endpoint,{
+  const response=await providerPost(endpoint,{
     headers,
     body:JSON.stringify(body),
     signal:parentSignal,
@@ -2803,14 +2807,14 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/jobs\/([0-9a-f-]+)$/i);
     if(match&&req.method==="GET"){
-      const job=jobs.get(match[1])||loadPersistedJob(match[1]);
+      const job=PAUSE_QUEUE ? loadPersistedJob(match[1]) : jobs.get(match[1])||loadPersistedJob(match[1]);
       if(!job)return sendJson(res,404,{error:"job not found"});
       jobs.set(job.id,job);
       return sendJson(res,200,publicJob(job));
     }
     if(req.method==="GET"&&pathname==="/api/jobs"){
       const rows=db.prepare("SELECT id FROM jobs ORDER BY created DESC,id DESC LIMIT 20").all();
-      const recent=rows.map(row=>jobs.get(row.id)||loadPersistedJob(row.id)).filter(Boolean);
+      const recent=rows.map(row=>PAUSE_QUEUE ? loadPersistedJob(row.id) : jobs.get(row.id)||loadPersistedJob(row.id)).filter(Boolean);
       for(const job of recent)jobs.set(job.id,job);
       return sendJson(res,200,recent.map(publicJob));
     }
@@ -2906,7 +2910,7 @@ function shutdown(){
   stopAllLaunches();
   for(const child of activeOpenScadChildren)terminateProcessTree(child);
   for(const child of activeArtifactSmokeChildren)terminateProcessTree(child);
-  try{
+  if(!PAUSE_QUEUE)try{
     db.exec("BEGIN IMMEDIATE");
     db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL,completed=NULL WHERE status='running'").run();
     db.prepare("UPDATE results SET status='queued',error=NULL,started=NULL,completed=NULL WHERE id IN (SELECT result_id FROM job_items WHERE status='queued')").run();
