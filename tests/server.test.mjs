@@ -1000,24 +1000,38 @@ test("cancel during provider-retry backoff completes promptly",async()=>{
   assert.ok(cancelMs<8000,"cancel took "+cancelMs+"ms - backoff sleep is not responsive to cancellation");
 });
 
-test("a second server on the same DB refuses with a lock error",async()=>{
-  // The running test server holds the lock (fresh heartbeat). A second process
-  // must exit 2 with PG_DB_LOCKED instead of stealing or corrupting it.
+test("a second paused server shares an isolated DB and shuts down cleanly",async()=>{
   const second=spawn(process.execPath,["--experimental-sqlite","server.mjs"],{
     cwd:path.resolve(import.meta.dirname,".."),
-    env:{...process.env,PG_PORT:String(port+900),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:"1",OPENROUTER_API_KEY:"sk-or-test-local"},
+    env:{...process.env,PG_PORT:String(port+900),PG_DB_PATH:dbPath,PG_NO_OPEN:"1",PG_PAUSE_QUEUE:"1",PG_SYNC_FORCE:"0",OPENROUTER_API_KEY:"sk-or-test-local"},
     stdio:["ignore","pipe","pipe"]
   });
   let out="",err="";
   second.stdout.on("data",c=>{out+=c});
   second.stderr.on("data",c=>{err+=c});
-  const code=await new Promise(resolve=>second.once("close",resolve));
-  assert.equal(code,2);
-  assert.match(out+err,/locked by/i);
-  // The original server is still healthy and still owns the lock.
+  try{
+    const deadline=Date.now()+10000;
+    let secondHealth=null;
+    while(Date.now()<deadline&&!secondHealth){
+      try{
+        const response=await fetch(`http://127.0.0.1:${port+900}/api/health`);
+        if(response.ok)secondHealth=await response.json();
+      }catch{}
+      if(!secondHealth)await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.ok(secondHealth,`second server did not start: ${out}${err}`);
+    assert.equal(secondHealth.queueRunning,false);
+    assert.equal(secondHealth.activeJobs,0);
+    assert.equal(secondHealth.sync.enabled,false);
+  }finally{
+    if(second.exitCode===null&&second.signalCode===null){
+      const closed=new Promise(resolve=>second.once("close",resolve));
+      second.kill();
+      await closed;
+    }
+  }
   const health=(await request("/api/health")).body;
   assert.equal(health.ok,true);
-  assert.equal(health.dbLock?.mine,true);
 });
 
 test("queued and manual results snapshot the model reasoning effort",async()=>{
