@@ -479,27 +479,108 @@ test("Printable Object results export as Bambu Studio-ready STL",{skip:!openScad
   assert.equal(wrongType.status,400);
 });
 
-test("queued jobs survive a restart, reconcile running work, and can be cancelled",async()=>{
-  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="example/cheap-model");
+test("paused peers mirror live job updates without claiming or requeueing work",async()=>{
+  const localModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/qwen-test",displayName:"Local Qwen Test"})});
+  assert.ok([200,201].includes(localModel.response.status));
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/qwen-test");
   const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["penguinsvg"]})});
   assert.equal(created.response.status,202);
   assert.equal(created.body.status,"queued");
   const jobId=created.body.id,resultId=created.body.items[0].resultId;
+  const sentinel=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["penguinsvg"]})});
+  assert.equal(sentinel.response.status,202);
+  const sentinelId=sentinel.body.id;
+  const providerCalls=lmCallCounts.get("local/qwen-test")||0;
   await stopServer();
-  const database=new DatabaseSync(dbPath);
-  database.prepare("UPDATE jobs SET status='running',started=? WHERE id=?").run(Date.now(),jobId);
-  database.prepare("UPDATE job_items SET status='running',started=? WHERE job_id=?").run(Date.now(),jobId);
-  database.prepare("UPDATE results SET status='running',started=? WHERE id=?").run(Date.now(),resultId);
+  let database=new DatabaseSync(dbPath);
+  const started=Date.now();
+  database.prepare("UPDATE jobs SET status='running',started=?,current_json=? WHERE id=?").run(started,JSON.stringify({testId:"penguinsvg",phase:"agent loop"}),jobId);
+  database.prepare("UPDATE job_items SET status='running',started=? WHERE job_id=?").run(started,jobId);
+  database.prepare("UPDATE results SET status='running',started=? WHERE id=?").run(started,resultId);
   database.close();
   await startServer();
   const resumed=await request(`/api/jobs/${jobId}`);
-  assert.equal(resumed.body.status,"queued");
-  assert.equal(resumed.body.items[0].status,"queued");
-  assert.equal((await request(`/api/results/${resultId}`)).body.status,"queued");
-  const cancelled=await request(`/api/jobs/${jobId}/cancel`,{method:"POST",body:"{}"});
+  assert.equal(resumed.body.status,"running");
+  assert.equal(resumed.body.current.phase,"agent loop");
+  assert.equal(resumed.body.items[0].status,"running");
+  assert.equal((await request(`/api/results/${resultId}`)).body.status,"running");
+  const health=(await request("/api/health")).body;
+  assert.equal(health.queueRunning,false);
+  assert.equal(health.activeJobs,0);
+  assert.equal(health.queuedJobs,0);
+  await new Promise(resolve=>setTimeout(resolve,100));
+  assert.equal((await request(`/api/jobs/${sentinelId}`)).body.status,"queued");
+  assert.equal(lmCallCounts.get("local/qwen-test")||0,providerCalls);
+  await stopServer();
+  database=new DatabaseSync(dbPath);
+  assert.deepEqual({...database.prepare("SELECT status,started FROM jobs WHERE id=?").get(jobId)},{status:"running",started});
+  assert.deepEqual({...database.prepare("SELECT status,started FROM job_items WHERE job_id=?").get(jobId)},{status:"running",started});
+  assert.deepEqual({...database.prepare("SELECT status,started FROM results WHERE id=?").get(resultId)},{status:"running",started});
+  assert.equal(database.prepare("SELECT status FROM jobs WHERE id=?").get(sentinelId).status,"queued");
+  database.close();
+  await startServer();
+  database=new DatabaseSync(dbPath);
+  const completed=Date.now();
+  database.prepare("UPDATE jobs SET status='complete',done=1,completed=?,current_json=NULL WHERE id=?").run(completed,jobId);
+  database.prepare("UPDATE job_items SET status='complete',completed=? WHERE job_id=?").run(completed,jobId);
+  database.prepare("UPDATE results SET status='complete',completed=? WHERE id=?").run(completed,resultId);
+  database.close();
+  const synced=await request(`/api/jobs/${jobId}`);
+  assert.equal(synced.body.status,"complete");
+  assert.equal(synced.body.items[0].status,"complete");
+  const listed=(await request("/api/jobs")).body.find(job=>job.id===jobId);
+  assert.equal(listed.status,"complete");
+  assert.equal((await request(`/api/jobs/${sentinelId}`)).body.status,"queued");
+  assert.equal(lmCallCounts.get("local/qwen-test")||0,providerCalls);
+  await stopServer();
+  database=new DatabaseSync(dbPath);
+  assert.equal(database.prepare("SELECT status FROM jobs WHERE id=?").get(jobId).status,"complete");
+  assert.equal(database.prepare("SELECT status FROM job_items WHERE job_id=?").get(jobId).status,"complete");
+  assert.equal(database.prepare("SELECT status FROM results WHERE id=?").get(resultId).status,"complete");
+  database.close();
+});
+
+test("unpaused restarts reconcile interrupted work and keep it cancellable",async()=>{
+  if(!server)await startServer();
+  const createdModel=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/provider-slow",displayName:"Local Provider Slow"})});
+  assert.ok([200,201].includes(createdModel.response.status));
+  const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/provider-slow");
+  const blocker=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["halo"]})});
+  const target=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["penguinsvg"]})});
+  assert.equal(blocker.response.status,202);
+  assert.equal(target.response.status,202);
+  const blockerId=blocker.body.id,targetId=target.body.id,targetResultId=target.body.items[0].resultId;
+  await stopServer();
+  const database=new DatabaseSync(dbPath);
+  const started=Date.now();
+  database.prepare("UPDATE jobs SET created=? WHERE id=?").run(started-60000,blockerId);
+  database.prepare("UPDATE jobs SET status='running',started=?,current_json=? WHERE id=?").run(started,JSON.stringify({testId:"penguinsvg",phase:"agent loop"}),targetId);
+  database.prepare("UPDATE job_items SET status='running',started=? WHERE job_id=?").run(started,targetId);
+  database.prepare("UPDATE results SET status='running',started=? WHERE id=?").run(started,targetResultId);
+  database.close();
+  await startServer({pauseQueue:false,env:{PG_JOB_CONCURRENCY:"1"}});
+  let blockerState=await request(`/api/jobs/${blockerId}`);
+  const runDeadline=Date.now()+5000;
+  while(Date.now()<runDeadline&&blockerState.body.status!=="running"){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    blockerState=await request(`/api/jobs/${blockerId}`);
+  }
+  assert.equal(blockerState.body.status,"running",JSON.stringify({current:blockerState.body.current,error:blockerState.body.error,items:blockerState.body.items}));
+  const recovered=await request(`/api/jobs/${targetId}`);
+  assert.equal(recovered.body.status,"queued");
+  assert.equal(recovered.body.items[0].status,"queued");
+  assert.equal((await request(`/api/results/${targetResultId}`)).body.status,"queued");
+  const cancelled=await request(`/api/jobs/${targetId}/cancel`,{method:"POST",body:"{}"});
   assert.equal(cancelled.body.status,"cancelled");
   assert.equal(cancelled.body.items[0].status,"cancelled");
-  assert.equal((await request(`/api/results/${resultId}`)).body.status,"cancelled");
+  assert.equal((await request(`/api/results/${targetResultId}`)).body.status,"cancelled");
+  await request(`/api/jobs/${blockerId}/cancel`,{method:"POST",body:"{}"});
+  const cancelDeadline=Date.now()+8000;
+  while(Date.now()<cancelDeadline&&blockerState.body.status!=="cancelled"){
+    await new Promise(resolve=>setTimeout(resolve,50));
+    blockerState=await request(`/api/jobs/${blockerId}`);
+  }
+  assert.equal(blockerState.body.status,"cancelled");
 });
 
 test("local benchmark jobs route to the LM Studio-compatible endpoint",async()=>{
