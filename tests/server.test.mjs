@@ -338,6 +338,7 @@ test("paused peers mirror live job updates without claiming or requeueing work",
 });
 
 test("queued jobs survive a restart, reconcile running work, and can be cancelled",async()=>{
+  if(!server)await startServer();
   // Recovery requeue only runs on an unpaused boot: a paused peer owns no
   // workers and must never requeue another machine's shared run.
   const model=(await request("/api/models")).body.find(item=>item.source==="lm-studio"&&item.openrouter_id==="local/qwen-test");
