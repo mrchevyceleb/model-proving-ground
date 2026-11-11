@@ -7,8 +7,8 @@ import path from "path";
 import { spawn, spawnSync } from "child_process";
 import { buildPromptBlueprint, ONESHOT_SYSTEM_PROMPT } from "./benchmark-config.mjs";
 import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
-import { piCatalog, piProviderExtensions, resolvePiCommand } from "./arena/router.mjs";
-import { claudeResultTotals } from "./arena/core.mjs";
+import { piCatalog, piProviderExtensions, resolvePiCommand, claudeResultTotals } from "./oneshot-routing.mjs";
+
 
 const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
 const NO_OUTPUT_MS = Math.max(STALL_MS, Number(process.env.PG_NO_OUTPUT_MS || 60*60_000));
@@ -160,7 +160,7 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   if(blueprint.attachments?.length){
     const shots = path.join(work,"screenshots");
     fs.mkdirSync(shots,{recursive:true});
-    for(const name of blueprint.attachments) fs.copyFileSync(path.join(import.meta.dirname,"fixtures","v3",test.id,name),path.join(shots,name));
+    for(const name of blueprint.attachments) fs.copyFileSync(path.join(import.meta.dirname,"fixtures","v2",test.id,name),path.join(shots,name));
     prompt += "\n\n(The screenshots are in the screenshots folder, in scroll order by filename. That folder is deleted before the site runs, so nothing can link to it.)";
   }
   let saved = null;

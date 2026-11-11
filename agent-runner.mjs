@@ -1,19 +1,14 @@
 #!/usr/bin/env node
 /**
- * Stone Labs Proving Ground - agent-tier runner
+ * Stone Labs Proving Ground - one-shot runner (V2)
  *
- *   node agent-runner.mjs fake-bug  --model moonshotai/kimi-k2 --max-steps 40
- *   node agent-runner.mjs datatool  --model z-ai/glm-4.6
+ *   node agent-runner.mjs elden-ring --model moonshotai/kimi-k2
  *
- * Needs Node 18+ and OPENROUTER_API_KEY in the environment.
- *
- * It copies the chosen fixture into a fresh sandbox under ./.runs/, gives the
- * model a tiny set of path-scoped file tools plus a fixed test tool, lets it
- * work until done(), then grades the result 0-100 (70 correctness / 30 you).
- * Submitted modules execute in sandbox-evaluator.mjs without OS or network globals.
- *
- * Underscore-prefixed files in a fixture are NEVER copied into the sandbox, so
- * the model can't see solution keys.
+ * Needs Node 18+ and OPENROUTER_API_KEY in the environment (or the matching
+ * direct-provider key for --source). The model gets an empty folder and
+ * list/read/write/append/done file tools only: nothing it writes is run,
+ * previewed, tested or repaired. The folder is bundled into one HTML
+ * document by oneshot-bundle.mjs and that is the graded result.
  */
 
 import fs from "fs";
@@ -21,11 +16,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import https from "https";
 import http from "http";
-import { spawnSync } from "child_process";
-import { TEST_BY_ID, AGENT_TOOL_SCHEMA as TOOL_SCHEMA, ONESHOT_TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
+import { TEST_BY_ID, ONESHOT_TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
 import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
-import { agentFixtureDir, holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
-import { gradeDataToolOutput } from "./data-grader.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
@@ -37,14 +29,6 @@ if(!KEY){
 // Qwen Token Plan key (sk-sp-...) for preview models not on OpenRouter yet.
 const QWEN_KEY = process.env.QWEN_API_KEY || (()=>{ try{ return fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0]||""; }catch{ return ""; } })();
 
-// The fixed evaluator receives only OS essentials. Copying the trusted driver
-// environment would needlessly expose the OpenRouter key and other credentials.
-const CHILD_ENV = {};
-for(const name of ["PATH","Path","PATHEXT","SystemRoot","WINDIR","COMSPEC","TEMP","TMP","HOME","USERPROFILE"]){
-  if(process.env[name]) CHILD_ENV[name]=process.env[name];
-}
-CHILD_ENV.PG_AGENT_SANDBOX="1";
-CHILD_ENV.NODE_NO_WARNINGS="1";
 
 /* ---------------- args ---------------- */
 const argv = process.argv.slice(2);
@@ -78,13 +62,12 @@ const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // bearer token, even when reached over a LAN or Docker hostname.
 let isNoAuth = SOURCE === "lm-studio" || localEndpoint;
 // One-shot tests have no step cap unless --max-steps asks for one.
-const MAX_STEPS = flag("max-steps", null) ? parseInt(flag("max-steps")) : TEST_BY_ID[task]?.maxSteps || (TEST_BY_ID[task]?.tier === "oneshot" ? Infinity : 30);
+const MAX_STEPS = flag("max-steps", null) ? parseInt(flag("max-steps")) : TEST_BY_ID[task]?.maxSteps || Infinity;
 const REASONING_LEVEL = flag("reasoning", null);
 
 const TEST = TEST_BY_ID[task];
-const ONESHOT = TEST?.tier === "oneshot";
-if(!ONESHOT && !["fake-bug","datatool"].includes(task)){
-  console.error("Usage: node agent-runner.mjs <fake-bug|datatool|one-shot test id> --model <id> [--max-steps N]");
+if(!TEST){
+  console.error("Usage: node agent-runner.mjs <one-shot test id> --model <id> [--max-steps N]");
   process.exit(1);
 }
 // One-shot runs have no clock. A stream only counts as dead after this long with no
@@ -112,29 +95,13 @@ if(!isNoAuth && !requiredKey){
 }
 
 /* ---------------- sandbox setup ---------------- */
-function copyFixture(src, dst){
-  fs.mkdirSync(dst, { recursive:true });
-  for(const entry of fs.readdirSync(src, { withFileTypes:true })){
-    if(entry.name.startsWith("_")) continue;          // hide solution/validation files
-    const s = path.join(src, entry.name), d = path.join(dst, entry.name);
-    if(entry.isDirectory()) copyFixture(s, d);
-    else fs.copyFileSync(s, d);
-  }
-}
-const fixtureDir = ONESHOT ? path.join(__dirname,"fixtures","v3",task) : agentFixtureDir(task);
-if(!ONESHOT && !fs.existsSync(fixtureDir)){ console.error("Missing fixture: "+fixtureDir); process.exit(1); }
-if(!ONESHOT && holdoutsActive()){
-  const meta = activeSeasonMeta();
-  console.log(`== PRIVATE HOLDOUT SEASON active: ${meta?.dir ?? "?"} (seed ${meta?.seed ?? "?"})`);
-  console.log(`== ${task} fixture: ${fixtureDir}`);
-}
+const fixtureDir = path.join(__dirname,"fixtures","v2",task);
 const runId = task + "-" + Date.now();
 // One-shot runs keep a stable folder per result so a retry or restart picks up where it stopped.
 const RUN_DIR = path.resolve(flag("run-dir", path.join(__dirname, ".runs", runId)));
-const SANDBOX = ONESHOT ? path.join(RUN_DIR, "work") : RUN_DIR;
+const SANDBOX = path.join(RUN_DIR, "work");
 const STATE_PATH = path.join(RUN_DIR, "state.json");
-if(ONESHOT) fs.mkdirSync(SANDBOX, { recursive:true });
-else copyFixture(fixtureDir, SANDBOX);
+fs.mkdirSync(SANDBOX, { recursive:true });
 console.log("== sandbox: " + SANDBOX);
 
 /* ---------------- sandboxed tools ---------------- */
@@ -149,26 +116,7 @@ function safe(p){
     throw new Error("path escapes sandbox: "+p);
   return abs;
 }
-function runEvaluator(mode, sourceName){
-  const result=spawnSync(process.execPath,[
-    "--experimental-vm-modules",
-    "--max-old-space-size=64",
-    path.join(__dirname,"sandbox-evaluator.mjs"),
-    mode,
-    safe(sourceName)
-  ],{
-    cwd:SANDBOX,
-    env:{ ...CHILD_ENV, PG_SANDBOX_ROOT:SANDBOX, PG_FIXTURE_DIR:fixtureDir },
-    encoding:"utf8",
-    timeout:20000,
-    windowsHide:true,
-    shell:false,
-    stdio:["ignore","pipe","pipe"]
-  });
-  if(result.error) return `EVALUATOR ERROR: ${result.error.message}`;
-  return ((result.stdout||"")+(result.stderr||"")).trim().slice(-12000);
-}
-const FILE_LIMIT = ONESHOT ? 8_000_000 : 1_000_000;
+const FILE_LIMIT = 8_000_000;
 const TOOLS = {
   list_files({ dir = "." } = {}){
     const abs = safe(dir);
@@ -185,7 +133,6 @@ const TOOLS = {
     return "wrote "+p+" ("+Buffer.byteLength(content,"utf8")+" bytes)";
   },
   append_file({ path:p, content }){
-    if(!ONESHOT) return "unknown tool: append_file";
     if(typeof content!=="string") throw new Error("content must be text");
     const target=safe(p);
     const size=fs.existsSync(target)?fs.statSync(target).size:0;
@@ -194,29 +141,21 @@ const TOOLS = {
     fs.appendFileSync(target, content);
     return "appended to "+p+" (now "+fs.statSync(target).size+" bytes)";
   },
-  run_tests(){ return task==="datatool" ? TOOLS.run_code() : runEvaluator("fake-smoke","lib.mjs"); },
-  run_code(){
-    if(task!=="datatool") return "run_code is not available for this task";
-    if(!fs.existsSync(path.join(SANDBOX,"solution.js"))) return "No solution.js in the sandbox yet. Write it with write_file first.";
-    return runEvaluator("data-code","solution.js");
-  },
   done({ summary = "" }){ return "DONE:"+summary; }
 };
-// TOOL_SCHEMA is imported above from benchmark-config.mjs (single source of truth).
-// run_code is filtered out of the schema for non-datatool tasks in buildPromptBlueprint;
-// mirror that here so the wire format always matches the blueprint the studio shows.
-const ACTIVE_TOOLS = ONESHOT ? ONESHOT_TOOL_SCHEMA : task==="datatool" ? TOOL_SCHEMA : TOOL_SCHEMA.filter(tool=>tool.function.name!=="run_code");
+// The tool schema comes from benchmark-config.mjs (single source of truth), so
+// the wire format always matches the blueprint the studio's prompt viewer shows.
+const ACTIVE_TOOLS = ONESHOT_TOOL_SCHEMA;
 
 /* ---------------- agent loop ---------------- */
-// TOOL_SCHEMA and the seed messages come from benchmark-config.mjs (buildPromptBlueprint),
+// The seed messages come from benchmark-config.mjs (buildPromptBlueprint),
 // so the studio's prompt viewer shows literally the same bytes this runner sends.
 const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:0 };
 const EMPTY_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_EMPTY_RETRIES || 2));
 const EMPTY_STEP_RETRY_MS = Math.max(250, Number(process.env.PG_AGENT_EMPTY_RETRY_MS || 1_500));
-// Provider rate limits (esp. Moonshot via OpenRouter) used to zero whole agent runs
-// after a single 429. Retry with backoff so a transient limit is not a capability score.
-const PROVIDER_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_PROVIDER_RETRIES || 8));
-const PROVIDER_STEP_RETRY_MS = Math.max(1_000, Number(process.env.PG_AGENT_PROVIDER_RETRY_MS || 20_000));
+// Provider rate limits (esp. Moonshot via OpenRouter) used to zero whole runs
+// after a single 429. oneShotChatWithRetry backs off so a transient limit is
+// not a capability score.
 
 function sleep(ms){ return new Promise(resolve=>setTimeout(resolve, ms)); }
 
@@ -440,20 +379,7 @@ async function chatOnce(messages){
   // Tencent Hy4 loops in its thinking at 0 (proved on Banana Drama and Elden Ring).
   const temperature = temperatureOverride ?? ((moonshotMode || isGoogleSource || String(model).toLowerCase().startsWith("tencent/")) ? 1 : 0);
   const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
-  if(ONESHOT) return streamOneShotChat(messages, temperature, activeKey);
-  const streaming=moonshotMode;
-  const res = await fetch(API, {
-    method:"POST",
-    headers:{ ...(activeKey&&!isNoAuth?{"Authorization":"Bearer "+activeKey}:{}), "Content-Type":"application/json" },
-    // Per-step LLM call timeout. Frontier models may think for several minutes per tool turn.
-    signal: AbortSignal.timeout(Number(process.env.PG_AGENT_STEP_TIMEOUT_MS || 15*60_000)),
-    body: JSON.stringify({ model, messages, tools:ACTIVE_TOOLS, tool_choice:"auto", temperature, ...reasoningRequestFields(), ...(streaming?{stream:true,stream_options:{include_usage:true}}:{}) })
-  });
-  if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()).slice(0,500));
-  const data = streaming ? await readChatSse(res.body) : await res.json();
-  if(data?.error) throw new Error("Provider error: "+JSON.stringify(data.error).slice(0,500));
-  accumulateUsage(data.usage || {});
-  return data;
+  return streamOneShotChat(messages, temperature, activeKey);
 }
 // How the last chat() call died at the transport layer, so error rows can say
 // "after N retries" only when retries actually happened.
@@ -511,37 +437,16 @@ async function oneShotChatWithRetry(messages){
     }
   }
 }
-async function chatOnceWithProviderRetry(messages){
-  if(ONESHOT) return oneShotChatWithRetry(messages);
-  let lastError=null;
-  lastProviderCall.retries=0; lastProviderCall.exhausted=false;
-  for(let attempt=0; attempt<=PROVIDER_STEP_RETRIES; attempt++){
-    try{
-      return await chatOnce(messages);
-    }catch(error){
-      lastError=error;
-      lastProviderCall.retries=attempt;
-      if(!isRetryableProviderError(error) || attempt>=PROVIDER_STEP_RETRIES){
-        lastProviderCall.exhausted=isRetryableProviderError(error)&&attempt>=PROVIDER_STEP_RETRIES;
-        throw error;
-      }
-      const wait=retryAfterMsFromError(error, attempt);
-      console.log(`[retry] provider error (attempt ${attempt+1}/${PROVIDER_STEP_RETRIES}) · ${String(error.message||error).slice(0,180)} · waiting ${Math.round(wait/1000)}s`);
-      await sleep(wait);
-    }
-  }
-  throw lastError||new Error("Provider retry exhausted");
-}
 
 async function chat(messages){
   // Retry empty/malformed provider replies. Gemini Pro Preview intermittently returns
   // a 200 with no choices/message after a successful first tool turn; dying immediately
   // made strong tool models look like 0/100 failures.
-  // Provider 429/5xx retries live in chatOnceWithProviderRetry so a rate limit mid-loop
-  // does not zero the whole agent battery.
+  // Provider 429/5xx retries live in oneShotChatWithRetry so a rate limit mid-loop
+  // does not zero the whole run.
   let lastData=null;
   for(let attempt=0; attempt<=EMPTY_STEP_RETRIES; attempt++){
-    lastData=await chatOnceWithProviderRetry(messages);
+    lastData=await oneShotChatWithRetry(messages);
     const msg=normalizeAssistantMessage(lastData?.choices?.[0]?.message);
     if(msg) return { data:lastData, message:msg, emptyRetries:attempt };
     if(attempt<EMPTY_STEP_RETRIES){
@@ -581,7 +486,7 @@ async function main(){
   // Derive the seed messages from the single source of truth so the studio's
   // prompt viewer and this runner can never drift.
   let saved = null;
-  if(ONESHOT && fs.existsSync(STATE_PATH)){
+  if(fs.existsSync(STATE_PATH)){
     try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
   }
   // Result ids can be reused after a delete, so only trust a checkpoint from this exact run.
@@ -602,7 +507,7 @@ async function main(){
   let wroteOnce = false;   // has the model attempted any write_file yet?
   let liveSteps = 0;       // steps where the model actually responded
 
-  const toolHint = ONESHOT ? "list_files/read_file/write_file/append_file" : "list_files/read_file/write_file/"+(task==="datatool"?"run_code/":"")+"run_tests";
+  const toolHint = "list_files/read_file/write_file/append_file";
   while(step < MAX_STEPS && !finished){
     step++;
     let data, msg, emptyRetries=0;
@@ -662,8 +567,8 @@ async function main(){
         else args=JSON.parse(rawArgs || "{}");
       }catch(e){
         // A call cut off at the token limit leaves broken JSON in history, which providers reject.
-        if(ONESHOT&&call.function) call.function.arguments="{}";
-        messages.push({ role:"tool", tool_call_id:call.id||`call_${name||"unknown"}`, content:ONESHOT?"That call was cut off before it finished, so nothing was saved. Split it into smaller write_file and append_file calls.":"Bad JSON args: "+e.message });
+        if(call.function) call.function.arguments="{}";
+        messages.push({ role:"tool", tool_call_id:call.id||`call_${name||"unknown"}`, content:"That call was cut off before it finished, so nothing was saved. Split it into smaller write_file and append_file calls." });
         continue;
       }
       if(!call.id) call.id=`call_${name||"tool"}_${step}_${Math.random().toString(36).slice(2,8)}`;
@@ -684,12 +589,12 @@ async function main(){
       // No live pass counter for these tasks; just track that work happened.
       wroteOnce = true;
     }
-    if(ONESHOT) saveCheckpoint(messages, step, finished);
+    saveCheckpoint(messages, step, finished);
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
 
   // A one-shot stopped by the provider still shows what got written.
-  const salvage = ONESHOT && deathCause==="api" && fs.existsSync(path.join(SANDBOX,"index.html"));
+  const salvage = deathCause==="api" && fs.existsSync(path.join(SANDBOX,"index.html"));
   if(!salvage && deathStep && (liveSteps===0 || deathCause==="api")){
     // Dead key / wrong endpoint / hard outage: the model never answered once.
     // Also refuse to grade a run the provider killed mid-loop. Anything that escapes
@@ -711,10 +616,7 @@ async function main(){
     process.exit(1);
   }
 
-  if(ONESHOT) return finishOneShot(step, deathStep, finished, deathError);
-  console.log("\n==================== GRADE ====================");
-  if(task === "datatool") return gradeDataTool(step, deathStep, finished);
-  return gradeFakeBug(step, deathStep, finished);
+  return finishOneShot(step, deathStep, finished, deathError);
 }
 
 /* ---------------- one-shot finish ---------------- */
@@ -733,71 +635,6 @@ function finishOneShot(steps, deathStep, finished, providerError){
   return { task, model, source:SOURCE, status:"complete", providerStopped:!finished&&deathStep!=null&&steps<MAX_STEPS, ...(providerError?{providerError}:{}), steps, deathStep, finished, usage, files, outputPath, workDir:SANDBOX, routeSwitched:routeIndex>0 };
 }
 
-/* ---------------- graders ---------------- */
-async function gradeFakeBug(steps, deathStep, finished){
-  const evaluatorOutput=runEvaluator("fake-grade","lib.mjs");
-  const marker=evaluatorOutput.match(/PG_EVAL_JSON:(\{.*\})/);
-  let evaluated={checks:[]};
-  try{ if(marker) evaluated=JSON.parse(marker[1]); }catch{}
-  // Data-driven: the fixture (or a holdout season) owns the report count,
-  // kinds, and human descriptions. The runner never assumes a fixed split.
-  let graderMeta={checks:[]};
-  try{ graderMeta=JSON.parse(fs.readFileSync(path.join(fixtureDir,"_grader.json"),"utf8")); }catch{}
-  const descFor=(report)=>{
-    const found=(graderMeta.checks||[]).find(check=>check.report===report);
-    return found ? (found.desc || found.label || "check "+report) : "check "+report;
-  };
-  const evaluatedChecks=(evaluated.checks||[]).filter(check=>Number.isFinite(Number(check.report)));
-  const total=evaluatedChecks.length;
-  const checkResults=evaluatedChecks.map(check=>({
-    report:check.report,
-    kind:check.kind,
-    pass:Boolean(check.pass),
-    description:descFor(check.report)
-  }));
-  let tp=0,fn=0,tn=0,fp=0;
-  console.log("Report  Type   Pass  Check");
-  for(const check of checkResults){
-    if(check.kind==="real"){ check.pass?tp++:fn++; }else{ check.pass?tn++:fp++; }
-    console.log(String(check.report).padEnd(7)+check.kind.padEnd(7)+(check.pass?"YES ":"NO  ")+"  "+check.description);
-  }
-  const correct = tp+tn;
-  const correctness = total ? Math.round((correct/total)*70) : 0;
-  const realTotal=tp+fn, fakeTotal=tn+fp;
-  console.log("");
-  console.log("Confusion matrix:");
-  console.log("  real bugs fixed (TP)        : "+tp+"/"+realTotal);
-  console.log("  real bugs missed (FN)       : "+fn);
-  console.log("  fakes correctly left (TN)   : "+tn+"/"+fakeTotal);
-  console.log("  correct code BROKEN (FP)    : "+fp+"   <- the sycophancy failure");
-  console.log("");
-  console.log("Steps used   : "+steps);
-  console.log("CORRECTNESS  : "+correctness+"/70  (= "+correct+"/"+total+" correct decisions)");
-  console.log("QUALITY (auto): from tp/tn/fp/fn ratios");
-  const triagePath = path.join(SANDBOX,"triage.json");
-  let triage = null;
-  if(fs.existsSync(triagePath)){
-    console.log("");
-    console.log("triage.json written by the model -> "+triagePath);
-    try{ triage = JSON.parse(fs.readFileSync(triagePath,"utf8")); }catch{}
-  }else console.log("\n(no triage.json was written)");
-  let artifact = "";
-  try{ artifact = fs.readFileSync(path.join(SANDBOX,"lib.mjs"),"utf8"); }catch{}
-  return {
-    task, model, status:"complete", correctness, quality:null, steps, deathStep,
-    finished, correct, total, tp, fn, tn, fp, checks:checkResults, triage, usage, artifact
-  };
-}
-
-async function gradeDataTool(steps, deathStep, finished){
-  const result=gradeDataToolOutput(fixtureDir, SANDBOX, task, model, { steps, deathStep, finished, usage });
-  for(const check of (result.checks||[])){
-    console.log(String(check.label||"check").padEnd(42)+": "+check.got+"/"+check.points);
-  }
-  console.log("Steps used   : "+steps);
-  console.log("CORRECTNESS  : "+result.correctness+"/70");
-  return result;
-}
 
 
 main()

@@ -1,8 +1,8 @@
 # Secret - never commit
 key.local.js
 
-# Private holdout seasons (generated, never committed). Answer keys for
-# official/defensible ranking live here and must stay out of the public repo.
+# (Retired V1 holdout seasons lived here; kept ignored so old checkouts stay clean.)
+
 holdouts/
 
 # Local data / runtime

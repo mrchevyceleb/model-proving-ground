@@ -8,15 +8,10 @@ import path from "path";
 import os from "os";
 import { fileURLToPath } from "url";
 import { exec, spawn } from "child_process";
-import { createHash, randomUUID } from "crypto";
-import { tmpdir } from "node:os";
+import { randomUUID } from "crypto";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, THREE_JS_CDN, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns, REASONING_RETRY_NUDGE, truncationContinueNudge } from "./benchmark-config.mjs";
-import { finalizeAutoScore } from "./reasoning-grader.mjs";
-import { holdoutsActive, activeSeasonMeta } from "./holdouts.mjs";
+import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns } from "./benchmark-config.mjs";
 import { initSupabaseSync } from "./supabase-sync.mjs";
-import { handleArena, startArtifactServer, stopAllLaunches } from "./arena/server.mjs";
-import { ARENA_ROOT } from "./arena/core.mjs";
 import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 
@@ -27,7 +22,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","agent-runner.mjs","oneshot-bundle.mjs","sandbox-evaluator.mjs","reasoning-grader.mjs","supabase-sync.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs"];
 function staleSources(){
   const stale=[];
   for(const file of BOOT_SOURCES){
@@ -49,8 +44,8 @@ const INSTANCE_ID = randomUUID();
 const HOST_NAME = os.hostname() || "unknown-host";
 
 const DB_PATH = process.env.PG_DB_PATH ? path.resolve(process.env.PG_DB_PATH) : LOCAL_DB_PATH;
-// Cross-machine coordination is handled by Supabase peer sync.
-// There is no local file lock or global writer lock; isolated PG_DB_PATH runs are local-only.
+// Cross-machine single-writer coordination is handled by the Supabase lock
+// There is no local file lock and no global writer lock; Supabase coordinates peers.
 function envClampedInt(name, fallback, {min, max}){
   const raw = process.env[name];
   if (raw == null || raw === "") return fallback;
@@ -67,31 +62,12 @@ const JOB_CONCURRENCY = envClampedInt("PG_JOB_CONCURRENCY", 3, {min:1, max:6});
 // battery at once; the per-request provider retry layer absorbs rate limits and drops.
 // Override with PG_TEST_CONCURRENCY (floor 1, cap 9 = battery size).
 const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 9, {min:1, max:9});
-// Whole-test auto-retry: when a test dies on a provider-class error (5xx, network drop,
-// overloaded backend, rate limit) the job re-runs that test itself instead of parking the
-// result as an error a human has to re-queue. Model-side failures (bad/empty output, our
-// own timeout aborts) are real results and are never auto-retried.
-const TEST_AUTO_RETRIES = envClampedInt("PG_TEST_AUTO_RETRIES", 2, {min:0, max:4});
-const TEST_AUTO_RETRY_MS = Math.max(5_000, envClampedInt("PG_TEST_AUTO_RETRY_MS", 60_000, {min:0, max:3_600_000}));
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
-// Frontier / full-thinking models can reason for a long time before any code streams.
-// GLM 5.2 Halo/TARDIS both died on the old 20-minute wall mid-run. Keep these large.
-// Override with PG_SIMPLE_TIMEOUT_MS / PG_AGENT_TIMEOUT_MS (milliseconds) if needed.
-const SIMPLE_COMPLETION_TIMEOUT_MS = Number(process.env.PG_SIMPLE_TIMEOUT_MS || 90*60_000);
+// Hard cap for a runner child when a caller asks for one. One-shot runs pass
+// timeoutMs 0 (no clock) plus a silence watchdog instead.
 const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_000);
-// Node fetch/undici defaults headersTimeout + bodyTimeout to 300_000ms (5 min).
-// That is NOT the studio architecture. Simple tests are 90 min. Thinking models
-// can sit silent before the first token, so match the architecture timeout.
-// Frontier XHIGH builds often die on OpenRouter stream-drop / 5xx with 0 output.
-// Retry the whole completion a few times before failing the test.
-const PROVIDER_RETRY_LIMIT = Math.max(0, Number(process.env.PG_PROVIDER_RETRIES || 2));
-const PROVIDER_RETRY_BASE_MS = Math.max(250, Number(process.env.PG_PROVIDER_RETRY_MS || 2_000));
-const VIDEO_PREFLIGHT_TESTS=new Set(["diablo","drone-nyc"]);
-const ARTIFACT_PREFLIGHT_ENABLED=process.env.PG_ARTIFACT_PREFLIGHT!=="0";
-const ARTIFACT_PREFLIGHT_TIMEOUT_MS=Math.max(10_000,Number(process.env.PG_ARTIFACT_PREFLIGHT_TIMEOUT_MS||45_000));
-const ARTIFACT_REPAIR_LIMIT=Math.max(0,Math.min(2,Number(process.env.PG_ARTIFACT_REPAIRS||2)));
 
 function loadKey(){
   if(process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY.trim();
@@ -414,8 +390,8 @@ db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_test ON results(model_id,t
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_job_items_job_position ON job_items(job_id,position)");
 
-// Supabase shared state: merge canonical remote rows into this local DB before
-// any queue recovery runs.
+// Supabase shared state: merge the canonical remote rows into this local DB
+// before any queue recovery runs. Peer-to-peer last-write-wins, no lock.
 // Disabled automatically for explicit PG_DB_PATH runs (tests, side DBs).
 const sync = await initSupabaseSync({
   db,
@@ -490,15 +466,6 @@ function dateStamp(timestamp=Date.now()){
   const date = new Date(timestamp);
   return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
 }
-function cleanOpenScadOutput(raw){
-  let value=String(raw||"").trim();
-  const tagged=[...value.matchAll(/```(?:openscad|scad)\s*\n([\s\S]*?)```/gi)].map(match=>match[1]);
-  const blocks=[...value.matchAll(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g)].map(match=>match[1]);
-  const candidates=tagged.length?tagged:blocks;
-  if(candidates.length)value=candidates.sort((a,b)=>b.length-a.length)[0].trim();
-  else value=value.replace(/^```[a-zA-Z0-9_-]*\s*\n?/,'').replace(/\n?```\s*$/,'').trim();
-  return value;
-}
 function cleanHtmlArtifact(raw){
   let value=String(raw||"").trim();
   const tagged=[...value.matchAll(/```(?:html)?\s*\n([\s\S]*?)```/gi)].map(match=>match[1]);
@@ -511,15 +478,9 @@ function cleanHtmlArtifact(raw){
   if(start>=0&&end>start)value=value.slice(start,end+7);
   return value.trim();
 }
-const THREE_JS_MODULE_CDN=THREE_JS_CDN.replace(/build\/three\.min\.js$/i,"build/three.module.js");
-// Artifact iframe only. Three.js CDN scripts, no network APIs.
-const ARTIFACT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: ${THREE_JS_CDN} ${THREE_JS_MODULE_CDN}; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'`;
-// V3 one-shot builds pick their own libraries, still with no network APIs and no remote images.
+// V2 one-shot builds pick their own libraries, still with no network APIs and no remote images.
 const ONESHOT_CDNS="https://cdn.jsdelivr.net https://unpkg.com https://esm.sh";
 const ONESHOT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src blob:; style-src 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src data: blob:; media-src data: blob:; font-src data: https://fonts.gstatic.com; connect-src 'none'; base-uri 'none'; form-action 'none'`;
-// Trusted /play shell. Must not inherit the artifact's connect-src 'none' or
-// Cursor/Edge tooling (ws://localhost:3777) and WebGL compositing go black.
-const PLAY_WRAPPER_CSP=`default-src 'none'; script-src 'unsafe-inline' blob: ${THREE_JS_CDN} ${THREE_JS_MODULE_CDN}; style-src 'unsafe-inline'; frame-src *; img-src data: blob:; worker-src blob:; connect-src *; base-uri 'none'`;
 // Render pages are served from a local file server, so 'self' covers the model's own files.
 const ONESHOT_RENDER_CSP=`default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
 // srcdoc inherits the wrapper's policy, so it has to allow what ONESHOT_CSP allows.
@@ -527,171 +488,20 @@ const ONESHOT_PLAY_WRAPPER_CSP=`default-src 'none'; script-src 'unsafe-inline' '
 // Diagnostic hook (keep literally in sync with `hook` in tester.html injectSandbox).
 // On the standalone /play page it also renders a visible THREE \u2713/\u2717 status pill.
 const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
-// Playback-only lift for Diablo clones. The prompt used to say "dark/gloomy/fog"
-// with no lighting floor, so every model crushed the crypt. This does not change
-// stored artifacts or scores; it only makes existing runs camera-readable.
-const DIABLO_PLAY_EXPOSE=`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`;
-const XCOM_PLAY_EXPOSE=`<style id="__pg_xcom_expose">html,body{background:#0c1822!important}#vignette,.vignette,[id*="vignette" i]{opacity:.4!important}#stage{z-index:0}#squadPanel,#firePanel,.panel{z-index:30!important;pointer-events:auto!important}#topbar,#sweep,#vignette,#scan,#turnTint,#popups,#log,#hint{pointer-events:none!important}</style>`;
-// Playback-only. Fullscreen canvas + setPointerCapture inside an opaque sandbox
-// swallows pointerup, so tile clicks and HUD die after the first press.
-const XCOM_INPUT_PATCH=`<script id="__pg_xcom_input">(function(){var p=Element.prototype;if(p.__pgCap)return;p.setPointerCapture=function(){};p.releasePointerCapture=function(){};p.__pgCap=1})();<\/script>`;
-function pinThreePlayback(html){
-  return String(html||"").replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/three@[^/]+/gi,"https://cdn.jsdelivr.net/npm/three@0.160.0");
-}
-function salvageXcomClicks(html){
-  // Playback-only. Qwen (and similar) raycast the soldier hitbox before amber
-  // tiles, so the obvious move squares around Hale eat clicks and do nothing.
-  // Left-drag also treated a 5px jitter as orbit, which skipped the pick.
-  // Worse: the Dijkstra parent map can contain a 2-node cycle, so walking it
-  // in pathTo spins forever and freezes the tab on the first tile click.
-  return String(html||"")
-    .replace(
-      /while\(k\)\{(var p=k\.split\(','\)\.map\(Number\);out\.unshift\(\{x:p\[0\],y:p\[1\]\}\);k=reach\.par\.get\(k\))\}/g,
-      "var _pgSeen={};while(k&&!_pgSeen[k]){_pgSeen[k]=1;$1}"
-    )
-    .replace(
-      /if\(uHits\.length\)return\{unit:uHits\[0\]\.object\.userData\.unit\};/g,
-      "var _pgU=null;for(var _pgi=0;_pgi<uHits.length;_pgi++){var _uu=uHits[_pgi].object.userData.unit;if(_uu&&_uu.team==='enemy'){_pgU=_uu;break}}if(_pgU)return{unit:_pgU};"
-    )
-    .replace(
-      /dom\.addEventListener\('pointerdown',function\(e\)\{down=\{x:e\.clientX,y:e\.clientY\};dragged=false;dom\.setPointerCapture\(e\.pointerId\)\}\);/g,
-      "dom.addEventListener('pointerdown',function(e){if(e.button===0){down=null;dragged=false;return}down={x:e.clientX,y:e.clientY};dragged=false});"
-    )
-    .replace(/Math\.abs\(dx\)\s*\+\s*Math\.abs\(dy\)\s*>\s*\d+/g,"Math.abs(dx)+Math.abs(dy)>24");
-}
-const DIABLO_RENDERER_PATCH=`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}})();<\/script>`;
-function escapeRegExp(value){
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-}
-function hoistEarlyDomLookups(html){
-  // Playback-only. Models often `var overlay=getElementById(...)` AFTER they
-  // already wired overlay.addEventListener / overlay.classList in the same
-  // script. `var` is undefined until that line, so boot throws and Click to
-  // Deploy never hides the start gate. Stored artifacts stay untouched.
-  // var-only on purpose: var is function-scoped and duplicate var declarations
-  // are legal, so this regex surgery cannot create the redeclaration or
-  // block-scoping hazards that moving let/const would. It only ever fires on
-  // scripts that already crash boot, so the fallback stays a dead artifact.
-  return String(html||"").replace(/<script(\b(?![^>]*\bsrc\b)[^>]*)>([\s\S]*?)<\/script>/gi,(full,attrs,body)=>{
-    const declRe=/\bvar\s+(?:[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\1\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*,\s*)*[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\2\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*;/g;
-    const found=[];
-    let match;
-    while((match=declRe.exec(body))){
-      const names=[...match[0].matchAll(/([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById/g)].map(item=>item[1]);
-      if(!names.length)continue;
-      const before=body.slice(0,match.index);
-      const useRe=new RegExp(`\\b(?:${names.map(escapeRegExp).join("|")})\\b`);
-      if(!useRe.test(before))continue;
-      found.push(match[0]);
-    }
-    if(!found.length)return full;
-    let next=body;
-    for(const decl of found) next=next.replace(decl,"");
-    const chunk=found.join("\n");
-    const boot=next.match(/function\s+boot\s*\(\s*\)\s*\{(?:\s*["']use strict["']\s*;)?/);
-    if(boot){
-      const at=boot.index+boot[0].length;
-      next=`${next.slice(0,at)}\n${chunk}\n${next.slice(at)}`;
-    }else{
-      next=next.replace(/^(\s*(?:["']use strict["']\s*;)?)/,`$1\n${chunk}\n`);
-    }
-    return `<script${attrs}>${next}</script>`;
-  });
-}
-function sanitizeThreePlayback(html){
-  // Playback-only syntax salvage for unambiguous model typos. Stored artifacts
-  // and scores stay untouched; this only saves already-paid browser playback.
-  return hoistEarlyDomLookups(String(html||"")
-    .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*\s*:\s*\d+(?=\s*[,}])/g,"0x000000")
-    .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000")
-    .replace(/\bx\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,"x:$1,z:$2,")
-    // Generated taxi code added an undefined `c` immediately before adding the
-    // intended cab mesh. Collapse that duplicate add instead of crashing boot.
-    .replace(/\bg\.add\(b\s*,\s*c\)\s*;\s*g\.add\(b\s*,\s*cb\)\s*;/g,"g.add(b,cb);"));
-}
-function sanitizeDiabloPlayback(html){
-  return sanitizeThreePlayback(html)
-    // MeshBasicMaterial has color but no emissive. Preserve intended hit flashes
-    // without mutating Three.js material classes (which breaks shader uniforms).
-    // The member chain includes bracket indexing: without it, `e.mats[k].m.emissive.setHex`
-    // matches from `m` and emits `e.mats[k].(m.emissive||m.color).setHex` — a `(` after a
-    // `.` is a SyntaxError that kills the whole game script and blanks the canvas.
-    .replace(/\b([A-Za-z_$][\w$]*(?:(?:\.[A-Za-z_$][\w$]*)|(?:\[[^\]\n]+\]))*)\.emissive\.(getHex|setHex|lerp)\b/g,"($1.emissive||$1.color).$2");
-}
-const THREE_JS_TESTS=new Set(["halo","xcom","diablo","drone-nyc"]);
-// Playback-only. Three.js Object3D.position/rotation/scale are getter-only Vector3s.
-// Models often Object.assign(mesh,{position:vec}) which TypeErrors and blacks the scene.
-const THREE_OBJECT3D_ASSIGN_PATCH=`<script id="__pg_three_assign">(function(){if(Object.assign.__pg)return;var OA=Object.assign;function assign(t){if(t&&t.isObject3D){for(var i=1;i<arguments.length;i++){var src=arguments[i];if(!src)continue;var keys=Object.keys(src);for(var k=0;k<keys.length;k++){var key=keys[k],val=src[key],cur=t[key];if((key==="position"||key==="rotation"||key==="scale"||key==="quaternion"||key==="up")&&cur&&val&&typeof cur.copy==="function")cur.copy(val);else try{t[key]=val}catch(e){}}}return t}return OA.apply(this,arguments)}assign.__pg=1;Object.assign=assign;var OM=window.THREE&&THREE.Mesh;if(OM&&!OM.__pgSafe){function M(g,m){var valid=Array.isArray(m)?m.every(function(x){return x&&x.isMaterial}):m&&m.isMaterial;if(!valid)m=new THREE.MeshBasicMaterial({color:0x777777});return Reflect.construct(OM,[g,m],new.target||M)}Object.setPrototypeOf(M,OM);M.prototype=OM.prototype;M.__pgSafe=1;THREE.Mesh=M}})();<\/script>`;
-// Playback-only speed assist for archived slow drones. New preflight-passing
-// artifacts start at honest 1x; old/unverified artifacts start at 2.5x and expose
-// a visible toggle so recording can be fast without silently changing the score.
-function droneClockPatch(defaultSpeed=1){
-  const speed=defaultSpeed>1?2.5:1;
-  return `<script id="__pg_drone_speed">(function(){if(!window.THREE||!THREE.Clock||THREE.Clock.prototype.__pgSpeed)return;var gd=THREE.Clock.prototype.getDelta;window.__pgDroneSpeed=${speed};THREE.Clock.prototype.getDelta=function(){return Math.min(gd.call(this)*(Number(window.__pgDroneSpeed)||1),0.12)};THREE.Clock.prototype.__pgSpeed=1;window.__pgToggleDroneSpeed=function(btn){window.__pgDroneSpeed=window.__pgDroneSpeed>1?1:2.5;if(btn)btn.textContent='PLAYBACK '+window.__pgDroneSpeed+'×'}})();<\/script>`;
-}
-// Playback-only. Heavy cities often clamp Clock.getDelta() to 0.05, which makes
-// honest 50 m/s boost look like ~25 m/s in slow headless Chrome and blocks filming.
-function liftDroneDtClamp(html){
-  return String(html||"")
-    .replace(/Math\.min\(\s*([A-Za-z_$][\w$]*\.getDelta\(\))\s*,\s*0\.0[2-9]\d*\s*\)/g,"$1")
-    .replace(/Math\.min\(\s*0\.0[2-9]\d*\s*,\s*([A-Za-z_$][\w$]*\.getDelta\(\))\s*\)/g,"$1");
-}
-function playbackGuide(testId,droneSpeed=1){
-  const controls=testId==="diablo"
-    ? "WASD / click move · LMB basic · 1–4 skills · Space evade · Q potion"
-    : testId==="drone-nyc"
-      ? "Click scene · mouse look · WASD fly · E up · Q down · Shift boost · Esc release"
-    : testId==="xcom"
-      ? "Left-click amber tiles to move · click hostiles to shoot · right-drag to orbit · Space end turn"
-      : "";
-  if(!controls)return "";
-  const speed=testId==="drone-nyc"?`<button onclick="__pgToggleDroneSpeed(this)" style="pointer-events:auto;margin-top:7px;border:1px solid rgba(255,255,255,.3);border-radius:6px;background:#151820;color:#bde8ff;padding:4px 7px;font:700 10px system-ui;cursor:pointer">PLAYBACK ${droneSpeed>1?"2.5":"1"}×</button>`:"";
-  return `<div id="__pg_controls" style="position:fixed;top:58px;right:12px;z-index:2147483646;max-width:330px;background:rgba(10,11,15,.82);color:#f2efe8;border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:8px 10px;font:11px/1.45 system-ui,sans-serif;box-shadow:0 5px 20px rgba(0,0,0,.35);pointer-events:none"><b style="display:block;color:#9fa8b8;font-size:9px;letter-spacing:.12em">PLAYBACK GUIDE · PROMPT CONTROLS</b>${controls}${speed}</div>`;
-}
-function insertAfterThreeScript(html,snippet){
-  if(/<script[^>]+three[^>]*><\/script>/i.test(html)) return html.replace(/<script[^>]+three[^>]*><\/script>/i,m=>m+snippet);
-  return html.replace(/<\/head>/i,snippet+"</head>");
-}
-function withDiabloPlayExpose(html){
-  html=sanitizeDiabloPlayback(html);
-  html=html.replace(/<head[^>]*>/i,match=>match+DIABLO_PLAY_EXPOSE);
-  return insertAfterThreeScript(html,DIABLO_RENDERER_PATCH);
-}
-function playableHtmlDocument(raw,testId,{droneSpeed=1}={}){
+function playableHtmlDocument(raw,testId){
   let html=cleanHtmlArtifact(raw);
   if(!html){
     const error=new Error("This result has no HTML artifact to play");
     error.status=409;
     throw error;
   }
-  const oneShot=TEST_BY_ID[testId]?.tier==="oneshot";
-  const cspMeta=`<meta http-equiv="Content-Security-Policy" content="${oneShot?ONESHOT_CSP:ARTIFACT_CSP}">`;
-  const bannerHint=testId==="xcom"?" · left-click amber tiles / hostiles · right-drag orbits"
-    :testId==="diablo"?" · click to move and attack"
-    :(testId==="halo"||testId==="drone-nyc")?" · click the page to capture mouse"
-    :"";
-  const banner=`<div id="__pg_play_banner" style="position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;background:rgba(16,16,20,.92);color:#f2efe8;border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:8px 14px;font:12px/1.2 system-ui,sans-serif;pointer-events:none;opacity:.92">Playing generated artifact${bannerHint}</div><script>setTimeout(function(){var b=document.getElementById('__pg_play_banner');if(b)b.remove()},4500)<\/script>`;
+  const cspMeta=`<meta http-equiv="Content-Security-Policy" content="${ONESHOT_CSP}">`;
+  const banner=`<div id="__pg_play_banner" style="position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;background:rgba(16,16,20,.92);color:#f2efe8;border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:8px 14px;font:12px/1.2 system-ui,sans-serif;pointer-events:none;opacity:.92">Playing generated artifact</div><script>setTimeout(function(){var b=document.getElementById('__pg_play_banner');if(b)b.remove()},4500)<\/script>`;
   if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+cspMeta+ARTIFACT_DIAG_HOOK);
   else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${cspMeta}${ARTIFACT_DIAG_HOOK}</head>`);
   else html=`<!DOCTYPE html><html><head>${cspMeta}${ARTIFACT_DIAG_HOOK}<meta charset="utf-8"></head><body>${html}</body></html>`;
-  if(THREE_JS_TESTS.has(testId)){
-    html=pinThreePlayback(html);
-    html=sanitizeThreePlayback(html);
-    html=insertAfterThreeScript(html,THREE_OBJECT3D_ASSIGN_PATCH);
-  }
-  if(testId==="xcom"){
-    html=salvageXcomClicks(html);
-    html=html.replace(/<head[^>]*>/i,match=>match+XCOM_PLAY_EXPOSE);
-    html=insertAfterThreeScript(html,XCOM_INPUT_PATCH);
-  }
-  if(testId==="drone-nyc"){
-    html=liftDroneDtClamp(html);
-    html=insertAfterThreeScript(html,droneClockPatch(droneSpeed));
-  }
-  if(testId==="diablo") html=withDiabloPlayExpose(html);
-  const playbackChrome=banner+playbackGuide(testId,droneSpeed);
-  if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,match=>match+playbackChrome);
-  else html+=playbackChrome;
+  if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,match=>match+banner);
+  else html+=banner;
   return html;
 }
 function standalonePlayerDocument(artifact,title="Generated benchmark artifact",{allowDownloads=false}={}){
@@ -699,119 +509,6 @@ function standalonePlayerDocument(artifact,title="Generated benchmark artifact",
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}" allow="fullscreen" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe></body></html>`;
 }
 
-const activeArtifactSmokeChildren=new Set();
-const artifactPreflightCache=new Map();
-const ARTIFACT_PREFLIGHT_CACHE_MS=10*60_000;
-function artifactPreflightSummary(report){
-  return (report?.failures||[]).map(item=>`${item.code}: ${item.detail}`).join(" | ").slice(0,1600);
-}
-async function runArtifactPreflight(output,testId,signal){
-  if(!ARTIFACT_PREFLIGHT_ENABLED||!VIDEO_PREFLIGHT_TESTS.has(testId))return{available:false,ok:true,skipped:true,failures:[]};
-  if(signal?.aborted){const error=new Error("Artifact preflight cancelled");error.name="AbortError";throw error}
-  const cleaned=cleanHtmlArtifact(output);
-  const cacheKey=`${testId}:${createHash("sha256").update(cleaned).digest("hex")}`;
-  const cached=artifactPreflightCache.get(cacheKey);
-  if(cached&&Date.now()-cached.at<ARTIFACT_PREFLIGHT_CACHE_MS)return cached.report;
-  if(cached)artifactPreflightCache.delete(cacheKey);
-  const directory=fs.mkdtempSync(path.join(tmpdir(),"model-proving-ground-smoke-"));
-  const input=path.join(directory,"artifact.html");
-  fs.writeFileSync(input,cleaned,"utf8");
-  return new Promise((resolve,reject)=>{
-    let child,stdout="",stderr="",settled=false,timer,stopping=false;
-    const finish=(report,error=null)=>{
-      if(settled)return;settled=true;clearTimeout(timer);
-      signal?.removeEventListener("abort",onAbort);if(child)activeArtifactSmokeChildren.delete(child);
-      try{fs.rmSync(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{}
-      if(error)reject(error);else{
-        if(report?.available){artifactPreflightCache.set(cacheKey,{at:Date.now(),report});if(artifactPreflightCache.size>100)artifactPreflightCache.delete(artifactPreflightCache.keys().next().value)}
-        resolve(report);
-      }
-    };
-    const stop=async(reason,aborted=false)=>{
-      if(settled||stopping)return;stopping=true;
-      if(child)await terminateProcessTree(child);
-      if(aborted){const error=new Error(reason);error.name="AbortError";finish(null,error);return}
-      finish({available:false,ok:false,infrastructureError:reason,failures:[{code:"preflight_unavailable",detail:reason}]});
-    };
-    const onAbort=()=>void stop("Artifact preflight cancelled",true);
-    try{
-      child=spawn(process.execPath,[path.join(__dirname,"scripts","artifact-smoke.mjs"),"--file",input,"--test",testId],{
-        cwd:__dirname,stdio:["ignore","pipe","pipe"],windowsHide:true,detached:process.platform!=="win32"
-      });
-    }catch(error){finish({available:false,ok:false,infrastructureError:error.message,failures:[{code:"preflight_unavailable",detail:error.message}]});return}
-    activeArtifactSmokeChildren.add(child);
-    signal?.addEventListener("abort",onAbort,{once:true});
-    if(signal?.aborted){onAbort();return}
-    child.stdout.on("data",chunk=>{stdout=(stdout+chunk.toString()).slice(-256_000)});
-    child.stderr.on("data",chunk=>{stderr=(stderr+chunk.toString()).slice(-32_000)});
-    child.on("error",error=>finish({available:false,ok:false,infrastructureError:error.message,failures:[{code:"preflight_unavailable",detail:error.message}]}));
-    child.on("close",()=>{
-      if(stopping)return;
-      const marker=stdout.match(/PG_ARTIFACT_SMOKE:(\{.*\})/s);
-      if(!marker){finish({available:false,ok:false,infrastructureError:(stderr||stdout||"Artifact preflight returned no result").slice(-1200),failures:[{code:"preflight_unavailable",detail:(stderr||"No smoke result").slice(-500)}]});return}
-      try{finish({available:true,...JSON.parse(marker[1])})}
-      catch(error){finish({available:false,ok:false,infrastructureError:error.message,failures:[{code:"preflight_unavailable",detail:error.message}]})}
-    });
-    timer=setTimeout(()=>void stop(`Artifact preflight timed out after ${Math.round(ARTIFACT_PREFLIGHT_TIMEOUT_MS/1000)}s`),ARTIFACT_PREFLIGHT_TIMEOUT_MS);
-  });
-}
-// Self-containment guard for STL export. The old version collected EVERY identifier and
-// matched bare words, so English prose like "bottom surface" / "I use" in a model text
-// falsely threw "surface file operation is blocked". Now we only flag real OpenSCAD
-// syntax: call-form file readers (surface/import/import_dxf/import_stl/dxf_dim/dxf_cross
-// immediately followed by "(") and the include/use angle-bracket statements. Comment-,
-// string- and whitespace-aware so import/**/("x") or a split surface call are still caught,
-// while plain dictionary words are not. Special chars come from charCodeAt to keep this
-// heredoc/edit-safe.
-function findFirstFileOperation(code){
-  const CALL=new Set(["surface","import","import_dxf","import_stl","dxf_dim","dxf_cross"]);
-  const ANGLE=new Set(["include","use"]);
-  const NL=String.fromCharCode(10),CR=String.fromCharCode(13),TAB=String.fromCharCode(9),BS=String.fromCharCode(92),DQ=String.fromCharCode(34);
-  const source=String(code||""),len=source.length;
-  const isSpace=chr=>chr===" "||chr===TAB||chr===NL||chr===CR;
-  const skipNoise=start=>{let i=start;while(i<len){const c=source[i],d=source[i+1];if(isSpace(c)){i++;continue}if(c==="/"&&d==="/"){i+=2;while(i<len&&source[i]!==NL)i++;continue}if(c==="/"&&d==="*"){i+=2;while(i<len&&!(source[i]==="*"&&source[i+1]==="/"))i++;i+=2;continue}break}return i};
-  let i=0;
-  while(i<len){
-    const c=source[i],d=source[i+1];
-    if(c==="/"&&d==="/"){i+=2;while(i<len&&source[i]!==NL)i++;continue}
-    if(c==="/"&&d==="*"){i+=2;while(i<len&&!(source[i]==="*"&&source[i+1]==="/"))i++;i+=2;continue}
-    if(c===DQ){i++;while(i<len){if(source[i]===BS){i+=2;continue}if(source[i]===DQ){i++;break}i++}continue}
-    if(isSpace(c)){i++;continue}
-    if(/[A-Za-z_]/.test(c)){
-      const start=i;i++;while(i<len&&/[A-Za-z0-9_]/.test(source[i]))i++;
-      const name=source.slice(start,i).toLowerCase();
-      const j=skipNoise(i);const sig=j<len?source[j]:"";
-      if(CALL.has(name)&&sig==="(")return name;
-      if(ANGLE.has(name)&&sig==="<")return name;
-      continue;
-    }
-    i++;
-  }
-  return null;
-}
-function assertSelfContainedOpenScad(code){
-  const blocked=findFirstFileOperation(code);
-  if(blocked){const error=new Error(`STL export only supports self-contained OpenSCAD. The ${blocked} file operation is blocked.`);error.status=400;throw error}
-}
-function openScadExecutable(){
-  if(process.env.OPENSCAD_PATH?.trim()) return process.env.OPENSCAD_PATH.trim();
-  const candidates=process.platform==="win32"?[
-    path.join(process.env.ProgramFiles||"C:\\Program Files","OpenSCAD","openscad.exe"),
-    path.join(process.env["ProgramFiles(x86)"]||"C:\\Program Files (x86)","OpenSCAD","openscad.exe"),
-    "openscad.exe"
-  ]:process.platform==="darwin"?["/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD","openscad"]:["openscad"];
-  return candidates.find(candidate=>!candidate.includes(path.sep)||fs.existsSync(candidate))||candidates[0];
-}
-function openScadEnv(cwd){
-  const env={};
-  for(const key of ["PATH","Path","PATHEXT","SystemRoot","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","HOME","USERPROFILE","LANG","LC_ALL"]){
-    if(process.env[key]!=null)env[key]=process.env[key];
-  }
-  env.OPENSCADPATH=cwd;
-  env.QT_QPA_PLATFORM="offscreen";
-  return env;
-}
-const activeOpenScadChildren=new Set();
 async function terminateProcessTree(child){
   if(!child?.pid)return;
   if(process.platform==="win32"){
@@ -824,61 +521,6 @@ async function terminateProcessTree(child){
     await new Promise(resolve=>setTimeout(resolve,750));
     if(child.exitCode==null&&child.signalCode==null){try{process.kill(-child.pid,"SIGKILL")}catch{try{child.kill("SIGKILL")}catch{}}}
   }
-}
-function runOpenScad(executable,args,cwd){
-  return new Promise((resolve,reject)=>{
-    let child;
-    try{child=spawn(executable,args,{cwd,env:openScadEnv(cwd),stdio:["ignore","ignore","pipe"],windowsHide:true,detached:process.platform!=="win32"});}
-    catch(error){reject(error);return}
-    activeOpenScadChildren.add(child);
-    let stderr="",timedOut=false,settled=false,forceTimer;
-    const finish=(error,result)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(forceTimer);activeOpenScadChildren.delete(child);if(error)reject(error);else resolve(result)};
-    const timer=setTimeout(async()=>{
-      timedOut=true;await terminateProcessTree(child);
-      forceTimer=setTimeout(()=>finish(new Error("OpenSCAD conversion timed out after 90 seconds")),5000);
-    },90_000);
-    child.stderr.on("data",chunk=>{stderr=(stderr+chunk.toString()).slice(-32_768)});
-    child.on("error",error=>finish(error));
-    child.on("close",(code,signal)=>timedOut?finish(new Error("OpenSCAD conversion timed out after 90 seconds")):finish(null,{code,signal,stderr}));
-  });
-}
-async function convertOpenScadToStl(source){
-  const code=cleanOpenScadOutput(source);
-  if(!code) throw new Error("This result has no OpenSCAD output to convert");
-  if(Buffer.byteLength(code,"utf8")>2_000_000) throw new Error("OpenSCAD output is too large to convert");
-  assertSelfContainedOpenScad(code);
-  const directory=fs.mkdtempSync(path.join(tmpdir(),"model-proving-ground-stl-"));
-  const inputPath=path.join(directory,"model.scad"),outputPath=path.join(directory,"model.stl");
-  try{
-    fs.writeFileSync(inputPath,code,"utf8");
-    const run=await runOpenScad(openScadExecutable(),["-o",outputPath,inputPath],directory);
-    if(run.code!==0){
-      const stderr=run.stderr.trim();
-      const parseFailure=/parser error|syntax error|can't parse file/i.test(stderr);
-      const renderError=new Error(parseFailure
-        ?"OpenSCAD could not render this model: the model output is not valid OpenSCAD (the model usually emitted prose or planning text instead of printable code), so there is no STL to export."
-        :`OpenSCAD could not render this model${stderr?`: ${stderr.slice(-800)}`:""}`);
-      renderError.status=parseFailure?422:500;
-      throw renderError;
-    }
-    const stat=fs.statSync(outputPath);
-    if(!stat.size) throw new Error("OpenSCAD produced an empty STL");
-    if(stat.size>25_000_000) throw new Error("OpenSCAD produced an STL larger than the 25 MB export limit");
-    return fs.readFileSync(outputPath);
-  }finally{try{fs.rmSync(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{}}
-}
-const stlCache=new Map(),stlConversions=new Map();
-let pendingStlConversions=0,stlConversionTail=Promise.resolve();
-function cachedStl(source){
-  const key=createHash("sha256").update(String(source||"")).digest("hex");
-  if(stlCache.has(key))return Promise.resolve(stlCache.get(key));
-  if(stlConversions.has(key))return stlConversions.get(key);
-  if(pendingStlConversions>=8){const error=new Error("STL exporter is busy. Try again in a moment.");error.status=429;throw error}
-  pendingStlConversions++;
-  const conversion=stlConversionTail.catch(()=>{}).then(()=>convertOpenScadToStl(source)).then(stl=>{
-    stlCache.set(key,stl);while(stlCache.size>8)stlCache.delete(stlCache.keys().next().value);return stl;
-  }).finally(()=>{pendingStlConversions--;stlConversions.delete(key)});
-  stlConversionTail=conversion;stlConversions.set(key,conversion);return conversion;
 }
 function parseJson(value, fallback=null){ try{ return value ? JSON.parse(value) : fallback; }catch{ return fallback; } }
 function publicResult(row, includeOutput=false){
@@ -1292,632 +934,6 @@ if(!PAUSE_QUEUE)for(const row of db.prepare("SELECT id FROM jobs WHERE status='q
   if(job){jobs.set(job.id,job);jobQueue.push(job);}
 }
 
-function expandedCompletionBudget(testMaxTokens, usage={}, currentMaxTokens){
-  const used=Number(usage.completion_tokens||currentMaxTokens||testMaxTokens)||testMaxTokens;
-  const reasoningTok=Number(usage.completion_tokens_details?.reasoning_tokens||0);
-  // Never lower thinking. Only grow the shared completion budget so full reasoning still has room to finish the answer.
-  const needed=Math.max(currentMaxTokens*2, used+Math.max(testMaxTokens,16_000), reasoningTok+testMaxTokens);
-  return Math.min(Math.max(needed, currentMaxTokens+1), 200_000);
-}
-
-function reasoningTokenCount(usage={}, reasoningChars=0){
-  return Math.max(Number(usage.completion_tokens_details?.reasoning_tokens||0), Number(reasoningChars||0));
-}
-function burnedBudgetOnReasoning(finishReason, usage={}, reasoningChars=0){
-  // Some providers stream reasoning deltas; others only report reasoning_tokens in usage.
-  return finishReason==="length" && reasoningTokenCount(usage, reasoningChars)>0;
-}
-function extractDeltaText(value){
-  if(typeof value==="string") return value;
-  if(Array.isArray(value)) return value.map(part=>part?.text||"").join("");
-  return "";
-}
-// Some reasoning models stream the entire completion under delta.reasoning and leave
-// delta.content empty. Prefer content, but salvage a graded deliverable from reasoning
-// when content is empty so full-thinking runs are not discarded.
-function salvageOutputFromReasoning(reasoningText, test){
-  const text=String(reasoningText||"").trim();
-  if(!text) return "";
-  if(test.outputType==="html"){
-    const fenced=[...text.matchAll(/```(?:html)?\s*\n([\s\S]*?)```/gi)].map(match=>match[1].trim());
-    const best=fenced.sort((a,b)=>b.length-a.length)[0]||"";
-    if(best && /<html|<!doctype html/i.test(best)) return best;
-    const doc=text.match(/<!DOCTYPE html[\s\S]*<\/html>/i)||text.match(/<html[\s\S]*<\/html>/i);
-    if(doc) return doc[0].trim();
-    return best;
-  }
-  if(test.outputType==="openscad"){
-    const cleaned=cleanOpenScadOutput(text);
-    if(cleaned && /(?:module\s+|function\s+|cube\s*\(|cylinder\s*\(|difference\s*\(|union\s*\(|linear_extrude\s*\()/i.test(cleaned)) return cleaned;
-    return "";
-  }
-  // Text / reason tests: only a finished writeup is salvageable. A length-truncated
-  // thinking dump is not a graded answer.
-  return "";
-}
-function finalizeSimpleOutput(content, reasoningText, test, finishReason=null, allowLengthSalvage=true){
-  if(String(content||"").trim()) return { output:content, salvagedFromReasoning:false };
-  if(test.outputType==="text"){
-    const writeup=String(reasoningText||"").trim();
-    if(writeup && finishReason && finishReason!=="length"){
-      return { output:writeup, salvagedFromReasoning:true };
-    }
-    return { output:"", salvagedFromReasoning:false };
-  }
-  // A length-truncated thinking dump is not a graded answer. Hold salvage back on the
-  // first attempt so the caller can expand the completion budget and give the model a
-  // real chance to deliver; salvage stays available as a last resort on the final pass.
-  if(finishReason==="length" && !allowLengthSalvage) return { output:"", salvagedFromReasoning:false };
-  const salvaged=salvageOutputFromReasoning(reasoningText, test);
-  if(salvaged.trim()) return { output:salvaged, salvagedFromReasoning:true };
-  return { output:"", salvagedFromReasoning:false };
-}
-
-function partialArtifactWorthKeeping(output,test,{continuation=false}={}){
-  const text=String(output||"").trim();
-  if(!text)return false;
-  if(continuation)return true;
-  if(test.outputType==="html")return/^(?:```(?:html)?\s*)?(?:<!doctype\s+html|<html\b)/i.test(text);
-  if(test.outputType==="openscad")return/^(?:```(?:openscad|scad)?\s*)?(?:\/\/|\/\*|\$|[A-Za-z_]\w*\s*=|module\s+|function\s+|union\s*\(|difference\s*\()/i.test(text);
-  return false;
-}
-
-function providerPost(urlString, { headers, body, signal, timeoutMs=SIMPLE_COMPLETION_TIMEOUT_MS } = {}){
-  // Raw node http/https instead of global fetch/undici. Node fetch defaults
-  // headersTimeout/bodyTimeout to 300_000ms (~5m). That is NOT studio
-  // architecture. Simple tests are 90 min; thinking models can sit silent
-  // before the first token.
-  const url = new URL(urlString);
-  const payload = typeof body === "string" ? body : JSON.stringify(body || {});
-  const hdrs = { ...(headers || {}), "Content-Length": Buffer.byteLength(payload) };
-  return new Promise((resolve, reject) => {
-    const transport=url.protocol==="http:"?http:https;
-    const req = transport.request({
-      protocol: url.protocol,
-      hostname: url.hostname,
-      port: url.port || (url.protocol==="http:"?80:443),
-      path: url.pathname + url.search,
-      method: "POST",
-      headers: hdrs,
-      timeout: 0,
-      servername: url.hostname
-    }, (res) => {
-      let webBody = null;
-      resolve({
-        ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
-        status: res.statusCode || 0,
-        headers: res.headers,
-        get body(){
-          if(!webBody) webBody = Readable.toWeb(res);
-          return webBody;
-        },
-        async text(){
-          if(webBody) throw new Error("body already consumed as stream");
-          const chunks=[];
-          for await (const c of res) chunks.push(Buffer.isBuffer(c)?c:Buffer.from(c));
-          return Buffer.concat(chunks).toString("utf8");
-        }
-      });
-    });
-    const killer = setTimeout(() => {
-      req.destroy(new Error(`Provider timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    const onAbort = () => {
-      clearTimeout(killer);
-      req.destroy(Object.assign(new Error("Aborted"), { name: "AbortError" }));
-    };
-    if (signal) {
-      if (signal.aborted) { onAbort(); return; }
-      signal.addEventListener("abort", onAbort, { once:true });
-    }
-    req.on("error", (err) => { clearTimeout(killer); if (signal) signal.removeEventListener("abort", onAbort); reject(err); });
-    req.on("close", () => { clearTimeout(killer); if (signal) signal.removeEventListener("abort", onAbort); });
-    req.setTimeout(0);
-    req.write(payload);
-    req.end();
-  });
-}
-
-async function streamSimpleCompletion(model,test,{maxTokens,messages,allowLengthSalvage=true,salvagePartialOnDrop=false},onProgress,started,parentSignal){
-  const prov=providerFor(model.source);
-  if(prov.id!=="lm-studio"&&!prov.key) throw new Error(`${prov.label} key is not configured`);
-  const endpoint=`${prov.base}/chat/completions`;
-  const reasoningLevel=model.reasoning_level||null;
-  const headers={ "Content-Type":"application/json" };
-  if(prov.key) headers.Authorization=`Bearer ${prov.key}`;
-  const body={
-    model:providerModelId(model, prov),
-    messages,
-    temperature:0,
-    max_tokens:maxTokens,
-    stream:true,
-    ...(prov.usage?{stream_options:{ include_usage:true }}:{}),
-  };
-  if(reasoningLevel){
-    if(prov.thinking==="openrouter") body.reasoning={effort:reasoningLevel};
-    else if(prov.thinking==="xai"){
-      const map={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"};
-      body.reasoning_effort=map[String(reasoningLevel).toLowerCase()]||"high";
-    }
-    else if(prov.thinking==="qwen"){
-      if(reasoningLevel==="none") throw new Error(`${prov.label} requires thinking enabled; choose minimal or higher`);
-      body.enable_thinking=true;
-    }
-  }
-  const response=await providerPost(endpoint,{
-    headers,
-    body:JSON.stringify(body),
-    signal:parentSignal,
-    timeoutMs:SIMPLE_COMPLETION_TIMEOUT_MS
-  });
-  if(!response.ok){
-    const detail=(await response.text()).slice(0,1000);
-    throw new Error(`${prov.label} HTTP ${response.status}: ${detail}`);
-  }
-  const reader=response.body.getReader();
-  const decoder=new TextDecoder();
-  let buffer="",output="",reasoningText="",finishReason=null,usage={};
-  const processLine=line=>{
-    const trimmed=line.trim();
-    if(!trimmed.startsWith("data:")) return;
-    const payload=trimmed.slice(5).trim();
-    if(!payload||payload==="[DONE]") return;
-    let event;
-    try{ event=JSON.parse(payload); }catch{ return; }
-    if(event.error) throw new Error(event.error.message||JSON.stringify(event.error));
-    const choice=event.choices?.[0];
-    output+=extractDeltaText(choice?.delta?.content);
-    // OpenRouter reasoning models may stream thinking under several field names.
-    const reasoning=choice?.delta?.reasoning ?? choice?.delta?.reasoning_content ?? choice?.delta?.reasoning_text;
-    reasoningText+=extractDeltaText(reasoning);
-    if(choice?.finish_reason) finishReason=choice.finish_reason;
-    if(event.usage) usage=event.usage;
-  };
-  for(;;){
-    let chunk;
-    try{
-      chunk=await reader.read();
-    }catch(error){
-      if(!isAbortError(error) && isRetryableProviderError(error)){
-        // A final SSE frame may be complete but lack its newline. Malformed JSON is
-        // ignored by processLine; preserve any content parsed before the transport died.
-        if(buffer.trim()){try{processLine(buffer)}catch{}}
-        // Keep every plausible artifact prefix (and every continuation tail), not
-        // just large chunks, so a dropped stream never restarts paid build work.
-        if(test.category==="Build"&&partialArtifactWorthKeeping(output,test,{continuation:salvagePartialOnDrop})){
-          return{
-            output,
-            finishReason:finishReason||"stream_drop",
-            usage,
-            reasoningChars:reasoningText.length,
-            maxTokens,
-            salvagedFromReasoning:false,
-            recoveredStreamDrop:true
-          };
-        }
-        const dropped=new Error(`Provider stream terminated after ${output.length} chars / ${reasoningText.length} reasoning chars`);
-        dropped.retryableProvider=true;
-        throw dropped;
-      }
-      throw error;
-    }
-    const{done,value}=chunk;
-    if(done) break;
-    buffer+=decoder.decode(value,{stream:true});
-    let newline;
-    while((newline=buffer.indexOf("\n"))>=0){
-      processLine(buffer.slice(0,newline));
-      buffer=buffer.slice(newline+1);
-    }
-    onProgress({ phase:"generating", chars:output.length, reasoningChars:reasoningText.length, elapsedMs:Date.now()-started, maxTokens });
-  }
-  if(buffer.trim()) processLine(buffer);
-  const finalized=finalizeSimpleOutput(output, reasoningText, test, finishReason, allowLengthSalvage);
-  return{
-    output:finalized.output,
-    finishReason,
-    usage,
-    reasoningChars:reasoningText.length,
-    maxTokens,
-    salvagedFromReasoning:finalized.salvagedFromReasoning
-  };
-}
-
-function artifactLooksTruncated(output, test, finishReason=null){
-  const text=String(output||"").trim();
-  if(!text) return false;
-  if(test.outputType==="html"){
-    const hasClose=/<\/html>/i.test(text);
-    const openScript=(text.match(/<script\b/gi)||[]).length;
-    const closeScript=(text.match(/<\/script>/gi)||[]).length;
-    if(finishReason==="length" && !hasClose) return true;
-    if(!hasClose && text.length>200) return true;
-    if(openScript>closeScript) return true;
-    if(finishReason==="length" && /[,\(\{\[=.]\s*$/.test(text)) return true;
-    return false;
-  }
-  if(test.outputType==="openscad"){
-    const opens=(text.match(/\{/g)||[]).length;
-    const closes=(text.match(/\}/g)||[]).length;
-    if(finishReason==="length") return true;
-    if(opens>closes) return true;
-    if(/[,\(\{\[=]\s*$/.test(text)) return true;
-    return false;
-  }
-  if(test.outputType==="text" && finishReason==="length"){
-    // Any length-ceiling stop on a reason writeup is worth one continue. XHIGH models
-    // often die mid-equation (e.g. "$D = \\frac{") after correct modeling.
-    if(text.length<48) return true;
-    if(/[,:;=+\-*/^_\\({\[|]\s*$/.test(text)) return true;
-    if(/\\frac\s*\{?\s*$/i.test(text) || /\\[a-zA-Z]+\s*\{?\s*$/.test(text)) return true;
-    if(/\b(the|a|an|to|of|and|or|with|total|distance|answer|equals|is)\s*$/i.test(text)) return true;
-    if(!/\b(FINAL\s*:|final answer|boxed)\b/i.test(text) && text.length>200) return true;
-    return true;
-  }
-  return false;
-}
-function stitchContinuation(partial, continuation, test){
-  const head=String(partial||"");
-  let tail=String(continuation||"").trim();
-  if(!tail) return head;
-  if(!head) return tail;
-  tail=tail.replace(/^```[a-zA-Z0-9_-]*\s*\n?/,"").replace(/\n?```\s*$/,"");
-  // If the model restarts and returns a complete artifact, prefer that complete file.
-  if(test.outputType==="html"){
-    const restarted=cleanHtmlArtifact(tail);
-    // A genuine restart must actually begin a document; a resume-from-mid-file tail
-    // also ends with </html>, and preferring it would discard the paid prefix.
-    // cleanHtmlArtifact already slices to the first <!doctype/<html anywhere in the
-    // tail and trims a BOM, so this only rejects tails with no document start at all.
-    // <body starts stay excluded: a resume of a head-truncated build legitimately
-    // begins there and must fall through to the overlap stitch.
-    const startsDocument=/^<!doctype\s+html/i.test(restarted)||/^<html[\s>]/i.test(restarted)||/^<head[\s>]/i.test(restarted);
-    if(restarted && startsDocument && /<\/html>/i.test(restarted) && restarted.length>=Math.min(head.length,800)) return restarted;
-  }
-  if(test.outputType==="openscad"){
-    const restarted=cleanOpenScadOutput(tail);
-    if(restarted && restarted.length>=Math.min(head.length,400)){
-      const opens=(restarted.match(/\{/g)||[]).length;
-      const closes=(restarted.match(/\}/g)||[]).length;
-      if(closes>=opens) return restarted;
-    }
-  }
-  if(test.outputType==="text"){
-    // Prefer a restarted full writeup that already contains a final answer.
-    if(/\b(FINAL\s*:|final answer|\\boxed)\b/i.test(tail) && tail.length>=Math.min(head.length,400)) return tail;
-  }
-  // Overlap stitch so a repeated tail does not duplicate.
-  const maxOverlap=Math.min(500, head.length, tail.length);
-  for(let n=maxOverlap;n>=12;n-=1){
-    if(head.slice(-n)===tail.slice(0,n)) return head+tail.slice(n);
-  }
-  // Math continue often resumes mid-token; join without a space when the head is open.
-  if(test.outputType==="text" && /[=+\-*/{(\\]\s*$/.test(head) && !/^\s/.test(tail)) return head+tail;
-  return head+(/\s$/.test(head)||/^\s/.test(tail)?"":" ")+tail;
-}
-function mergeUsage(a={}, b={}){
-  const keys=["prompt_tokens","completion_tokens","total_tokens","cost"];
-  const out={ ...b, ...a };
-  for(const key of keys){
-    const left=Number(a[key]||0), right=Number(b[key]||0);
-    if(left||right) out[key]=left+right;
-  }
-  const leftReason=Number(a.completion_tokens_details?.reasoning_tokens||0);
-  const rightReason=Number(b.completion_tokens_details?.reasoning_tokens||0);
-  if(leftReason||rightReason){
-    out.completion_tokens_details={
-      ...(b.completion_tokens_details||{}),
-      ...(a.completion_tokens_details||{}),
-      reasoning_tokens:leftReason+rightReason
-    };
-  }
-  return out;
-}
-
-function compactArtifactPreflight(report){
-  if(!report)return null;
-  const initial=report.metrics?.initial||{};
-  return{
-    available:report.available!==false,
-    ok:Boolean(report.ok),
-    failures:(report.failures||[]).slice(0,12),
-    errors:(report.errors||[]).slice(0,8),
-    metrics:{
-      renders:initial.renders??null,
-      canvases:Array.isArray(initial.canvases)?initial.canvases.length:null,
-      motion:report.metrics?.motion||null,
-      visual:report.metrics?.visual||null
-    }
-  };
-}
-function artifactPreflightScore(report){
-  if(!report?.available)return Number.POSITIVE_INFINITY;
-  const weights={runtime_error:20,preflight_crash:20,three_missing:15,canvas_missing:15,render_loop_missing:12,controls_missing:8,controls_inert:10,flight_too_slow_or_blocked:8,intro_gate:5,scene_too_dark:4,visual_unreadable:6};
-  return(report.failures||[]).reduce((sum,item)=>sum+(weights[item.code]||3),0);
-}
-async function makeVideoReady(model,test,last,baseMessages,onProgress,started,signal){
-  onProgress({phase:"browser preflight",chars:last.output.length,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started});
-  let report=await runArtifactPreflight(last.output,test.id,signal);
-  if(!report.available)return{last,videoReady:null,authoredPreflight:compactArtifactPreflight(report),artifactRepairPasses:0,preflightHistory:[]};
-  const history=[compactArtifactPreflight(report)];
-  let best={output:last.output,report,score:artifactPreflightScore(report)};
-  let artifactRepairPasses=0;
-  const artifactRepairErrors=[];
-  while(!report.ok&&artifactRepairPasses<ARTIFACT_REPAIR_LIMIT){
-    artifactRepairPasses+=1;
-    const failureText=artifactPreflightSummary(report)||"The browser artifact is not video-ready";
-    onProgress({
-      phase:`repairing browser artifact (${artifactRepairPasses}/${ARTIFACT_REPAIR_LIMIT})`,
-      chars:last.output.length,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started,
-      maxTokens:test.maxTokens,artifactRepairPasses,preflightFailures:report.failures?.length||0
-    });
-    const repairModel=model.reasoning_level?{...model,reasoning_level:"low"}:model;
-    let repair=null;
-    for(let repairAttempt=1;repairAttempt<=2&&!repair;repairAttempt++){
-      try{
-        repair=await streamSimpleCompletion(repairModel,test,{
-          maxTokens:test.maxTokens,
-          salvagePartialOnDrop:true,
-          allowLengthSalvage:false,
-          messages:[
-            ...baseMessages,
-            {role:"assistant",content:last.output},
-            {role:"user",content:`BROWSER PREFLIGHT FAILED. Repair the existing artifact; do not redesign or add scope. Failures: ${failureText}\n\nReturn ONLY one complete corrected HTML document. Preserve all working mechanics and visuals. Make the smallest reliable fixes, ensure controls are visible immediately, and ensure the result runs with no console errors.`}
-          ]
-        },onProgress,started,signal);
-      }catch(error){
-        if(isAbortError(error))throw error;
-        artifactRepairErrors.push(String(error?.message||error).slice(0,300));
-        if(!isRetryableProviderError(error)||repairAttempt>=2)break;
-        onProgress({phase:`retrying targeted artifact repair (${repairAttempt}/2)`,chars:last.output.length,elapsedMs:Date.now()-started,artifactRepairPasses});
-        await sleep(PROVIDER_RETRY_BASE_MS,signal);
-      }
-    }
-    if(!repair)break;
-    last={
-      ...last,
-      usage:mergeUsage(last.usage,repair.usage),
-      reasoningChars:(last.reasoningChars||0)+(repair.reasoningChars||0),
-      maxTokens:repair.maxTokens||last.maxTokens
-    };
-    if(!repair.output.trim())break;
-    const candidate={
-      ...last,
-      output:repair.output,
-      finishReason:repair.finishReason||last.finishReason,
-      salvagedFromReasoning:Boolean(last.salvagedFromReasoning||repair.salvagedFromReasoning)
-    };
-    onProgress({phase:`verifying artifact repair (${artifactRepairPasses}/${ARTIFACT_REPAIR_LIMIT})`,chars:candidate.output.length,elapsedMs:Date.now()-started,artifactRepairPasses});
-    report=await runArtifactPreflight(candidate.output,test.id,signal);
-    history.push(compactArtifactPreflight(report));
-    if(!report.available){report=best.report;break}
-    const score=artifactPreflightScore(report);
-    if(report.ok||score<best.score){last=candidate;best={output:candidate.output,report,score}}
-    else report=best.report;
-  }
-  if(!best.report.ok){
-    // Last resort for already-paid output: verify the same deterministic playback
-    // document the studio will open (syntax/material salvage + visible guide).
-    onProgress({phase:"verifying salvaged playback",chars:best.output.length,elapsedMs:Date.now()-started,artifactRepairPasses});
-    const playbackReport=await runArtifactPreflight(playableHtmlDocument(best.output,test.id,{droneSpeed:2.5}),test.id,signal);
-    history.push(compactArtifactPreflight(playbackReport));
-    return{
-      last:{...last,output:best.output},
-      videoReady:Boolean(playbackReport.available&&playbackReport.ok),
-      authoredPreflight:compactArtifactPreflight(best.report),
-      playbackPreflight:compactArtifactPreflight(playbackReport),
-      playbackSalvaged:Boolean(playbackReport.available&&playbackReport.ok),
-      artifactRepairPasses,artifactRepairErrors,preflightHistory:history
-    };
-  }
-  return{last,videoReady:true,authoredPreflight:compactArtifactPreflight(best.report),artifactRepairPasses,artifactRepairErrors,preflightHistory:history};
-}
-
-function isAbortError(error){
-  if(!error) return false;
-  if(error.name==="AbortError") return true;
-  return /cancelled by user/i.test(String(error.message||""));
-}
-function isRetryableProviderError(error){
-  if(!error || isAbortError(error)) return false;
-  if(error.retryableProvider) return true;
-  const msg=String(error.message||error);
-  // node:http reports a premature response close as Error("aborted"), usually
-  // with ECONNRESET. That is a provider drop, not an explicit user AbortError.
-  if(/^aborted$/i.test(msg)) return true;
-  if(/HTTP\s*5\d\d/i.test(msg)) return true;
-  if(/Internal Server Error/i.test(msg)) return true;
-  if(/Stream ended before a terminal/i.test(msg)) return true;
-  if(/Empty stream with no terminal finish/i.test(msg)) return true;
-  // "terminated" is undici's TypeError when OpenRouter drops an XHIGH stream mid-think.
-  // Do not treat it as a user abort — AbortError / "cancelled by user" stay fatal via isAbortError.
-  if(/terminated|UND_ERR|other side closed/i.test(msg)) return true;
-  if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up/i.test(msg)) return true;
-  if(/rate limit|\b429\b|temporar(?:y|ily)|unavailable|bad gateway|gateway timeout|cloudflare|overloaded/i.test(msg)) return true;
-  return false;
-}
-function sleep(ms, signal){
-  return new Promise((resolve,reject)=>{
-    if(signal?.aborted){
-      const error=new Error("Aborted"); error.name="AbortError"; reject(error); return;
-    }
-    const timer=setTimeout(()=>{
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort=()=>{
-      clearTimeout(timer);
-      const error=new Error("Aborted"); error.name="AbortError"; reject(error);
-    };
-    signal?.addEventListener("abort", onAbort, { once:true });
-  });
-}
-
-async function runSimpleTest(model, test, onProgress, jobId=null){
-  const started=Date.now();
-  // One parent controller covers every attempt so Cancel still works between retries.
-  const controller=new AbortController();
-  if(jobId) trackController(jobId, controller);
-  const baseMessages = (() => {
-    return buildPromptBlueprint(test.id).messages;
-  })();
-  const nudge=REASONING_RETRY_NUDGE[test.category]||REASONING_RETRY_NUDGE.Build;
-  const maxProviderAttempts=1+PROVIDER_RETRY_LIMIT;
-  const providerErrors=[];
-  let providerAttempt=0;
-
-  try{
-    // Outer loop: recover from OpenRouter stream-drop / 5xx / empty terminal-less streams.
-    // Inner loop (below): reasoning-budget expansion + truncation continue. Never lower effort.
-    while(providerAttempt<maxProviderAttempts){
-      providerAttempt+=1;
-      let maxTokens=test.maxTokens;
-      let attempt=0;
-      let last={ output:"",finishReason:null,usage:{},reasoningChars:0,maxTokens,salvagedFromReasoning:false };
-      let continuedFromTruncation=false;
-      try{
-        while(attempt<2){
-          attempt+=1;
-          const messages=attempt===1
-            ? baseMessages
-            : [...baseMessages, { role:"user", content:nudge }];
-          onProgress({
-            phase:providerAttempt>1
-              ? `provider retry ${providerAttempt-1}/${PROVIDER_RETRY_LIMIT}`
-              : (attempt===1?"generating":"retrying after reasoning budget"),
-            chars:0,reasoningChars:last.reasoningChars||0,elapsedMs:Date.now()-started,maxTokens,attempt,
-            providerAttempt
-          });
-          // Attempt 1 refuses salvage from a length-burn so the budget-expansion retry below
-          // can actually fire. The final attempt allows it so nothing recoverable is thrown away.
-          last=await streamSimpleCompletion(model, test, { maxTokens, messages, allowLengthSalvage:attempt>=2 }, onProgress, started, controller.signal);
-          if(last.output.trim()) break;
-          if(burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars) && attempt<2){
-            maxTokens=expandedCompletionBudget(test.maxTokens, last.usage, maxTokens);
-            continue;
-          }
-          break;
-        }
-
-        // Continue a truncated artifact at most twice, always preserving the paid
-        // prefix. A continuation can itself suffer a stream drop, so re-check the
-        // stitched file before deciding it is done. Never continue reasoning salvage.
-        let continuationPass=0;
-        while(continuationPass<2 && last.output.trim() && !last.salvagedFromReasoning && artifactLooksTruncated(last.output, test, last.finishReason)){
-          continuationPass+=1;
-          continuedFromTruncation=true;
-          const contMax=Math.min(Math.max(maxTokens*2, 131_072), 200_000);
-          onProgress({
-            phase:`continuing truncated artifact (${continuationPass}/2)`,
-            chars:last.output.length,
-            reasoningChars:last.reasoningChars||0,
-            elapsedMs:Date.now()-started,
-            maxTokens:contMax,
-            attempt,
-            providerAttempt
-          });
-          const cont=await streamSimpleCompletion(model, test, {
-            maxTokens:contMax,
-            salvagePartialOnDrop:true,
-            // A continuation that burns its own budget on reasoning must not have that
-            // thinking scraped and stitched onto a genuine artifact.
-            allowLengthSalvage:false,
-            messages:[
-              ...baseMessages,
-              { role:"assistant", content:last.output },
-              { role:"user", content:truncationContinueNudge(test.outputType, last.output.slice(-1200)) }
-            ]
-          }, onProgress, started, controller.signal);
-          last={
-            // Keep the accumulated artifact when the continuation produced nothing usable.
-            output:cont.output.trim() ? stitchContinuation(last.output, cont.output, test) : last.output,
-            finishReason:cont.finishReason||last.finishReason,
-            usage:mergeUsage(last.usage, cont.usage),
-            reasoningChars:(last.reasoningChars||0)+(cont.reasoningChars||0),
-            maxTokens:contMax,
-            salvagedFromReasoning:Boolean(last.salvagedFromReasoning||cont.salvagedFromReasoning)
-          };
-          if(!cont.output.trim())break;
-        }
-
-        let video=null;
-        if(last.output.trim()&&VIDEO_PREFLIGHT_TESTS.has(test.id)){
-          video=await makeVideoReady(model,test,last,baseMessages,onProgress,started,controller.signal);
-          last=video.last;
-        }
-        if(last.output.trim()){
-          return{
-            output:last.output,
-            finishReason:last.finishReason,
-            usage:last.usage,
-            durationMs:Date.now()-started,
-            reasoningChars:last.reasoningChars,
-            attempts:attempt,
-            maxTokens:last.maxTokens||maxTokens,
-            salvagedFromReasoning:Boolean(last.salvagedFromReasoning),
-            continuedFromTruncation,
-            providerRetries:providerAttempt-1,
-            providerErrors:providerErrors.length?providerErrors.slice():undefined,
-            videoReady:video?.videoReady,
-            artifactPreflight:video?.authoredPreflight||null,
-            playbackPreflight:video?.playbackPreflight||null,
-            playbackSalvaged:Boolean(video?.playbackSalvaged),
-            artifactRepairPasses:video?.artifactRepairPasses||0,
-            artifactRepairErrors:video?.artifactRepairErrors||undefined,
-            preflightHistory:video?.preflightHistory||undefined
-          };
-        }
-
-        const burned=burnedBudgetOnReasoning(last.finishReason, last.usage, last.reasoningChars);
-        // Empty stream with no finish is the classic OpenRouter XHIGH death mode for big builds.
-        // Treat it as retryable so Halo/Sales get another full shot at the same effort.
-        if(!burned && !last.finishReason){
-          const error=new Error(`Empty stream with no terminal finish (reasoningChars=${last.reasoningChars}, providerAttempt=${providerAttempt})`);
-          error.retryableProvider=true;
-          error.runMeta={ finishReason:null,usage:last.usage,durationMs:Date.now()-started,reasoningChars:last.reasoningChars,attempts:attempt,maxTokens:last.maxTokens,providerAttempt };
-          throw error;
-        }
-        const reason=burned
-          ? `Model burned its token budget on reasoning and returned no answer (finish=length, reasoningChars=${last.reasoningChars}, reasoningTokens=${reasoningTokenCount(last.usage,last.reasoningChars)}, max_tokens=${last.maxTokens}, attempts=${attempt})`
-          : `Model returned no output (finish=${last.finishReason||"unknown"}, reasoningChars=${last.reasoningChars}, attempts=${attempt})`;
-        const error=new Error(reason);
-        error.runMeta={ finishReason:last.finishReason,usage:last.usage,durationMs:Date.now()-started,reasoningChars:last.reasoningChars,attempts:attempt,maxTokens:last.maxTokens,providerAttempt };
-        throw error;
-      }catch(error){
-        if(isAbortError(error) || !isRetryableProviderError(error) || providerAttempt>=maxProviderAttempts){
-          if(providerErrors.length){
-            error.message=`${error.message} (after ${providerErrors.length} provider retr${providerErrors.length===1?"y":"ies"}: ${providerErrors.join(" | ")})`;
-          }
-          error.runMeta={
-            ...(error.runMeta||{}),
-            durationMs:Date.now()-started,
-            providerAttempts:providerAttempt,
-            providerErrors:providerErrors.length?providerErrors.slice():undefined
-          };
-          throw error;
-        }
-        providerErrors.push(String(error.message||error).slice(0,240));
-        const backoff=PROVIDER_RETRY_BASE_MS*providerAttempt;
-        onProgress({
-          phase:`waiting to retry provider failure (${providerAttempt}/${PROVIDER_RETRY_LIMIT})`,
-          chars:0,
-          reasoningChars:last.reasoningChars||0,
-          elapsedMs:Date.now()-started,
-          maxTokens,
-          attempt,
-          providerAttempt,
-          providerError:String(error.message||error).slice(0,160)
-        });
-        await sleep(backoff, controller.signal);
-      }
-    }
-    // Unreachable: loop either returns or throws.
-    throw new Error("Provider retry loop exhausted");
-  }finally{
-    if(jobId) untrackController(jobId, controller);
-  }
-}
-
 function agentChildEnv(...sources){
   const env={};
   for(const key of ["PATH","Path","PATHEXT","SystemRoot","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","HOME","USERPROFILE","LANG","LC_ALL","NODE_NO_WARNINGS"]){
@@ -2008,13 +1024,21 @@ function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extra
   });
 }
 
-// V3 one-shot: the runner handles retries and resume, this adds the routes and the render.
+// V2 one-shot: the runner handles retries and resume, this adds the routes and the render.
 // Outside the repo and user profile on purpose: Claude Code walks parent folders for
 // CLAUDE.md and skills, and a subscription run must not pick those up.
-const ONESHOT_ROOT=path.resolve(process.env.PG_ONESHOT_DIR||path.join(ARENA_ROOT,"v3"));
+const PG_ROOT=path.resolve(process.env.PG_ARENA_ROOT||(process.platform==="win32"?"C:\\pg-arena":path.join(process.env.HOME||"/tmp","pg-arena")));
+const ONESHOT_ROOT=path.resolve(process.env.PG_ONESHOT_DIR||path.join(PG_ROOT,"v2"));
+// Renaming V3 to V2 must not strand existing checkpoints or rendered trailers.
+// An explicit test root stays fixed; normal launches keep V3 rows under v3/.
+const V3_ONESHOT_ROOT=process.env.PG_ONESHOT_DIR?ONESHOT_ROOT:path.resolve(PG_ROOT,"v3");
 const ONESHOT_SILENT_MS=Math.max(30*60_000,Number(process.env.PG_ONESHOT_SILENT_MS||60*60_000));
 const RENDER_TIMEOUT_MS=Math.max(60_000,Number(process.env.PG_RENDER_TIMEOUT_MS||45*60_000));
-const oneShotDir=resultId=>path.join(ONESHOT_ROOT,`r${Number(resultId)}`);
+function oneShotDir(resultId){
+  const id=Number(resultId);
+  const version=db.prepare("SELECT benchmark_version FROM results WHERE id=?").get(id)?.benchmark_version;
+  return path.join(String(version||"").startsWith("v3")?V3_ONESHOT_ROOT:ONESHOT_ROOT,`r${id}`);
+}
 function oneShotFallback(model,prov){
   const id=String(model.openrouter_id||"");
   if(prov.id==="openrouter"){
@@ -2099,7 +1123,7 @@ function renderTrailer(runDir,test,jobId){
   const source=path.join(runDir,"work"),dest=path.join(runDir,"render"),out=path.join(runDir,"trailer.mp4");
   fs.rmSync(dest,{recursive:true,force:true});fs.rmSync(out,{force:true});
   fs.cpSync(source,dest,{recursive:true});
-  fs.copyFileSync(path.join(__dirname,"fixtures","v3",test.id,test.music),path.join(dest,"pg-music.mp3"));
+  fs.copyFileSync(path.join(__dirname,"fixtures","v2",test.id,test.music),path.join(dest,"pg-music.mp3"));
   const entry=path.join(dest,"index.html");
   const html=fs.readFileSync(entry,"utf8");
   const audio=`<audio id="pg-music" class="clip" src="pg-music.mp3" data-start="0" data-duration="45" data-track-index="90" data-volume="1"></audio>`;
@@ -2132,13 +1156,6 @@ function renderTrailer(runDir,test,jobId){
       finish({video:{bytes:fs.statSync(out).size}});
     });
   });
-}
-
-// Reason + Agent tests are fully auto-scored (correctness 0-70 + quality 0-30).
-const AUTO_SCORE_TEST_IDS=new Set(["fake-bug","datatool"]);
-function buildAutoScore(test, { correctness=null, checks=null, metadata=null }={}){
-  if(!AUTO_SCORE_TEST_IDS.has(test.id) || !Number.isFinite(Number(correctness))) return null;
-  return finalizeAutoScore({ testId:test.id, correctness, checks, metadata });
 }
 
 const TERMINAL_ITEM_STATUSES=new Set(["complete","error","cancelled"]);
@@ -2179,98 +1196,49 @@ async function runJobItem(job,item){
     job.current={...baseCurrent,...progress};
     if(Date.now()-lastProgressWrite>1000){persistJob(job);lastProgressWrite=Date.now();}
   };
-  let autoRetries=0;
   try{
-    let result;
-    while(true){
-      try{
-        result=item.test.tier==="oneshot"
-          ?await runOneShotTest(item.model,item.test,onProgress,job.id,item.resultId,()=>job.cancelRequested||shuttingDown)
-          :item.test.tier==="agent"
-          ?await runAgentTest(item.model,item.test,onProgress,job.id)
-          :await runSimpleTest(item.model,item.test,onProgress,job.id);
-        break;
-      }catch(error){
-        // Whole-test auto-retry ONLY for provider-class failures (5xx, network drop,
-        // overloaded backend, rate limit). Model-side failures and our own timeout
-        // aborts are real results and must never be retried.
-        if(job.cancelRequested||shuttingDown||item.test.tier==="oneshot")throw error;
-        if(!TEST_AUTO_RETRIES||autoRetries>=TEST_AUTO_RETRIES||!isRetryableProviderError(error))throw error;
-        autoRetries++;
-        onProgress({phase:"provider-retry",elapsedMs:Date.now()-item.started,autoRetry:autoRetries,providerError:String(error.message||error).slice(0,140)});
-        // Jittered backoff: parallel tests failing together must not retry in one
-        // synchronized wave (that is what overloaded the provider in the first place).
-        const deadline=Date.now()+TEST_AUTO_RETRY_MS*autoRetries*(0.75+Math.random()*0.5);
-        // Slice the backoff so Cancel and shutdown stay responsive mid-sleep.
-        while(Date.now()<deadline){
-          if(job.cancelRequested||shuttingDown)throw error;
-          await sleep(Math.min(500,deadline-Date.now()));
-        }
-        if(job.cancelRequested||shuttingDown)throw error;
-      }
+    // One-shot runs handle their own retries and resume inside the runner; a
+    // failure here is the result, never re-queued by the job layer.
+    const result=await runOneShotTest(item.model,item.test,onProgress,job.id,item.resultId,()=>job.cancelRequested||shuttingDown);
+    const correctness=Number.isFinite(result.correctness)?result.correctness:null;
+    item.status="complete";item.completed=Date.now();
+    const runRubric=result.metadata?{agent:{...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})}}:{};
+    if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
+    if(result.attempts>1) runRubric.attempts=result.attempts;
+    if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
+    if(result.providerRetries) runRubric.providerRetries=result.providerRetries;
+    if(result.providerErrors?.length) runRubric.providerErrors=result.providerErrors;
+    updateResultStatus(item.resultId,{
+      status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
+      quality:null,
+      qual:"",
+      score:"",
+      scored:0,
+      duration_ms:result.durationMs,
+      finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
+      rubric_json:Object.keys(runRubric).length?JSON.stringify(runRubric):null,completed:item.completed,error:null
+    });
+  }catch(error){
+    item.completed=Date.now();
+    if(shuttingDown){
+      item.status="queued";item.error="Resuming after server restart";item.started=null;item.completed=null;
+      updateResultStatus(item.resultId,{status:"queued",error:null,started:null,completed:null});
+    }else{
+      item.error=job.cancelRequested?"Cancelled by user":error.message;
+      item.status=job.cancelRequested?"cancelled":"error";
+      const runMeta=error.runMeta||{};
+      const errRubric={};
+      if(runMeta.reasoningChars) errRubric.reasoningChars=runMeta.reasoningChars;
+      if(runMeta.attempts) errRubric.attempts=runMeta.attempts;
+      if(runMeta.maxTokens) errRubric.maxTokens=runMeta.maxTokens;
+      if(runMeta.providerErrors?.length) errRubric.providerErrors=runMeta.providerErrors;
+      updateResultStatus(item.resultId,{
+        status:item.status,error:item.error,duration_ms:runMeta.durationMs||Date.now()-item.started,
+        finish_reason:runMeta.finishReason||null,usage_json:runMeta.usage?JSON.stringify(runMeta.usage):null,
+        rubric_json:Object.keys(errRubric).length?JSON.stringify(errRubric):null,completed:item.completed
+      });
     }
-          // Agent tests are fully auto-scored (correctness + quality).
-          let correctness=Number.isFinite(result.correctness)?result.correctness:null;
-          const autoScore=buildAutoScore(item.test,{
-            correctness,
-            checks:null,
-            metadata:result.metadata||null
-          });
-          if(autoScore) correctness=autoScore.correctness;
-          item.status="complete";item.completed=Date.now();
-          // Wall duration when whole-test retries happened: the last attempt's own
-          // duration would hide the failed attempts + backoff and flatter the suite time.
-          const durationMs=autoRetries?(item.completed-item.started):result.durationMs;
-          const runRubric=result.metadata?{agent:{...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})}}:{};
-          if(autoScore) runRubric.autoQuality=autoScore.autoQuality;
-          if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
-          if(result.attempts>1) runRubric.attempts=result.attempts;
-          if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
-          if(result.salvagedFromReasoning) runRubric.salvagedFromReasoning=true;
-          if(result.continuedFromTruncation) runRubric.continuedFromTruncation=true;
-          if(result.providerRetries) runRubric.providerRetries=result.providerRetries;
-          if(autoRetries) runRubric.autoRetries=autoRetries;
-          if(result.providerErrors?.length) runRubric.providerErrors=result.providerErrors;
-          if(result.videoReady!=null) runRubric.videoReady=Boolean(result.videoReady);
-          if(result.artifactPreflight) runRubric.artifactPreflight=result.artifactPreflight;
-          if(result.playbackPreflight) runRubric.playbackPreflight=result.playbackPreflight;
-          if(result.playbackSalvaged) runRubric.playbackSalvaged=true;
-          if(result.artifactRepairPasses) runRubric.artifactRepairPasses=result.artifactRepairPasses;
-          if(result.artifactRepairErrors?.length) runRubric.artifactRepairErrors=result.artifactRepairErrors;
-          if(result.preflightHistory?.length) runRubric.preflightHistory=result.preflightHistory;
-          updateResultStatus(item.resultId,{
-            status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
-            quality:autoScore?autoScore.quality:null,
-            qual:autoScore?String(autoScore.quality):"",
-            score:autoScore?String(autoScore.score):"",
-            scored:autoScore?1:0,
-            duration_ms:durationMs,
-            finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
-            rubric_json:Object.keys(runRubric).length?JSON.stringify(runRubric):null,completed:item.completed,error:null
-          });
-        }catch(error){
-          item.completed=Date.now();
-          if(shuttingDown){
-            item.status="queued";item.error="Resuming after server restart";item.started=null;item.completed=null;
-            updateResultStatus(item.resultId,{status:"queued",error:null,started:null,completed:null});
-          }else{
-            item.error=job.cancelRequested?"Cancelled by user":error.message;
-            item.status=job.cancelRequested?"cancelled":"error";
-            const runMeta=error.runMeta||{};
-            const errRubric={};
-            if(runMeta.reasoningChars) errRubric.reasoningChars=runMeta.reasoningChars;
-            if(runMeta.attempts) errRubric.attempts=runMeta.attempts;
-            if(runMeta.maxTokens) errRubric.maxTokens=runMeta.maxTokens;
-            if(runMeta.providerAttempts) errRubric.providerAttempts=runMeta.providerAttempts;
-            if(runMeta.providerErrors?.length) errRubric.providerErrors=runMeta.providerErrors;
-            if(autoRetries) errRubric.autoRetries=autoRetries;
-            updateResultStatus(item.resultId,{
-              status:item.status,error:item.error,duration_ms:runMeta.durationMs||Date.now()-item.started,
-              finish_reason:runMeta.finishReason||null,usage_json:runMeta.usage?JSON.stringify(runMeta.usage):null,
-              rubric_json:Object.keys(errRubric).length?JSON.stringify(errRubric):null,completed:item.completed
-            });
-          }
-        }
+  }
   persistItem(job,item);refreshJobCounts(job);persistJob(job);
 }
 // Tests inside one job run in parallel: TEST_CONCURRENCY workers pull the pending items
@@ -2333,40 +1301,27 @@ async function handleApi(req,res,url){
         activeJobs:activeJobCount,
         jobConcurrency:JOB_CONCURRENCY,testConcurrency:TEST_CONCURRENCY,
         queuedJobs:jobQueue.length,
-        artifactPreflight:{enabled:ARTIFACT_PREFLIGHT_ENABLED,tests:[...VIDEO_PREFLIGHT_TESTS],repairLimit:ARTIFACT_REPAIR_LIMIT},
         version:BENCHMARK_VERSION,
         staleSources:staleSources(),
-        holdout: holdoutsActive() ? activeSeasonMeta() : null,
         dbPath:DB_PATH,
         dbShared: path.resolve(DB_PATH) !== path.resolve(LOCAL_DB_PATH),
         sync: sync.enabled ? sync.status() : { enabled:false }
       });
     }
     if(req.method==="GET" && pathname==="/api/config"){
-      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), holdout: holdoutsActive() ? activeSeasonMeta() : null, autoSync:catalogSyncSnapshot(), staleSources:staleSources() });
+      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), autoSync:catalogSyncSnapshot(), staleSources:staleSources() });
     }
     if(req.method==="GET" && pathname==="/api/tests/prompts"){
       // Operator-only (loopback server). Returns the EXACT messages + params the
       // LLM receives for each test, rebuilt from the same source of truth the
-      // simple runner (server) and agent runner (agent-runner.mjs) use. When a
-      // private holdout season is active, the reasoning prompts are overridden
-      // here too so the viewer shows the literal bytes actually sent.
+      // one-shot runners (agent-runner.mjs and oneshot-cli.mjs) use.
       const blueprints = {};
       for(const test of Object.values(TEST_BY_ID)){
         const bp = buildPromptBlueprint(test.id);
 
         blueprints[test.id] = bp;
       }
-      return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints, holdout: holdoutsActive() ? activeSeasonMeta() : null });
-    }
-    if(req.method==="POST" && pathname==="/api/artifacts/preflight"){
-      const body=await readBody(req,5_000_000);
-      const testId=String(body.testId||"").trim();
-      if(!VIDEO_PREFLIGHT_TESTS.has(testId))return sendJson(res,400,{error:"Preflight supports Diablo Arena and Fifth Avenue Drone"});
-      const output=String(body.output||"");
-      if(!output.trim())return sendJson(res,400,{error:"Artifact output is required"});
-      const report=await runArtifactPreflight(output,testId);
-      return sendJson(res,200,report);
+      return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints });
     }
     if(req.method==="GET" && pathname==="/api/catalog/status"){
       // Tiny payload the studio polls so a long-open tab notices a roster top-up.
@@ -2648,41 +1603,14 @@ async function handleApi(req,res,url){
       const notes=String(body.notes||"").slice(0,4000);
       const rubric={};
       if(body.agentMeta && typeof body.agentMeta==="object") rubric.agent=body.agentMeta;
-      if(VIDEO_PREFLIGHT_TESTS.has(test.id)){
-        // Never trust a client-supplied "ok" bit: the server re-runs Chromium on
-        // the exact submitted bytes. Client data is retained only as diagnostics.
-        const verified=await runArtifactPreflight(output,test.id);
-        rubric.artifactPreflight=compactArtifactPreflight(verified);
-        rubric.videoReady=verified.available===false?null:Boolean(verified.ok);
-        if(body.artifactPreflight&&typeof body.artifactPreflight==="object"&&!Array.isArray(body.artifactPreflight))rubric.clientArtifactPreflight=compactArtifactPreflight({available:true,...body.artifactPreflight});
-        const repairs=clampInt(body.artifactRepairPasses,0,ARTIFACT_REPAIR_LIMIT);
-        if(repairs)rubric.reportedArtifactRepairPasses=repairs;
-      }
-      // Auto-grade agent tests on document/self-run submit so Pi entries score immediately.
-      const wantAuto=body.autoScore!==false;
-      const auto=wantAuto ? buildAutoScore(test,{
-        correctness,
-        checks:null,
-        metadata:rubric.agent||null
-      }) : null;
-      if(auto){
-        correctness=auto.correctness;
-        quality=auto.quality;
-        rubric.autoQuality=auto.autoQuality;
-      }else if(quality==null && correctness!=null && body.quality!=null){
-        quality=clampInt(body.quality,0,30);
-      }
-      // If caller provided both scores explicitly, honor them for Build / overrides.
+      // If caller provided both scores explicitly, honor them for overrides.
       if(body.correctness!=null && body.quality!=null && body.autoScore===false){
         correctness=clampInt(body.correctness,0,70);
         quality=clampInt(body.quality,0,30);
       }
-      // A single 0-100 score wins unless an auto-grader already priced the run
-      // (its correctness + quality detail stays authoritative for those tests).
-      const scored=auto ? 1 : singleScore!=null || (correctness!=null && quality!=null) ? 1 : 0;
-      const score=auto
-        ? String(Number(correctness)+Number(quality))
-        : singleScore!=null ? String(singleScore) : scored ? String(Number(correctness)+Number(quality)) : "";
+      // A single 0-100 score wins; legacy split scores sum.
+      const scored=singleScore!=null || (correctness!=null && quality!=null) ? 1 : 0;
+      const score=singleScore!=null ? String(singleScore) : scored ? String(Number(correctness)+Number(quality)) : "";
       const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed,reasoning_level,correctness,quality,corr,qual,score,scored,rubric_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,scoreOnly?"override":"complete",durationMs,
@@ -2699,18 +1627,6 @@ async function handleApi(req,res,url){
       const limit=clampInt(url.searchParams.get("limit") || 1000,1,5000);
       const rows=db.prepare(`SELECT * FROM results ${filters.length?"WHERE "+filters.join(" AND "):""} ORDER BY created DESC,id DESC LIMIT ?`).all(...values,limit);
       return sendJson(res,200,rows.map(row=>publicResult(row)));
-    }
-    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/stl$/);
-    if(match && req.method==="GET"){
-      const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
-      if(!row) return sendJson(res,404,{ error:"result not found" });
-      if(row.test_id!=="print3d" || row.type!=="openscad") return sendJson(res,400,{ error:"Only Printable Object results can be exported as STL" });
-      if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the Printable Object run before exporting an STL" });
-      const stl=await cachedStl(row.output);
-      const model=db.prepare("SELECT openrouter_id FROM models WHERE id=?").get(row.model_id);
-      const filename=`printable-object__${safeDownloadPart(model?.openrouter_id||row.model,"model")}__${safeDownloadPart(row.date||dateStamp(),dateStamp())}.stl`;
-      res.writeHead(200,{"Content-Type":"model/stl","Content-Length":stl.length,"Content-Disposition":`attachment; filename="${filename}"`,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
-      return res.end(stl);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
     if(match && req.method==="GET"){
@@ -2735,14 +1651,13 @@ async function handleApi(req,res,url){
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
       const rubric=parseJson(row.rubric_json,{})||{};
-      const droneSpeed=row.test_id==="drone-nyc"&&(rubric.artifactPreflight?.ok||rubric.videoReady)?1:2.5;
-      const artifact=playableHtmlDocument(row.output,row.test_id,{droneSpeed});
+      const artifact=playableHtmlDocument(row.output,row.test_id);
       const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,{allowDownloads:Boolean(test.allowDownloads)});
       const body=Buffer.from(html,"utf8");
       res.writeHead(200,{
         "Content-Type":"text/html; charset=utf-8",
         "Content-Length":body.length,
-        "Content-Security-Policy":test.tier==="oneshot"?ONESHOT_PLAY_WRAPPER_CSP:PLAY_WRAPPER_CSP,
+        "Content-Security-Policy":ONESHOT_PLAY_WRAPPER_CSP,
         "Cache-Control":"no-store",
         "X-Content-Type-Options":"nosniff",
         "Referrer-Policy":"no-referrer"
@@ -2830,7 +1745,6 @@ async function handleApi(req,res,url){
 
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
-  if(url.pathname==="/arena"||url.pathname==="/arena/"||url.pathname.startsWith("/api/arena/")) return void handleArena(req,res,url);
   if(url.pathname.startsWith("/api/")) return handleApi(req,res,url);
   if(req.method!=="GET" && req.method!=="HEAD") return sendText(res,405,"method not allowed");
   if(url.pathname!=="/" && url.pathname!=="/tester.html") return sendText(res,404,"404");
@@ -2848,14 +1762,9 @@ const server=http.createServer(async(req,res)=>{
 });
 
 server.on("error", (err)=>{
-  // The Supabase single-writer lock is acquired during boot, before this
-  // listen attempt. If we exit here without releasing it, we leak a stale
-  // remote lock that blocks the next launch (on any machine) for ~120s.
-  // Release the lock directly (a single DELETE), not via finalize() — finalize
-  // runs a full push first, which can exceed its 8s budget and skip the release,
-  // leaking the lock. On a failed boot we just pulled, so there is nothing worth
-  // pushing anyway. Bound the remote release so a stalled Supabase request can
-  // never hang the failed boot: local cleanup and exit run regardless (finally).
+  // Flush any pending sync push (bounded) before exiting a failed boot, so a
+  // stalled Supabase request can never hang the exit: local cleanup and exit
+  // run regardless (finally).
   let bailing=false;
   const bail=async(code)=>{
     if(bailing) return;
@@ -2882,7 +1791,6 @@ server.on("error", (err)=>{
   void bail(1);
 });
 
-startArtifactServer();
 server.listen(PORT,"127.0.0.1",()=>{
   const address=server.address();
   const actualPort=typeof address==="object" ? address.port : PORT;
@@ -2909,9 +1817,6 @@ function shutdown(){
   try{ clearInterval(checkpointTimer); }catch{}
   try{ clearInterval(catalogSyncTimer); }catch{}
   abortAllJobResources();
-  stopAllLaunches();
-  for(const child of activeOpenScadChildren)terminateProcessTree(child);
-  for(const child of activeArtifactSmokeChildren)terminateProcessTree(child);
   if(!PAUSE_QUEUE)try{
     db.exec("BEGIN IMMEDIATE");
     db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL,completed=NULL WHERE status='running'").run();

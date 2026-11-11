@@ -1,4 +1,4 @@
-// Folds a one-shot project folder into a single HTML document, so V3 builds use the
+// Folds a one-shot project folder into a single HTML document, so V2 builds use the
 // same srcdoc viewer, sandbox, export and sync as every stored V1 artifact.
 import fs from "fs";
 import path from "path";

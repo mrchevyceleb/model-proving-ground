@@ -1,18 +1,23 @@
 # Stone Labs Proving Ground
 
-A local, repeatable benchmarking studio for open AI models. Add a model from the live OpenRouter catalog, run the same nine-test battery, inspect every artifact, score it on a fixed 100-point rubric, and compare models side by side.
+A local, repeatable benchmarking studio for open AI models. Every model runs the same fixed eight-test one-shot battery: it gets an empty folder and file tools only - nothing it writes is run, previewed, tested, or repaired - and Matt grades each result with one 0-100 score.
 
 The studio is intentionally lightweight. There is no framework, bundler, or build step. The interface is one self-contained `tester.html` file backed by a small Node server and SQLite database.
 
-## Season 4 · Open Arena
+## The eight tests
 
-Harder and open-ended: eight agentic builds where each model gets Matt's exact prompt, full tools, and its own folder, and we see what it makes. Fire it from Claude Code with `/arena opus 5.5, gpt sol, glm` (or `npm run arena -- --models "opus 5.5, gpt sol, glm"`), then watch and record at `http://127.0.0.1:8777/arena`. Launches require an explicit model list.
+| # | Test | Measures |
+|---|---|---|
+| 1 | Margit Boss Fight | Elden Ring boss clone: combat feel, dodge timing, lock-on, boss patterns |
+| 2 | Cybertruck Showroom | Carvana-style 3D viewer: modeling from code, moving parts, interior |
+| 3 | Banana Drama | SVG animation, character acting, comic timing |
+| 4 | Comic Page Studio | App building: parsing, layout engine, procedural art, PNG export |
+| 5 | Website Remake | Vision: rebuilds stonelabsstudio.com from 10 screenshots and a description of the motion |
+| 6 | Fifth Avenue Drone | First-person 3D flight, procedural Manhattan, landmarks, atmosphere and control feel |
+| 7 | NBA 2K Clone | Team AI, ball physics, shot timing, game feel |
+| 8 | Pengi Trailer | 45-second HyperFrames game trailer on fixed music |
 
-- **Live**: every model × test as a live tile (clock, current activity, tool calls, files, typing meter) with a crawling feed of actions.
-- **Theater**: one test at a time, every model side by side or one selected model at full size (web apps, videos, SVGs, or the model's own server via *Launch app*). Keys: ←/→ test, 1-9 full screen (1 in single-model view), P prompt card, H record mode (hides chrome and cursor; select a model first for a clean full-screen result; the target is shown only in all-models view), Space play/pause.
-- **Board**: Matt's 0-100 scores averaged per model.
-
-`node arena/run.mjs --status` shows progress; `--retry <run> <model.test>` re-runs one job from a clean folder. See `CLAUDE.md` for routing and isolation details.
+The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs). All eight run at the `oneshot` tier through the same harness: OpenRouter or direct-provider API via [`agent-runner.mjs`](agent-runner.mjs), or subscription CLIs (Claude Code for Anthropic, Pi for OpenAI) via [`oneshot-cli.mjs`](oneshot-cli.mjs). The finished folder is bundled into one HTML document by [`oneshot-bundle.mjs`](oneshot-bundle.mjs); the Pengi Trailer is then rendered with `npx hyperframes render`.
 
 ## Launch
 
@@ -29,7 +34,7 @@ Requirements:
 - Node 22 or newer
 - An OpenRouter key in `OPENROUTER_API_KEY` or the gitignored `key.local.js` for hosted models
 - Optional: LM Studio with its local server enabled. The default endpoint is `http://127.0.0.1:1234/v1`. Set `PG_LM_STUDIO_URL` to override it.
-- A tool-calling model for the two agent-tier tests
+- Optional: Claude Code / Pi subscriptions for plan-routed runs (`PG_ONESHOT_SUBSCRIPTIONS=0` turns the plans off)
 
 ### Second machine setup
 
@@ -43,12 +48,12 @@ copy is missing or outdated. Node 22+ is the only prerequisite.
 
 ### Shared results (Supabase sync)
 
-The studio keeps results in the repo-local `results.db` and mirrors them to Supabase (dedicated proving-ground project `ajtouzgszdhjkppmialm`, `mpg_rows` / `mpg_lock` tables):
+The studio keeps results in the repo-local `results.db` and mirrors them to Supabase (dedicated proving-ground project `ajtouzgszdhjkppmialm`, `mpg_rows` table). Sync is peer-to-peer with per-row last-write-wins and a monotonic logical clock - there is no single-writer lock, so every machine can run the studio and edits converge:
 
-- **Boot:** acquires a remote single-writer lock, then merges the canonical remote rows into the local DB.
-- **Live:** pushes local state every ~20s (`PG_SYNC_PUSH_MS`) and heartbeats the lock.
-- **Shutdown:** final push, lock release.
-- **Two machines:** only one can hold the lock. A second studio refuses with a clear message; a dead holder's lock goes stale in ~2 min (instant if the holder died on the same machine).
+- **Boot:** merges the canonical remote rows into the local DB.
+- **Live:** pushes local state on a short interval (`PG_SYNC_PUSH_MS`) and pulls remote changes.
+- **Shutdown:** final bounded flush.
+- **Two machines:** both keep working; per-row conflicts resolve to the newer write.
 
 Config (server-side only, never served to the browser):
 
@@ -56,69 +61,33 @@ Config (server-side only, never served to the browser):
 - `PG_SUPABASE_SYNC=0` disables sync entirely
 - `PG_DB_PATH` always isolates a DB and disables sync (tests, side runs)
 
-If startup says the DB is locked, stop the studio on the other machine (`npx --yes kill-port 8777`) or wait ~2 minutes for a stale lock.
+If port 8777 is already in use, open the existing studio or stop the process holding the port (`npx --yes kill-port 8777`).
 
 ## Workflow
 
 1. Select **+** beside Model roster.
 2. Choose **OpenRouter catalog** for hosted models, or **LM Studio local** to discover models available in LM Studio.
 3. Select the model in the left sidebar. For local models, make sure the model is loaded in LM Studio before running it.
-4. Run one test, or choose **Run all 9 tests**. Models with prior-season results can use the season catch-up so carried tests are not repeated.
-5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart.
+4. Run one test, or choose **Run all 8 tests**.
+5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart. One-shot runs checkpoint every step to `C:/pg-arena/v2/r<resultId>/` (existing V3 rows keep using their original `v3` folder).
 6. Open completed test cards to inspect artifacts and give the run its 0-100 score.
 7. Mark two or more models for **Compare** to see score shapes and outputs side by side.
 8. Use **Ranks** for the season leaderboard.
 9. Select **Present** for a clean video-friendly view.
 
-## Pi slash prompt (`/model-test`)
-
-From **any Pi session**, drive a specimen through the battery while the chat agent monitors:
-
-```text
-/model-test muse spark
-/model-test glm 5.2 reasoning=xhigh
-/model-test sol missing
-```
-
-- Fuzzy-matches the target from Pi `models.json`
-- Runs `scripts/mpg-drive.mjs` (direct provider API, no specimen subagents)
-- Submits results into the local studio as a monitored Manual card
-- Reason/Agent auto-score; Build waits for human scoring
-
-```text
-npm run drive -- --list "muse"
-npm run drive -- --model "muse spark" --reasoning xhigh
-```
-
-## The nine tests
-
-| # | Test | Tier | Capability portrait |
-|---|---|---|---|
-| 1 | Halo Arena | Simple | Three.js 3D FPS vertical slice: controls, shield, radar, weapons, enemy AI |
-| 2 | Tactical Grid | Simple | Three.js tactics vertical slice: turns, LOS, cover, hit %, enemy AI |
-| 3 | Printable Object | Simple | CAD reasoning, TARDIS character form, manifold geometry, printability, real-world phone fit |
-| 4 | Sales Page | Simple | Frontend design craft, custom SVG illustration, interactive ROI calculator |
-| 5 | Diablo Arena | Simple | Three.js isometric ARPG slice: resource economy, cooldowns, evade, potions, rarity loot, pack AI |
-| 6 | Fifth Avenue Drone | Simple | Three.js first-person drone flight up a procedural Fifth Avenue with landmarks in real order |
-| 7 | Penguin Meltdown | Simple | Inline SVG animation: timed three-phase storyboard, moving background, expression change |
-| 8 | Q3 Close | Agent | Data tooling: reconcile a messy Q3 close pack via sandboxed code execution |
-| 9 | Skepticism Audit | Agent | Evidence-based triage and resistance to sycophancy across 15 subtler reports |
-
-The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs).
-
 ## Scoring
 
-Every test takes one 0 to 100 score, set with a single slider in the inspector. The slider is the only scoring control, and the auto-graded tests start it at the grader's total so you can overrule it in one move. A model receives an official Season 3 leaderboard average only when all nine tests are scored. Halo/XCOM/Print/Sales results carry forward from Season 2; the five new-or-changed tests are queued by the season catch-up.
+Every test takes one 0 to 100 score, set with a single slider in the inspector. The slider is the only scoring control. A model receives an official leaderboard average only when all eight tests are scored; all tests weigh the same, and an N/A test (a model that cannot read images gets N/A on Website Remake) does not count.
 
 ## Views
 
 ### Workbench
 
-The active model, suite progress, spend, runtime, and all nine test cards. A completed card opens an artifact inspector with replay, raw output, run metadata, scoring rubric, rerun, and download controls. Printable Object results have a **Download STL** button that converts the generated OpenSCAD server-side into a Bambu Studio-ready `.stl` file. Set `OPENSCAD_PATH` if OpenSCAD is not installed in its standard location.
+The active model, suite progress, spend, runtime, and all eight test cards. A completed card opens an artifact inspector with replay, raw output, the exact prompt the model received, run metadata, the scoring slider, rerun, and download controls.
 
 ### Compare
 
-Two to four selected models plotted on the same nine-axis radar chart, with a score matrix and synchronized artifact wall for test-by-test output review.
+Two to four selected models plotted on the same eight-axis radar chart, with a score matrix and synchronized artifact wall for test-by-test output review.
 
 ### Ranks
 
@@ -134,36 +103,32 @@ Results live in the local `results.db` (mirrored to Supabase when sync is config
 
 - Exact model and benchmark version
 - Test status and generated output
-- Score (0-100), rubric choices, and notes
+- Score (0-100) and notes
 - Runtime and finish reason
-- Token usage and reported OpenRouter cost
-- Agent grader evidence when applicable
+- Token usage and reported cost
+- One-shot run metadata (files written, route, render outcome)
 
-The model roster and ordering also live in SQLite. Each pinned model records whether it routes through OpenRouter or LM Studio. Browser local storage only remembers interface preferences such as the active view and comparison set.
+New one-shot run folders (checkpoints, work files, rendered trailer) live in `C:/pg-arena/v2/r<resultId>/`, outside the repo. Results created under V3 still resolve to `C:/pg-arena/v3/r<resultId>/`. The model roster and ordering also live in SQLite. Browser local storage only remembers interface preferences such as the active view and comparison set.
 
 ## Security
 
 - The server binds only to `127.0.0.1`, not the local network.
-- The OpenRouter key stays on the Node server and is never sent to the browser.
-- `key.local.js`, `results.db`, and agent sandboxes are gitignored.
+- Provider keys stay on the Node server and are never sent to the browser.
+- `key.local.js` and `results.db` are gitignored.
 - The server exposes only `tester.html` and explicit JSON APIs. It will not serve local key or database files.
-- Generated HTML runs in an iframe without `allow-same-origin`.
-- Injected CSP blocks generated artifacts from reaching the network.
-- Models have no arbitrary shell or command tool. They can list, read, and write only paths resolved inside their copied fixture.
-- Model-authored fixture code runs in a separate memory-capped VM evaluator with imports, dynamic code generation, `process`, filesystem, network, child-process, and browser globals unavailable.
-- The trusted agent driver receives only the OpenRouter key plus OS essentials. Evaluator subprocesses receive a smaller allowlist with no API keys or unrelated credentials.
-- The VM evaluator is a strong local boundary for this fixed JavaScript fixture, but Node itself does not describe `node:vm` as a formal operating-system sandbox. Use a VM/container as an additional layer when testing intentionally hostile models.
+- Generated HTML runs in an iframe with `sandbox="allow-scripts allow-pointer-lock"` - never `allow-same-origin` (Comic Page Studio additionally gets `allow-downloads`).
+- Injected CSP keeps `connect-src 'none'`, so generated artifacts cannot reach the network. One-shot builds may load scripts/styles only from cdn.jsdelivr.net, unpkg.com, esm.sh, and Google Fonts.
+- Models have no shell, code execution, web, or subagent tools: list/read/write/append/done inside their run folder only. Pi subscription runs are held to that folder by `oneshot-pi-jail.ts`.
+- Runner child processes receive an allowlisted environment with only the key their provider needs.
 
-## Legacy completed proving run (pre-Season 2)
+## Retired batteries
 
-On July 9, 2026, the full battery was run and scored for two inexpensive OpenRouter models:
+Two earlier systems are retired and their code is gone from this repo (git history keeps it):
 
-| Model | Halo | XCOM | 3D | Trap | Twist | Tools | Triage | Average | Cost |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen3.5 Flash | 16 | 46 | 33 | 99 | 99 | 99 | 89 | **69** | $0.0181 |
-| Qwen3 Coder 30B | 51 | 51 | 18 | 94 | 39 | 97 | 81 | **62** | $0.0292 |
+- **Proving Ground V1 (season-3.1)** - the nine-test simple/agent battery (Halo, Tactical Grid, Printable Object, Sales Page, Diablo Arena, Fifth Avenue Drone, Penguin Meltdown, Q3 Close, Skepticism Audit), its VM sandbox evaluator, graders, fixtures, holdout seasons, video preflight/repair, playback patches, and STL export. Final board: [`archive/v1-board.json`](archive/v1-board.json).
+- **Season 4 · Open Arena** - the eight agentic full-tool builds and the `/arena` viewer. Final board: [`archive/arena-board.json`](archive/arena-board.json). Run artifacts remain in `C:/pg-arena` untouched.
 
-The Coder run used the restricted evaluator and completed both agent fixtures without shell access. The local gitignored `results.db` retains all fourteen outputs, grader evidence, notes, timings, and token usage.
+V2 is the renamed V3 one-shot suite plus Drone. Existing V3 scores for the original seven tests carry forward, so only Drone is missing for full V2 coverage. Stored V1 results remain history; V1-only test ids do not resolve as runnable tests. The old simple-tier V1 Drone does not count as the new one-shot Drone run. The Pi `/mpg-run` / `/model-test` self-run drivers (`scripts/mpg-bench.mjs`, `scripts/mpg-drive.mjs`) retired with V1; V2 runs go through the studio queue.
 
 ## Development checks
 
@@ -176,15 +141,18 @@ UI changes must also be tested against the served studio with Playwright. The se
 
 ## Architecture
 
-- **`tester.html`**: complete benchmark studio UI
-- **`server.mjs`**: static server, SQLite APIs, OpenRouter and LM Studio-compatible proxies, and durable AFK job queue
-- **`benchmark-config.mjs`**: canonical nine-test battery
-- **`agent-runner.mjs`**: file-tool agent loop and deterministic agent graders
-- **`sandbox-evaluator.mjs`**: restricted VM evaluator for model-authored fixture code
-- **`fixtures/`**: hidden-answer agent test fixtures
-- **`tests/`**: local server and API integration tests
+- **`tester.html`**: complete benchmark studio UI (roster, workbench, inspector, scoring slider, compare radar, leaderboard, presentation mode)
+- **`server.mjs`**: static server, SQLite APIs, OpenRouter/LM Studio routing, durable AFK job queue, Supabase sync
+- **`benchmark-config.mjs`**: canonical eight-test battery, prompts, one-shot system prompt and tool schema
+- **`agent-runner.mjs`**: one-shot file-tool loop for API models, with checkpoint/resume
+- **`oneshot-cli.mjs`**: one-shot runs through subscription CLIs (Claude Code, Pi)
+- **`oneshot-routing.mjs`**: Pi resolution/catalog and Claude Code usage totals for subscription runs
+- **`oneshot-bundle.mjs`**: folds a one-shot project folder into a single HTML document
+- **`fixtures/v2/`**: Website Remake screenshots and the Pengi Trailer music
+- **`supabase-sync.mjs`**: peer-to-peer last-write-wins mirroring of `results.db`
+- **`tests/`**: server/API integration tests and Playwright UI specs
 - **`start.bat`**: Windows one-click launcher
 
 ## Fairness notes
 
-This is currently a single-run casual benchmark at temperature 0. It is excellent for a clear capability portrait and video content, but it is not a statistically rigorous evaluation. For a defensible ranking, run multiple samples, publish confidence intervals, rotate public reasoning prompts, and retain private holdouts.
+This is a single-run-per-model benchmark at temperature 0 (except providers where 0 makes reasoning models loop, which run at 1), with every model at its real maximum thinking. It is excellent for a clear capability portrait and video content, but it is not a statistically rigorous evaluation.

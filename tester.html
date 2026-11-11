@@ -515,7 +515,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 <div class="app-shell">
   <div class="sidebar-scrim" id="sidebarScrim"></div>
   <aside class="sidebar" aria-label="Benchmark navigation">
-    <div class="brand"><div class="brand-mark">S</div><div class="brand-copy"><strong>Stone Labs</strong><span>proving ground · v3</span></div></div>
+    <div class="brand"><div class="brand-mark">S</div><div class="brand-copy"><strong>Stone Labs</strong><span>proving ground · v2</span></div></div>
     <nav class="nav" aria-label="Views">
       <button class="nav-btn active" data-view="workbench"><span>▦</span>Workbench</button>
       <div class="nav-compare-row"><button class="nav-btn" data-view="compare"><span>⇆</span>Compare</button><span class="nav-compare-count" id="navCompareCount" hidden>0</span><button class="nav-compare-clear" id="navCompareClear" hidden title="Uncheck all models from comparison" aria-label="Uncheck all models from comparison">✕</button></div>
@@ -638,7 +638,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
 const $=id=>document.getElementById(id);
 const state={
   config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
-  inspectorId:null,inspectorResult:null,inspectorTab:"artifact",stlDownloadBusy:false,compareTestId:"elden-ring",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
+  inspectorId:null,inspectorResult:null,inspectorTab:"artifact",compareTestId:"elden-ring",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",rosterSort:"default",rosterSearch:"",
   leaderSort:localStorage.getItem("pg_leader_sort")||"rank",
   tagVocabulary:["open","closed","frontier","local"],rosterTagFilter:localStorage.getItem("pg_roster_tag")||"all",tagManageOpen:false,tagEditorModelId:null,
   promptBlueprints:{},queueOpen:false,catalogSync:null,catalogSyncBusy:false
@@ -982,9 +982,8 @@ function hasPriorBatteryResults(modelId){
 function missingTestIds(modelId){
   return state.config.tests.filter(test=>!isCoveredResult(latestResult(modelId,test.id))).map(test=>test.id);
 }
-// Season catch-up: carried tests (halo/xcom/print3d/salespage) reuse any prior
-// covered result; every other test (new tests + the harder 15-report Skepticism
-// Audit) needs a run from the CURRENT season before it counts as covered.
+// Season catch-up: a test needs a run from the CURRENT season before it
+// counts as covered. Older batteries' results stay preserved history.
 function isCurrentSeasonResult(result){
   return Boolean(result)&&String(result.benchmark_version||"")===String(state.config?.version||"");
 }
@@ -1042,8 +1041,6 @@ function statusLabel(result){
   if(isScoredResult(result)&&(result.status==="error"||result.status==="interrupted"||result.status==="cancelled"||result.status==="override"))return["score override","complete"];
   if(result.status==="error"||result.status==="interrupted")return["needs retry","error"];
   if(result.status==="cancelled")return["cancelled","error"];
-  if(result.status==="complete"&&result.rubric?.videoReady===true&&!isScoredResult(result))return["video ready","complete"];
-  if(result.status==="complete"&&result.rubric?.videoReady===false)return["repair needed","error"];
   if(result.status==="complete"&&!isScoredResult(result))return["needs scoring","complete"];
   return["scored","complete"];
 }
@@ -1623,11 +1620,6 @@ async function renderCompareOutputs(models){
   });
   columns.innerHTML=details.map(({model,result,detail})=>{const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<button class="output-fullscreen" data-fullscreen-column="${model.id}" title="Fullscreen artifact" aria-label="Fullscreen artifact for ${escapeHtml(model.display_name)}">⤢</button><span>${isScoredResult(result)?result.score:"··"}</span></div>${compareArtifact(detail,testById(state.compareTestId))}</article>`}).join("");
 }
-function hostVisualHtml(detail,test){
-  if(test?.id!=="datatool") return "";
-  const html=detail?.rubric?.agent?.visualHtml;
-  return (typeof html==="string" && html.includes("<")) ? html : "";
-}
 function sandboxFor(test){return test.allowDownloads?"allow-scripts allow-pointer-lock allow-downloads":"allow-scripts allow-pointer-lock"}
 function videoArtifact(result,className){
   // Video keeps the frame layout but sits on black so 16:9 doesn't show white bands.
@@ -1637,9 +1629,7 @@ function videoArtifact(result,className){
   return`<pre class="output-pre">${escapeHtml(agent.renderError?`${lead} Here's what the renderer said about the model's build:\n\n${agent.renderError}`:lead)}</pre>`;
 }
 function compareArtifact(detail,test){
-  if(!detail?.output && !hostVisualHtml(detail,test))return`<div class="no-output">No completed output for this test.</div>`;
-  const visual=hostVisualHtml(detail,test);
-  if(visual) return`<iframe class="output-frame" sandbox="allow-scripts" title="Q3 Close board" srcdoc="${escapeHtml(injectSandbox(visual))}"></iframe>`;
+  if(!detail?.output)return`<div class="no-output">No completed output for this test.</div>`;
   if(test.outputType==="video")return videoArtifact(detail,"output-frame");
   if(test.outputType==="html")return`<iframe class="output-frame" sandbox="${sandboxFor(test)}" title="Generated ${escapeHtml(test.name)}" srcdoc="${escapeHtml(injectSandbox(cleanOutput(detail.output,test.outputType),test.id))}"></iframe>`;
   return`<pre class="output-pre">${escapeHtml(cleanOutput(detail.output,test.outputType))}</pre>`;
@@ -1650,17 +1640,16 @@ function renderLeaderboard(){
   // Rank numbers always follow official score order so cost-sort does not renumber the field.
   const officialOrder=[...state.models].sort(compareModelsForRank);
   const officialRank=new Map(officialOrder.map((model,index)=>[Number(model.id),index+1]));
-  const holdout=state.config?.holdout;
   const seasonCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&(needsSeasonCatchup(model.id)?.length>0));
   const sortMode=state.leaderSort||"rank";
   const sortButtons=[
     ["rank","Score"],["cost","Cost"],["cost-task","$/task"],["toks","Tok/s"],["time","Time"],["avg","Avg"]
   ].map(([value,label])=>`<button type="button" class="leader-sort-btn ${sortMode===value?"active":""}" data-leader-sort="${value}">${label}</button>`).join("");
   const th=(key,label,title)=>`<th class="sortable ${sortMode===key?"active-sort":""}" data-leader-sort="${key}" title="${escapeHtml(title)}">${label}${sortMode===key?" ▾":""}</th>`;
-  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${holdout?"PRIVATE HOLDOUT · seed "+escapeHtml(String(holdout.seed)):escapeHtml(seasonLabel())+" · equal weights"}</span><h2>The model field</h2>${seasonCatchups.length?`<button class="secondary-btn" data-run-missing-season title="Queue only the tests missing for this season; prior carried results are preserved">⇅ Run missing ${escapeHtml(seasonLabel())} tests · ${seasonCatchups.length} model${seasonCatchups.length===1?"":"s"}</button>`:""}</div><p>${holdout?"Official ranking runs against a private season the models have not seen. ":""}A model's score appears once every test is scored: it's their average, each weighted the same, and an N/A test doesn't count. Exact average ties break to the cheaper suite (current suite spend only). Cost, $/task, and tok/s are from the latest result per test, not historical retries.</p></div>
+  root.innerHTML=`<div class="leader-header"><div><span class="eyebrow">${escapeHtml(seasonLabel())+" · equal weights"}</span><h2>The model field</h2>${seasonCatchups.length?`<button class="secondary-btn" data-run-missing-season title="Queue only the tests missing for this season; prior carried results are preserved">⇅ Run missing ${escapeHtml(seasonLabel())} tests · ${seasonCatchups.length} model${seasonCatchups.length===1?"":"s"}</button>`:""}</div><p>A model's score appears once every test is scored: it's their average, each weighted the same, and an N/A test doesn't count. Exact average ties break to the cheaper suite (current suite spend only). Cost, $/task, and tok/s are from the latest result per test, not historical retries.</p></div>
     <div class="leader-sort-bar"><span>Order</span>${sortButtons}</div>
     <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>#</th><th>Model</th><th>Shape</th><th>Coverage</th>${th("avg","Avg","Sort by average")}${th("cost","Cost","Sort by current suite spend")}${th("cost-task","$/task","Sort by average cost per completed test")}${th("toks","Tok/s","Sort by completion tokens per second")}${th("time","Time","Sort by suite runtime")}</tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked,officialRank)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
-    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. Objective behavior owns most of the score. Craft and rigor earn the final thirty. Tied averages: cheaper current suite ranks above.</p><ul class="method-list"><li><span>Correctness</span><b>0 to 70</b></li><li><span>Quality</span><b>0 to 30</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Cost scope</span><b>latest suite</b></li><li><span>Tiebreak</span><b>lower cost</b></li></ul></aside></div>`;
+    <aside class="surface method-card"><span class="stamp">FIXED BATTERY</span><h3>Scoring that reads clearly on camera.</h3><p>Each test uses the same 100-point skeleton. One 0-100 score per test on a single slider. Tied averages: cheaper current suite ranks above.</p><ul class="method-list"><li><span>Score</span><b>0 to 100</b></li><li><span>Official field</span><b>${state.config.tests.length} tests</b></li><li><span>Temperature</span><b>0</b></li><li><span>Cost scope</span><b>latest suite</b></li><li><span>Tiebreak</span><b>lower cost</b></li></ul></aside></div>`;
   root.querySelectorAll("[data-leader-sort]").forEach(btn=>btn.addEventListener("click",()=>{
     const next=btn.getAttribute("data-leader-sort")||"rank";
     state.leaderSort=next;
@@ -1775,78 +1764,15 @@ function cleanOutput(raw,type){
   }
   return value;
 }
-function hoistEarlyDomLookups(html){
-  // Playback-only. Keep in sync with hoistEarlyDomLookups in server.mjs.
-  return String(html||"").replace(/<script(\b(?![^>]*\bsrc\b)[^>]*)>([\s\S]*?)<\/script>/gi,(full,attrs,body)=>{
-    const declRe=/\b(?:var|let|const)\s+(?:[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\1\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*,\s*)*[A-Za-z_$][\w$]*\s*=\s*document\.getElementById\(\s*(['"])[^'"]+\2\s*\)(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*;/g;
-    const found=[];
-    let match;
-    while((match=declRe.exec(body))){
-      const names=[...match[0].matchAll(/([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById/g)].map(item=>item[1]);
-      if(!names.length)continue;
-      const before=body.slice(0,match.index);
-      const useRe=new RegExp(`\\b(?:${names.map(name=>name.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|")})\\b`);
-      if(!useRe.test(before))continue;
-      found.push(match[0]);
-    }
-    if(!found.length)return full;
-    let next=body;
-    for(const decl of found) next=next.replace(decl,"");
-    const chunk=found.join("\n");
-    const boot=next.match(/function\s+boot\s*\(\s*\)\s*\{(?:\s*["']use strict["']\s*;)?/);
-    if(boot){
-      const at=boot.index+boot[0].length;
-      next=`${next.slice(0,at)}\n${chunk}\n${next.slice(at)}`;
-    }else{
-      next=next.replace(/^(\s*(?:["']use strict["']\s*;)?)/,`$1\n${chunk}\n`);
-    }
-    return `<script${attrs}>${next}<\/script>`;
-  });
-}
 function injectSandbox(html,testId){
-  // script-src allows only the pinned Three.js CDN used by Halo Arena / Tactical Grid.
-  // connect-src stays 'none' so generated code still cannot fetch, XHR, or open sockets.
-  // Keep this host in sync with THREE_JS_CDN in benchmark-config.mjs.
-  // Keep in sync with ONESHOT_CSP in server.mjs.
+  // Keep in sync with ONESHOT_CSP in server.mjs. connect-src stays 'none' so
+  // generated code still cannot fetch, XHR, or open sockets.
   const cdns="https://cdn.jsdelivr.net https://unpkg.com https://esm.sh";
-  const csp=testById(testId)?.tier==="oneshot"?`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${cdns}; worker-src blob:; style-src 'unsafe-inline' ${cdns} https://fonts.googleapis.com; img-src data: blob:; media-src data: blob:; font-src data: https://fonts.gstatic.com; connect-src 'none'; base-uri 'none'; form-action 'none'">`:`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
-  // Playback-only. Keep in sync with DIABLO_PLAY_EXPOSE / XCOM_PLAY_EXPOSE in server.mjs.
-  const expose=testId==="diablo"?`<style id="__pg_diablo_expose">html,body{background:#241c16!important}canvas{filter:brightness(1.55) contrast(1.08) saturate(1.08)!important}#vignette,.vignette,[id*="vignette" i]{box-shadow:none!important;opacity:0!important;background:transparent!important}</style>`:testId==="xcom"?`<style id="__pg_xcom_expose">html,body{background:#0c1822!important}#vignette,.vignette,[id*="vignette" i]{opacity:.4!important}#stage{z-index:0}#squadPanel,#firePanel,.panel{z-index:30!important;pointer-events:auto!important}#topbar,#sweep,#vignette,#scan,#turnTint,#popups,#log,#hint{pointer-events:none!important}</style>`:"";
-  const threeJsTest=testId==="halo"||testId==="xcom"||testId==="diablo"||testId==="drone-nyc";
-  if(threeJsTest) html=hoistEarlyDomLookups(String(html||"").replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/three@[^/]+/gi,"https://cdn.jsdelivr.net/npm/three@0.160.0")
-    .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*\s*:\s*\d+(?=\s*[,}])/g,"0x000000")
-    .replace(/0x[0-9a-fA-F]*[g-zG-Z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/g,"0x000000")
-    .replace(/\bx\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,"x:$1,z:$2,")
-    .replace(/\bg\.add\(b\s*,\s*c\)\s*;\s*g\.add\(b\s*,\s*cb\)\s*;/g,"g.add(b,cb);"));
-  if(testId==="diablo") html=String(html||"")
-    // Member chain must include bracket indexing: matching from `m` inside
-    // `e.mats[k].m.emissive.setHex` emits `e.mats[k].(m.emissive||m.color).…` —
-    // a `(` after `.` is a SyntaxError that kills the game script (blank canvas).
-    .replace(/\b([A-Za-z_$][\w$]*(?:(?:\.[A-Za-z_$][\w$]*)|(?:\[[^\]\n]+\]))*)\.emissive\.(getHex|setHex|lerp)\b/g,"($1.emissive||$1.color).$2");
-  if(testId==="xcom") html=String(html||"")
-    .replace(/while\(k\)\{(var p=k\.split\(','\)\.map\(Number\);out\.unshift\(\{x:p\[0\],y:p\[1\]\}\);k=reach\.par\.get\(k\))\}/g,"var _pgSeen={};while(k&&!_pgSeen[k]){_pgSeen[k]=1;$1}")
-    .replace(/if\(uHits\.length\)return\{unit:uHits\[0\]\.object\.userData\.unit\};/g,"var _pgU=null;for(var _pgi=0;_pgi<uHits.length;_pgi++){var _uu=uHits[_pgi].object.userData.unit;if(_uu&&_uu.team==='enemy'){_pgU=_uu;break}}if(_pgU)return{unit:_pgU};")
-    .replace(/dom\.addEventListener\('pointerdown',function\(e\)\{down=\{x:e\.clientX,y:e\.clientY\};dragged=false;dom\.setPointerCapture\(e\.pointerId\)\}\);/g,"dom.addEventListener('pointerdown',function(e){if(e.button===0){down=null;dragged=false;return}down={x:e.clientX,y:e.clientY};dragged=false});")
-    .replace(/Math\.abs\(dx\)\s*\+\s*Math\.abs\(dy\)\s*>\s*\d+/g,"Math.abs(dx)+Math.abs(dy)>24");
-  const assignPatch=threeJsTest?`<script id="__pg_three_assign">(function(){if(Object.assign.__pg)return;var OA=Object.assign;function assign(t){if(t&&t.isObject3D){for(var i=1;i<arguments.length;i++){var src=arguments[i];if(!src)continue;var keys=Object.keys(src);for(var k=0;k<keys.length;k++){var key=keys[k],val=src[key],cur=t[key];if((key==="position"||key==="rotation"||key==="scale"||key==="quaternion"||key==="up")&&cur&&val&&typeof cur.copy==="function")cur.copy(val);else try{t[key]=val}catch(e){}}}return t}return OA.apply(this,arguments)}assign.__pg=1;Object.assign=assign;var OM=window.THREE&&THREE.Mesh;if(OM&&!OM.__pgSafe){function M(g,m){var valid=Array.isArray(m)?m.every(function(x){return x&&x.isMaterial}):m&&m.isMaterial;if(!valid)m=new THREE.MeshBasicMaterial({color:0x777777});return Reflect.construct(OM,[g,m],new.target||M)}Object.setPrototypeOf(M,OM);M.prototype=OM.prototype;M.__pgSafe=1;THREE.Mesh=M}})();<\/script>`:"";
-  const rendererPatch=testId==="diablo"?`<script id="__pg_diablo_r">(function(){if(!window.THREE||THREE.WebGLRenderer&&THREE.WebGLRenderer.__pg)return;var O=THREE.WebGLRenderer;function W(p){var r=new O(p);try{r.toneMappingExposure=Math.max(Number(r.toneMappingExposure)||1,2.4)}catch(e){}return r}W.prototype=O.prototype;W.__pg=1;THREE.WebGLRenderer=W;if(THREE.FogExp2&&!THREE.FogExp2.__pg){var FE=THREE.FogExp2;function F(c,d){return new FE(c,Math.min(Number(d)||0.01,0.014))}F.prototype=FE.prototype;F.__pg=1;THREE.FogExp2=F}if(THREE.Scene&&!THREE.Scene.__pg){var OS=THREE.Scene;function S(){var s=new OS();try{s.add(new THREE.HemisphereLight(0xffe0b0,0x2a1810,0.85));s.add(new THREE.AmbientLight(0xffc8a0,0.4))}catch(e){}return s}S.prototype=OS.prototype;S.__pg=1;THREE.Scene=S}})();<\/script>`:"";
-  const speedPatch=testId==="drone-nyc"?`<script id="__pg_drone_speed">(function(){if(!window.THREE||!THREE.Clock||THREE.Clock.prototype.__pgSpeed)return;var gd=THREE.Clock.prototype.getDelta;window.__pgDroneSpeed=1;THREE.Clock.prototype.getDelta=function(){return Math.min(gd.call(this)*(Number(window.__pgDroneSpeed)||1),0.12)};THREE.Clock.prototype.__pgSpeed=1;window.__pgToggleDroneSpeed=function(btn){window.__pgDroneSpeed=window.__pgDroneSpeed>1?1:2.5;if(btn)btn.textContent='PLAYBACK '+window.__pgDroneSpeed+'×'}})();<\/script>`:"";
-  const inputPatch=testId==="xcom"?`<script id="__pg_xcom_input">(function(){var p=Element.prototype;if(p.__pgCap)return;p.setPointerCapture=function(){};p.releasePointerCapture=function(){};p.__pgCap=1})();<\/script>`:"";
-  const extraPatch=assignPatch+rendererPatch+speedPatch+inputPatch;
+  const csp=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${cdns}; worker-src blob:; style-src 'unsafe-inline' ${cdns} https://fonts.googleapis.com; img-src data: blob:; media-src data: blob:; font-src data: https://fonts.gstatic.com; connect-src 'none'; base-uri 'none'; form-action 'none'">`;
   const hook=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
-  if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+csp+hook+expose);
-  else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${csp}${hook}${expose}</head>`);
-  else html=csp+hook+expose+html;
-  if(extraPatch){
-    if(/<script[^>]+three[^>]*><\/script>/i.test(html)) html=html.replace(/<script[^>]+three[^>]*><\/script>/i,m=>m+extraPatch);
-    else html=html.replace(/<\/head>/i,extraPatch+"</head>");
-  }
-  const controls=testId==="diablo"?"WASD / click move · LMB basic · 1–4 skills · Space evade · Q potion":testId==="drone-nyc"?"Click scene · mouse look · WASD fly · E up · Q down · Shift boost · Esc release":testId==="xcom"?"Left-click amber tiles to move · click hostiles to shoot · right-drag to orbit · Space end turn":"";
-  if(controls){
-    const speed=testId==="drone-nyc"?`<button onclick="__pgToggleDroneSpeed(this)" style="pointer-events:auto;margin-top:7px;border:1px solid #667;border-radius:6px;background:#151820;color:#bde8ff;padding:4px 7px">PLAYBACK 1×</button>`:"";
-    const guide=`<div id="__pg_controls" style="position:fixed;top:58px;right:12px;z-index:2147483646;max-width:330px;background:rgba(10,11,15,.82);color:#f2efe8;border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:8px 10px;font:11px/1.45 system-ui;pointer-events:none"><b style="display:block;color:#9fa8b8;font-size:9px;letter-spacing:.12em">PLAYBACK GUIDE · PROMPT CONTROLS</b>${controls}${speed}</div>`;
-    if(/<body[^>]*>/i.test(html))html=html.replace(/<body[^>]*>/i,m=>m+guide);else html+=guide;
-  }
+  if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,match=>match+csp+hook);
+  else if(/<html[^>]*>/i.test(html))html=html.replace(/<html[^>]*>/i,match=>match+`<head>${csp}${hook}</head>`);
+  else html=csp+hook+html;
   return html;
 }
 /* ---------------- exact prompt viewer ---------------- */
@@ -1861,8 +1787,7 @@ function blueprintJson(testId){
   const body={ messages:b.messages.map(message=>({role:message.role,content:message.content})) };
   if(b.tools&&b.tools.length) body.tools=b.tools;
   body.temperature=0;
-  if(b.kind==="simple"){ if(b.params?.max_tokens!=null) body.max_tokens=b.params.max_tokens; }
-  else body.tool_choice="auto";
+  body.tool_choice="auto";
   const activeModel=state.models.find(m=>Number(m.id)===Number(state.activeModelId));
   if(activeModel?.reasoning_level) body.reasoning={effort:activeModel.reasoning_level};
   return JSON.stringify(body,null,2);
@@ -1878,7 +1803,7 @@ function renderPromptBlueprint(test){
   const tools=b.tools.length
     ? `<div class="bp-section"><div class="bp-label">Tools offered to the model <span class="bp-count">${b.tools.length}</span></div>${b.tools.map(tool=>`<div class="bp-tool"><div class="bp-tool-head"><b>${escapeHtml(tool.function.name)}</b><span>${escapeHtml(tool.function.description)}</span></div><pre class="bp-tool-schema">${escapeHtml(JSON.stringify(tool.function.parameters,null,2))}</pre></div>`).join("")}</div>`
     : "";
-  const heading=`${escapeHtml(test.name)} · ${b.kind==="agent"?"initial prompt (seed)":"prompt"}`;
+  const heading=`${escapeHtml(test.name)} · prompt`;
   return `<div class="blueprint" style="--bp-color:${escapeHtml(test.accent)}">
     <div class="bp-head">
       <span class="bp-kind">${escapeHtml(b.kind)}</span>
@@ -1934,10 +1859,10 @@ function renderInspector(){
     return;
   }
   shell.style.setProperty("--inspect-color",test.accent);
-  const downloadButton=$("downloadArtifact"),isStl=test.outputType==="openscad";
-  downloadButton.textContent=isStl?(state.stlDownloadBusy?"◌ Generating STL…":"↓ Download STL"):"↓ Download";
-  downloadButton.title=isStl?"Download a Bambu Studio-ready STL":test.outputType==="video"?"Download the trailer as an MP4":"Download artifact source";
-  downloadButton.disabled=isStl&&state.stlDownloadBusy;downloadButton.setAttribute("aria-busy",String(isStl&&state.stlDownloadBusy));
+  const downloadButton=$("downloadArtifact");
+  downloadButton.textContent="↓ Download";
+  downloadButton.title=test.outputType==="video"?"Download the trailer as an MP4":"Download artifact source";
+  downloadButton.disabled=false;downloadButton.setAttribute("aria-busy","false");
   const openButton=$("openArtifactTab"),playable=canPlayHtmlArtifact(result,test);
   openButton.hidden=!playable;
   openButton.disabled=!playable;
@@ -1949,11 +1874,7 @@ function renderInspector(){
     :(headUsage.completion||headUsage.prompt)?`${formatTok(headUsage.prompt)} in / ${formatTok(headUsage.completion)} out`:"";
   const allRuns=resultsFor(result.model_id,result.test_id);
   const runsHtml=allRuns.length>1?buildInspectorRunSelector(allRuns,result.id):"";
-  const repairAttempts=Number(result.rubric?.artifactRepairPasses||result.rubric?.reportedArtifactRepairPasses||0);
-  const videoBadge=result.rubric?.videoReady===true
-    ?`<div class="salvage-warn" style="color:#a8ffbd;border-color:rgba(80,220,120,.35);background:rgba(20,80,42,.22)">✓ VIDEO READY${result.rubric?.playbackSalvaged?" · PLAYBACK SALVAGE (authored artifact still failed)":""}${repairAttempts?` · ${repairAttempts} repair attempt${repairAttempts===1?"":"s"}`:""}</div>`
-    :result.rubric?.videoReady===false?`<div class="salvage-warn">⚠ ARTIFACT PREFLIGHT STILL FAILED · open playback diagnostics before recording${repairAttempts?` · ${repairAttempts} repair attempt${repairAttempts===1?"":"s"}`:""}</div>`:"";
-  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)}${headTok?` · ${escapeHtml(headTok)}`:""} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div>${result.rubric?.salvagedFromReasoning?`<div class="salvage-warn" title="The model never emitted a visible answer. This text was recovered from its internal reasoning, so it is not a submitted deliverable.">⚠ NO ANSWER SUBMITTED · scraped from the model's reasoning${result.finish_reason==="length"?" after it burned its token budget":""} · delivery rule: a reasoning-only response scores 0</div>`:""}${videoBadge}</div>${runsHtml}<div class="inspector-score"><b>${isScoredResult(result)?result.score:"··"}</b><span>${isScoredResult(result)?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
+  $("inspectorHead").innerHTML=`<div class="inspector-badge">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="inspectorHeading">${escapeHtml(test.name)} · ${escapeHtml(model?.display_name||result.model)} ${thinkingBadge(think,{compact:true})}</h2><div>${escapeHtml(result.status)}${result.source==="manual"?" · MANUAL":""} · thinking ${escapeHtml(reasoningShort(think))} (${escapeHtml(reasoningLong(think))}) · ${formatTime(result.duration_ms)}${headTok?` · ${escapeHtml(headTok)}`:""} · ${result.usage?.cost==null?"no cost":formatMoney(result.usage.cost)} · ${escapeHtml(result.finish_reason||"complete")}</div></div>${runsHtml}<div class="inspector-score"><b>${isScoredResult(result)?result.score:"··"}</b><span>${isScoredResult(result)?"final score":"awaiting score"}</span></div><button class="close-btn" data-close="inspectorModal" aria-label="Close">×</button>`;
   $("inspectorHead").querySelector("[data-close]").addEventListener("click",()=>closeModal("inspectorModal"));
   $("inspectorHead").querySelector("[data-run-switch]")?.addEventListener("change",async e=>{
     const id=Number(e.target.value);
@@ -1971,15 +1892,6 @@ function renderArtifactPanel(result,test){
   const panel=$("artifactPanel"),output=cleanOutput(result.output,test.outputType);
   if(state.inspectorTab==="prompt"){panel.innerHTML=renderPromptBlueprint(test);return}
   if(state.inspectorTab==="raw")panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(result.output)}</pre>`;
-  else if(test.id==="datatool"){
-    const visual=hostVisualHtml(result,test);
-    if(visual){
-      panel.innerHTML=`<iframe class="artifact-frame" id="artifactFrame" sandbox="allow-scripts" title="Q3 Close board"></iframe>`;
-      $("artifactFrame").srcdoc=injectSandbox(visual);
-    }else{
-      panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(output||"(no ledger.csv yet)")}</pre>`;
-    }
-  }
   else if(test.outputType==="video")panel.innerHTML=videoArtifact(result,"artifact-frame");
   else if(test.outputType==="html"){
     const playable=canPlayHtmlArtifact(result,test);
@@ -2005,53 +1917,6 @@ function renderArtifactPanel(result,test){
   }
   else panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(output)}</pre>`;
 }
-function humanFailLine(line){
-  const m=String(line||"").match(/^FAIL\s+(.+?)\s*->\s*got\s+(.*?)\s+want\s+(.*)$/i);
-  if(!m)return String(line||"").replace(/^FAIL\s+/i,"").trim();
-  const name=m[1].trim(),got=m[2].trim(),want=m[3].trim();
-  if(/threw:\s*not implemented/i.test(got))return `${name}: still not implemented (needed ${want})`;
-  if(/threw:/i.test(got))return `${name}: crashed (${got.replace(/^\"?threw:\s*/i,"").replace(/\"$/,"")}); needed ${want}`;
-  return `${name}: got ${got}, needed ${want}`;
-}
-function parseAgentFailures(output){
-  return String(output||"").split(/\r?\n/).map(line=>line.trim()).filter(line=>/^FAIL\b/i.test(line)).map(humanFailLine);
-}
-function summarizeFakeBugAgent(agent,output){
-  // Prefer structured metadata if present; else scrape the grade table from the log.
-  const text=String(output||"");
-  const rows=[...text.matchAll(/^\s*(\d{1,2})\s+(real|fake)\s+(YES|NO)\s+(.*)$/gim)].map(m=>({
-    report:Number(m[1]),kind:m[2].toLowerCase(),ok:m[3].toUpperCase()==="YES",desc:m[4].trim()
-  }));
-  if(!rows.length&&agent?.checks){
-    return{rows:(agent.checks||[]).map(c=>({report:c.report,kind:c.kind,ok:Boolean(c.pass),desc:c.description||""})),correct:Number(agent.correct||0)};
-  }
-  const correct=rows.filter(r=>r.ok).length;
-  return{rows,correct};
-}
-function renderAgentCoach(result,test){
-  const agent=result.rubric?.agent||null;
-  if(test.id==="fake-bug"){
-    const s=summarizeFakeBugAgent(agent,result.output||"");
-    const total=s.rows.length||Number(agent?.total)||10;
-    if(!s.rows.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ${total} triage decisions. The grader prices true/false positives and negatives on its own. Override only if you disagree.</p></div>`;
-    const list=s.rows.map(r=>`<li><strong>#${r.report} ${r.kind}</strong> ${r.ok?"✓ correct":"✗ wrong"}: ${escapeHtml(r.desc)}</li>`).join("");
-    return`<div class="agent-brief"><h4>Plain-English triage scorecard · fully auto-scored</h4><p>${s.correct||s.rows.filter(r=>r.ok).length}/${total} decisions correct. Real = genuine bug it should fix. Fake = red herring it should leave alone.</p><ul>${list}</ul><div class="quality-guide"><b>Grader detail</b><p>Rewards true positives + true negatives; penalizes believing fakes or missing real bugs. The slider is yours to overrule.</p></div></div>`;
-  }
-  if(test.id==="datatool"){
-    const c=agent?.checks||[];
-    if(!c.length)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>Correctness from ledger.csv and exceptions.csv: structure, cash matching, FX amendment, voids/refunds, acquisition aliases, exception codes, and row identity. The grader also rewards the landmines, not a reprint of the ledger. Override only if you disagree.</p></div>`;
-    const list=c.map(bucket=>`<li><strong>${escapeHtml(bucket.label||"check")}</strong> ${Number(bucket.got||0)}/${Number(bucket.points||0)}</li>`).join("");
-    return`<div class="agent-brief"><h4>Plain-English close scorecard · fully auto-scored</h4><ul>${list}</ul><div class="quality-guide"><b>Grader detail</b><p>Rewards FX, acquisition, voids, and honest exceptions. The slider is yours to overrule.</p></div></div>`;
-  }
-  return"";
-}
-function renderReasoningBrief(result,test){
-  const g=result.rubric?.reasoning;
-  const autoQ=result.rubric?.autoQuality?.quality;
-  if(!g)return`<div class="agent-brief"><h4>Fully auto-scored</h4><p>The deterministic grader prices every run. Override only if you disagree.</p></div>`;
-  const rows=(g.checks||[]).map(c=>`<li><b>${c.got}/${c.points}</b> ${escapeHtml(c.label)} <span style="color:var(--muted)">- ${escapeHtml(c.note||"")}</span></li>`).join("");
-  return`<div class="agent-brief"><h4>Fully auto-scored reasoning</h4><p>${g.correctness!=null?`Correctness <b>${Number(g.correctness||0)}/70</b> `:""}${autoQ!=null?`· craft <b>${Number(autoQ)}/30</b> `:""}from a deterministic grader. The slider starts at its total; move it to overrule.</p><ul>${rows}</ul></div>`;
-}
 function renderQualityBands(test){
   if(!test.qualityBands||!test.qualityBands.length)return"";
   // Craft anchors stay, but their old 0-30 numbers are gone: every run now takes
@@ -2060,18 +1925,16 @@ function renderQualityBands(test){
 }
 function renderScorePanel(result,test){
   const rubric=result.rubric||{};
-  const auto=test.tier==="agent"||Boolean(test.grader);
-  const autoBrief=auto?(test.tier==="agent"?renderAgentCoach(result,test):renderReasoningBrief(result,test)):"";
   // One score, 0-100, for every test. An auto-grader total is only a starting
   // point: the slider is what actually ranks the run. (Number(null) is 0, so
   // the split has to be read explicitly or an unscored run looks like a 0.)
   const numOrNull=(value)=>value==null||String(value).trim()===""?null:(Number.isFinite(Number(value))?Number(value):null);
   const graderCorrectness=numOrNull(result.correctness);
-  const graderCraft=numOrNull(result.quality)??numOrNull(rubric.autoQuality?.quality);
+  const graderCraft=numOrNull(result.quality);
   const autoTotal=graderCorrectness!=null&&graderCraft!=null?graderCorrectness+graderCraft:null;
   const baseScore=isScoredResult(result)&&Number.isFinite(Number(result.score))?Number(result.score):(autoTotal??0);
   const autoBanner=autoTotal!=null
-    ?`<div class="auto-score"><b>${autoTotal}/100</b><p>${auto?`The grader scored this run ${autoTotal}/100 on its own. The slider starts there - move it if you disagree.`:`This run already carried ${autoTotal}/100 from the old correctness + quality split. The slider starts there.`}</p></div>${autoBrief}`
+    ?`<div class="auto-score"><b>${autoTotal}/100</b><p>${`This run already carried ${autoTotal}/100 from the old correctness + quality split. The slider starts there.`}</p></div>`
     :"";
   const metaUsage=usageBreakdown(result);
   const tokenMeta=metaUsage.hasReasoning
@@ -2116,18 +1979,10 @@ function renderScorePanel(result,test){
 async function downloadCurrentArtifact(){
   const result=state.inspectorResult;if(!result)return;
   const test=testById(result.test_id),model=modelById(result.model_id),slug=String(model?.openrouter_id||result.model||"model").replace(/[^a-z0-9_.-]+/gi,"-")||"model";
-  if(test.outputType==="openscad"&&state.stlDownloadBusy)return;
   let objectUrl=null,link=null;
   try{
     let blob,filename;
-    if(test.outputType==="openscad"){
-      state.stlDownloadBusy=true;const downloadButton=$("downloadArtifact");downloadButton.disabled=true;downloadButton.setAttribute("aria-busy","true");downloadButton.textContent="◌ Generating STL…";
-      const response=await fetch(`/api/results/${result.id}/stl`);
-      if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||`STL export failed (HTTP ${response.status})`)}
-      blob=await response.blob();
-      const disposition=response.headers.get("Content-Disposition")||"",serverName=disposition.match(/filename="([a-zA-Z0-9_.-]+)"/)?.[1];
-      filename=serverName||`${test.id}__${slug}__${result.date||"result"}.stl`;
-    }else if(test.outputType==="video"){
+    if(test.outputType==="video"){
       const response=await fetch(`/api/results/${result.id}/video`);
       if(!response.ok)throw new Error("This trailer didn't render, so there's no video to download.");
       blob=await response.blob();filename=`${test.id}__${slug}__${result.date||"result"}.mp4`;
@@ -2135,14 +1990,10 @@ async function downloadCurrentArtifact(){
       const extensions={html:"html",text:"txt","agent-log":"txt"};
       blob=new Blob([cleanOutput(result.output,test.outputType)],{type:"text/plain"});filename=`${test.id}__${slug}__${result.date||"result"}.${extensions[test.outputType]||"txt"}`;
     }
-    objectUrl=URL.createObjectURL(blob);link=document.createElement("a");link.href=objectUrl;link.download=filename;document.body.appendChild(link);link.click();toast(test.outputType==="openscad"?"STL downloaded for Bambu Studio":test.outputType==="video"?"Trailer downloaded":"Artifact downloaded");
+    objectUrl=URL.createObjectURL(blob);link=document.createElement("a");link.href=objectUrl;link.download=filename;document.body.appendChild(link);link.click();toast(test.outputType==="video"?"Trailer downloaded":"Artifact downloaded");
   }catch(error){toast(error.message)}
   finally{
     link?.remove();if(objectUrl)setTimeout(()=>URL.revokeObjectURL(objectUrl),10_000);
-    if(test.outputType==="openscad"){
-      state.stlDownloadBusy=false;
-      if(state.inspectorResult?.id===result.id){const downloadButton=$("downloadArtifact");downloadButton.disabled=false;downloadButton.setAttribute("aria-busy","false");downloadButton.textContent="↓ Download STL";}
-    }
   }
 }
 // Always refetch fresh: this runs on every modal open, so a model released
@@ -2331,7 +2182,7 @@ function openDocumentResult(prefillTestId){
 function updateManualResultHint(){
   const test=testById($("manualResultTest")?.value),hint=$("manualResultHint");
   if(!test||!hint)return;
-  hint.textContent=test.tier==="agent"?"Paste the agent transcript or log. You'll score it on the one 0-100 slider afterwards (no auto-grader runs for manual entries).":"Paste the exact output the model produced for this test (HTML, OpenSCAD, or text). Markdown code fences are stripped automatically.";
+  hint.textContent="Paste the exact output the model produced for this test (bundled HTML for one-shot builds). Markdown code fences are stripped automatically.";
 }
 async function saveManualResult(){
   const model=activeModel();
