@@ -75,6 +75,7 @@ if(!TEST){
 const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
 const NO_OUTPUT_MS = Math.max(STALL_MS, Number(process.env.PG_NO_OUTPUT_MS || 60*60_000));
 const DEAD_PROVIDER_MS = Math.max(60_000, Number(process.env.PG_DEAD_PROVIDER_MS || 4*60*60_000));
+const PROVIDER_STEP_RETRY_MS = Math.max(1_000, Number(process.env.PG_AGENT_PROVIDER_RETRY_MS || 20_000));
 const ROUTE_SWITCH_AFTER = 3;
 // Same model on another provider, used when the primary route is dead or keeps failing.
 const ROUTES = [{ API, SOURCE, model }];

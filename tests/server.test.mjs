@@ -69,7 +69,8 @@ test.before(async()=>{
   lmServer=createServer((req,res)=>{
     if(req.method==="GET"&&req.url==="/v1/models"){
       const body=JSON.stringify({data:[
-        {id:"local/qwen-test",object:"model",owned_by:"lm-studio"}
+        {id:"local/qwen-test",object:"model",owned_by:"lm-studio"},
+        {id:"local/retry-test",object:"model",owned_by:"lm-studio"}
       ]});
       res.writeHead(200,{"Content-Type":"application/json"});res.end(body);return;
     }
@@ -84,6 +85,11 @@ test.before(async()=>{
         const call=Number(lmCallCounts.get(model)||0)+1;
         lmCallCounts.set(model,call);
         lmMaxTokensByCall.push({model,call,max_tokens:body.max_tokens});
+        if(model==="local/retry-test"&&call===1){
+          res.writeHead(429,{"Content-Type":"application/json","Retry-After":"0"});
+          res.end(JSON.stringify({error:{message:"Temporary fixture rate limit"}}));
+          return;
+        }
         if(Array.isArray(body.tools)&&body.tools.length){
           // One-shot runner: answer with file-tool calls - write, then done.
           res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
@@ -386,6 +392,30 @@ test("local benchmark jobs route to the LM Studio-compatible endpoint",async()=>
   assert.ok(fs.existsSync(path.join(tempDir,"arena","v2",`r${job.items[0].resultId}`,"state.json")),"new V2 jobs must use the V2 run root");
   assert.equal(result.body.usage.total_tokens,5);
   assert.equal(localAuthHeader,undefined);
+  await stopServer();
+  await startServer();
+});
+
+test("a retryable provider error backs off and continues the one-shot run",async()=>{
+  const added=await request("/api/models",{method:"POST",body:JSON.stringify({source:"lm-studio",modelId:"local/retry-test",displayName:"Local Retry Test"})});
+  assert.equal(added.response.status,201);
+  const model=added.body;
+  await stopServer();
+  await startServer({pauseQueue:false});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["banana-drama"]})});
+  assert.equal(created.response.status,202);
+  let job=created.body;
+  const deadline=Date.now()+30000;
+  while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+    await new Promise(resolve=>setTimeout(resolve,100));
+    job=(await request(`/api/jobs/${job.id}`)).body;
+  }
+  assert.equal(job.status,"complete",job.error||job.items[0]?.error||"retrying job did not complete");
+  assert.equal(lmCallCounts.get("local/retry-test"),3,"one 429, then write and done");
+  const result=await request(`/api/results/${job.items[0].resultId}`);
+  assert.match(result.body.output,/Local fixture output/);
+  assert.equal(result.body.rubric.agent.finished,true);
+  assert.equal(result.body.rubric.agent.providerStopped,false);
   await stopServer();
   await startServer();
 });
