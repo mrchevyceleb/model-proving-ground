@@ -64,7 +64,7 @@ function fromKeyFile(rootDir, name){
   }catch{ return ""; }
 }
 
-function loadConfig(rootDir){
+export function loadSupabaseConfig(rootDir){
   const url = (process.env.PG_SUPABASE_URL || fromKeyFile(rootDir, "PG_SUPABASE_URL")).trim();
   const key = (process.env.PG_SUPABASE_KEY || process.env.PG_SUPABASE_SERVICE_KEY || fromKeyFile(rootDir, "PG_SUPABASE_KEY")).trim();
   if(!url || !key) return null;
@@ -105,7 +105,7 @@ const UPSERT_CLOCK_MAX = `INSERT INTO sync_clock(store,id,mtime) VALUES(?,?,?)
 
 export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled = true }){
   const disabled = process.env.PG_SUPABASE_SYNC === "0" || process.env.PG_SUPABASE_SYNC === "false";
-  const cfg = (!disabled && enabled) ? loadConfig(rootDir) : null;
+  const cfg = (!disabled && enabled) ? loadSupabaseConfig(rootDir) : null;
   if(!cfg){
     return { enabled:false, pull:async()=>({}), push:async()=>({}), start(){}, finalize:async()=>{}, remoteMaxId(){ return 0; }, status:()=>({ enabled:false }) };
   }

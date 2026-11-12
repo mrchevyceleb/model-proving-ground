@@ -114,6 +114,14 @@ Results live in the local `results.db` (mirrored to Supabase when sync is config
 
 New one-shot run folders (checkpoints, work files, rendered trailer) live in `C:/pg-arena/v2/r<resultId>/`, outside the repo. Results created under V3 still resolve to `C:/pg-arena/v3/r<resultId>/`. The model roster and ordering also live in SQLite. Browser local storage only remembers interface preferences such as the active view and comparison set.
 
+Rendered trailers also live in the private Supabase Storage bucket `mpg-trailers`.
+Small chunks and a checksum manifest keep large videos portable across machines;
+the database stores only the completed manifest reference. Playback retrieves a
+missing local MP4 and checks its checksum before exposing it to the player.
+Existing local renders are uploaded in the background. A failed upload keeps the
+original local video and is retried; it never changes the model's score or source.
+Explicit `PG_DB_PATH` instances disable shared video storage together with row sync.
+
 ## Security
 
 - The server binds only to `127.0.0.1`, not the local network.

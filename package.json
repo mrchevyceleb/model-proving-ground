@@ -8,7 +8,7 @@
     "start": "node --experimental-sqlite server.mjs",
     "test": "node --experimental-sqlite --test tests/*.test.mjs",
     "test:ui": "playwright test",
-    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check benchmark-config.mjs && node --check oneshot-bundle.mjs && node --check oneshot-cli.mjs && node --check oneshot-routing.mjs && node --check supabase-sync.mjs"
+    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check benchmark-config.mjs && node --check oneshot-bundle.mjs && node --check oneshot-cli.mjs && node --check oneshot-routing.mjs && node --check supabase-sync.mjs && node --check trailer-store.mjs"
   },
   "engines": {
     "node": ">=22"

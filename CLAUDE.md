@@ -43,6 +43,13 @@ The roster is curated: models only land in the sidebar when Matt pins them, and 
 
 The Pengi Trailer renders with `npx hyperframes render` after the run, adding `fixtures/v2/pengi-trailer/pengi-trailer-music.mp3` itself. A failed render stays a completed result with its error shown, because it's the model's failure. The video is served from `/api/results/<id>/video`.
 
+Rendered MP4s are separate from database rows. `trailer-store.mjs` publishes them
+to private shared storage in chunks, then saves a manifest reference in the result.
+The video endpoint retrieves missing local files and verifies their checksum.
+Keep this cross-machine path intact: `rubric.agent.video` alone does not mean a
+local MP4 exists. Never regenerate or repair a model's source to replace a missing
+file; recover its original video. Local-only test databases disable shared storage.
+
 ## Architecture
 
 - **`tester.html`**: complete no-build benchmark studio. It contains the model roster, workbench, artifact inspector, scoring slider, comparison radar and output wall, leaderboard, and presentation mode. Results stored against a retired test id render in a read-only archival panel instead of crashing.

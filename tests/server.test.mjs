@@ -280,6 +280,26 @@ test("HTML artifacts can be opened as a full-tab browser player",async()=>{
   assert.equal(wrong.status,400);
 });
 
+test("trailer playback serves legacy run files with byte ranges and explains missing videos",async()=>{
+  const database=new DatabaseSync(dbPath);
+  const insert=database.prepare("INSERT INTO results(model,test,test_id,type,status,created,benchmark_version,rubric_json) VALUES(?,?,?,?,?,?,?,?)");
+  const data=Buffer.from("0123456789abcdef");
+  const id=Number(insert.run("Trailer Model","Pengi Trailer","pengi-trailer","video","complete",Date.now(),"v3.0",JSON.stringify({agent:{video:{bytes:data.length}}})).lastInsertRowid);
+  database.close();
+  const folder=path.join(tempDir,"arena","v3",`r${id}`);fs.mkdirSync(folder,{recursive:true});
+  fs.writeFileSync(path.join(folder,"trailer.mp4"),data);
+  const partial=await fetch(`http://127.0.0.1:${port}/api/results/${id}/video`,{headers:{Range:"bytes=3-7"}});
+  assert.equal(partial.status,206);
+  assert.equal(partial.headers.get("content-range"),"bytes 3-7/16");
+  assert.equal(await partial.text(),"34567");
+  fs.unlinkSync(path.join(folder,"trailer.mp4"));
+  const missing=await request(`/api/results/${id}/video`);
+  assert.equal(missing.response.status,404);
+  assert.match(missing.body.error,/another machine/);
+  const absent=await request("/api/results/999999999/video");
+  assert.equal(absent.response.status,404);
+});
+
 test("paused peers mirror live job updates without claiming or requeueing work",async()=>{
   const model=(await request("/api/models")).body.find(item=>item.openrouter_id==="local/qwen-test");
   const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["elden-ring"]})});

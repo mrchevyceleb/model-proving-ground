@@ -11,7 +11,8 @@ import { exec, spawn } from "child_process";
 import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns } from "./benchmark-config.mjs";
-import { initSupabaseSync } from "./supabase-sync.mjs";
+import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
+import { createTrailerStore } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 
@@ -22,7 +23,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -399,6 +400,7 @@ const sync = await initSupabaseSync({
   host: HOST_NAME,
   enabled: process.env.PG_SYNC_FORCE === "1" || !process.env.PG_DB_PATH
 });
+const trailerStore=createTrailerStore({config:sync.enabled?loadSupabaseConfig(__dirname):null});
 if(sync.enabled){
   try{
     const pulled = await sync.pull();
@@ -1091,7 +1093,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
       for(const name of ["work","session","cli.json"]) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
     }
   }
-  if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started);
+  if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started,resultId);
   const fallback=oneShotFallback(model,providerFor(model.source));
   const result=await runAgentTest(model,test,onProgress,jobId,{
     // No clock on one-shot runs: the runner only ends when it goes completely silent.
@@ -1100,15 +1102,42 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
     extraArgs:["--run-dir",runDir,"--run-key",runKey,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
   });
   const output=fs.readFileSync(result.metadata.outputPath,"utf8");
-  return finishOneShot({...result,output,correctness:null,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started);
+  return finishOneShot({...result,output,correctness:null,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started,resultId);
 }
-async function finishOneShot(result,test,runDir,jobId,onProgress,started){
+async function finishOneShot(result,test,runDir,jobId,onProgress,started,resultId){
   let metadata=result.metadata;
   if(test.render==="hyperframes"){
     onProgress({phase:"rendering",elapsedMs:Date.now()-started});
     metadata={...metadata,...await queueRender(()=>renderTrailer(runDir,test,jobId))};
+    if(metadata.video&&trailerStore.enabled){
+      onProgress({phase:"sharing video",elapsedMs:Date.now()-started});
+      try{metadata.video.storage=await trailerStore.publish(resultId,path.join(runDir,"trailer.mp4"))}
+      catch(error){metadata.video.syncError=error.message}
+    }
   }
   return {...result,metadata,durationMs:Date.now()-started};
+}
+let trailerSyncBusy=false;
+async function syncTrailerVideos(){
+  if(!trailerStore.enabled||trailerSyncBusy||shuttingDown)return;
+  trailerSyncBusy=true;
+  try{
+    const rows=db.prepare("SELECT id,rubric_json FROM results WHERE test_id='pengi-trailer' AND status='complete'").all();
+    for(const row of rows){
+      if(shuttingDown)break;
+      const video=parseJson(row.rubric_json,{})?.agent?.video;
+      const file=path.join(oneShotDir(row.id),"trailer.mp4");
+      if(!video||video.storage||!fs.existsSync(file))continue;
+      try{
+        const storage=await trailerStore.publish(row.id,file);
+        // Re-read after the upload so concurrent scoring changes stay intact.
+        const current=parseJson(db.prepare("SELECT rubric_json FROM results WHERE id=?").get(row.id)?.rubric_json,{});
+        if(current?.agent?.video?.bytes!==video.bytes)continue;
+        current.agent.video.storage=storage;delete current.agent.video.syncError;
+        db.prepare("UPDATE results SET rubric_json=? WHERE id=?").run(JSON.stringify(current),row.id);
+      }catch(error){console.warn(`  Trailer ${row.id}: ${error.message}`)}
+    }
+  }finally{trailerSyncBusy=false}
 }
 let renderQueue=Promise.resolve();
 function queueRender(task){
@@ -1630,8 +1659,14 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
     if(match && req.method==="GET"){
+      const row=db.prepare("SELECT test_id,rubric_json FROM results WHERE id=?").get(Number(match[1]));
+      if(!row||row.test_id!=="pengi-trailer")return sendJson(res,404,{error:"Trailer result not found"});
+      const video=parseJson(row.rubric_json,{})?.agent?.video;
       const file=path.join(oneShotDir(match[1]),"trailer.mp4");
-      if(!fs.existsSync(file)) return sendJson(res,404,{ error:"This result has no rendered video" });
+      let available;
+      try{available=await trailerStore.materialize(Number(match[1]),video,file)}
+      catch{return sendJson(res,503,{error:"The trailer could not be fetched from shared storage. Please try again."})}
+      if(!available)return sendJson(res,404,{error:video?"This trailer was rendered on another machine but has not reached shared storage yet.":"This result has no rendered video"});
       const size=fs.statSync(file).size;
       const range=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range||"");
       const start=range?(range[1]?Number(range[1]):Math.max(0,size-Number(range[2]))):0;
@@ -1791,6 +1826,8 @@ server.on("error", (err)=>{
   void bail(1);
 });
 
+const trailerSyncTimer=setInterval(()=>void syncTrailerVideos(),60_000);
+trailerSyncTimer.unref();
 server.listen(PORT,"127.0.0.1",()=>{
   const address=server.address();
   const actualPort=typeof address==="object" ? address.port : PORT;
@@ -1804,6 +1841,7 @@ server.listen(PORT,"127.0.0.1",()=>{
   if(CATALOG_SYNC_ENABLED) console.log(`  Catalog:    auto-adding new OpenRouter releases every ${CATALOG_SYNC_MINUTES}m`);
   processQueue();
   startCatalogSync();
+  void syncTrailerVideos();
   // Only open a browser from an interactive desktop. A server started over SSH or
   // through WMI runs in Session 0, where Edge would launch hidden on the real
   // profile and swallow every Edge window the user opens afterwards.
@@ -1816,6 +1854,7 @@ function shutdown(){
   shuttingDown=true;
   try{ clearInterval(checkpointTimer); }catch{}
   try{ clearInterval(catalogSyncTimer); }catch{}
+  clearInterval(trailerSyncTimer);
   abortAllJobResources();
   if(!PAUSE_QUEUE)try{
     db.exec("BEGIN IMMEDIATE");
