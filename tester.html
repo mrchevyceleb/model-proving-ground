@@ -406,6 +406,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .inspector-runs select:hover{border-color:var(--acid)}
 .prior-runs{font:800 10px var(--mono);color:var(--muted);background:color-mix(in srgb,var(--test-color,var(--acid)) 9%,transparent);border:1px solid color-mix(in srgb,var(--test-color,var(--acid)) 28%,transparent);padding:2px 7px;border-radius:8px;cursor:pointer;white-space:nowrap;margin-left:8px}
 .prior-runs:hover{color:var(--ink);border-color:var(--test-color,var(--acid))}
+.test-history{align-self:flex-start;margin:10px 0 0}
 .inspector-tabs{display:flex;gap:4px;padding:9px 14px;border-bottom:1px solid var(--line);background:#121118}
 .tab-btn{border:0;background:transparent;color:var(--muted);padding:8px 12px;border-radius:8px;cursor:pointer;font-size:10px}.tab-btn.active{background:var(--panel-3);color:var(--ink)}
 .inspector-body{display:grid;grid-template-columns:minmax(0,1.55fr) 390px;min-height:0;flex:1}
@@ -425,14 +426,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .score-panel{border-left:1px solid var(--line);background:#17151f;overflow:auto;padding:18px}
 .score-panel h3{font-size:14px;margin:0 0 5px}.score-panel .measure{font-size:10.5px;color:var(--muted);line-height:1.5;margin-bottom:17px}
 .auto-score{border:1px solid rgba(107,220,139,.3);background:rgba(107,220,139,.06);padding:13px;border-radius:12px;margin-bottom:10px}.auto-score b{font:850 23px var(--mono);color:var(--good)}.auto-score p{font-size:10px;color:var(--muted);margin:5px 0 0;line-height:1.45}
-.agent-brief{border:1px solid var(--line);background:#121018;border-radius:12px;padding:12px;margin:0 0 12px;display:grid;gap:10px}
-.agent-brief h4{margin:0;font-size:11px;letter-spacing:.2px}
-.agent-brief p,.agent-brief li{font-size:10.5px;line-height:1.45;color:var(--muted);margin:0}
-.agent-brief ul{margin:6px 0 0;padding-left:16px;display:grid;gap:4px}
-.agent-stat-row{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.agent-stat{background:#0d0c12;border:1px solid var(--line);border-radius:9px;padding:8px}
-.agent-stat span{display:block;font:8px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
-.agent-stat b{display:block;margin-top:4px;font:800 12px var(--mono);color:var(--ink)}
 .fail-chip,.pass-chip{display:inline-block;border-radius:999px;padding:2px 7px;font:8px var(--mono);margin:2px 3px 0 0}
 .fail-chip{background:rgba(255,120,144,.12);color:#ff9aab;border:1px solid rgba(255,120,144,.28)}
 .pass-chip{background:rgba(107,220,139,.1);color:var(--good);border:1px solid rgba(107,220,139,.25)}
@@ -848,7 +841,7 @@ function isScoredResult(result){
   return Number.isFinite(Number(result.score))&&String(result.score).trim()!=="";
 }
 function officialTestScore(modelId,testId){
-  // Season-aware: an ineligible group (e.g. a Season 2 row for a non-carried
+  // Season-aware: an ineligible group (e.g. a retired V1 row for a non-carried
   // test) must never feed the official average, radar, or suite scorecard.
   const test=testById(testId);
   const anchor=test?eligibleResult(modelId,test):null;
@@ -873,7 +866,7 @@ function testWeight(testOrId){
 function latestResultsFor(modelId){return (state.config?.tests||[]).map(test=>eligibleResult(modelId,test)).filter(Boolean)}
 function modelStats(modelId){
   const tests=state.config?.tests||[];
-  const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete");
+  const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete"||isScoredResult(result));
   const perTest=tests.map(test=>{
     const score=officialTestScore(modelId,test.id);
     return { test, score, weight:testWeight(test) };
@@ -1012,6 +1005,13 @@ function needsSeasonCatchup(modelId){
     .filter(test=>!eligibleResult(modelId,test))
     .map(test=>test.id);
 }
+// Show failures and pending work from this battery, but never substitute an
+// archived test with the same id for a missing current-season run.
+function currentTestResult(modelId,test){
+  return eligibleResult(modelId,test)||resultsFor(modelId,test.id)
+    .filter(result=>test.carriesForward||isCurrentSeasonResult(result))
+    .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0))[0]||null;
+}
 function seasonLabel(){return String(state.config?.version||"season").replace(/^season-/i,"Season ");}
 function activeModel(){return modelById(state.activeModelId)}
 const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max"};
@@ -1048,7 +1048,7 @@ function setView(view){
   state.view=view;localStorage.setItem("pg_view",view);
   document.querySelectorAll(".nav-btn").forEach(button=>button.classList.toggle("active",button.dataset.view===view));
   document.querySelectorAll(".view").forEach(section=>section.classList.toggle("active",section.id===view+"View"));
-  const headings={workbench:["Active specimen","Benchmark Workbench"],compare:["Head to head","Model Comparison"],leaderboard:["Season three","Leaderboard"]};
+  const headings={workbench:["Active specimen","Benchmark Workbench"],compare:["Head to head","Model Comparison"],leaderboard:[seasonLabel(),"Leaderboard"]};
   $("viewEyebrow").textContent=headings[view][0];$("viewTitle").textContent=headings[view][1];
   render();document.body.classList.remove("sidebar-open");
 }
@@ -1418,7 +1418,7 @@ function renderWorkbench(){
         <article class="metric-card wide"><div class="metric-label">Suite coverage · ${stats.coverage}/${state.config.tests.length} complete</div><div class="progress-line"><span style="width:${stats.coverage/state.config.tests.length*100}%"></span></div><div style="display:flex;justify-content:space-between;margin-top:8px;font:9px var(--mono);color:var(--muted)"><span title="${stats.costEstimated?"Estimated API cost: plan runs use the CLI’s own pricing (cache reads at their real rate), other unbilled runs use list price × tokens":"Current suite spend from latest result per test"}">${stats.cost==null?"no spend data":formatMoney(stats.cost)+(stats.costEstimated?" est":"")+" spent"}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}</span><span title="Completion tokens / suite runtime">${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}</span></div></article>
       </div>
     </div>
-    <div class="suite-bar"><div><span class="eyebrow">Fixed battery · one score per run, 0-100</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all","build","reason","agent"].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
+    <div class="suite-bar"><div><span class="eyebrow">Fixed battery · one score per run, 0-100</span><h3>${state.config.tests.length} capability tests</h3></div><div class="right">${["all",...new Set(state.config.tests.map(test=>test.category.toLowerCase()))].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
     <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>`;
   bindCommon(root);
   root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{
@@ -1439,8 +1439,8 @@ function renderWorkbench(){
   root.querySelectorAll(".prior-runs").forEach(b=>b.addEventListener("click",event=>{event.stopPropagation();openNewestCoveredResult(model.id,b.dataset.priorTest)}));
 }
 function renderTestCard(model,test){
-  const result=eligibleResult(model.id,test)||latestResult(model.id,test.id),[label,statusClass]=statusLabel(result);
-  const group=runGroupFor(model.id,test.id,result),meanScore=officialTestScore(model.id,test.id);
+  const result=currentTestResult(model.id,test),[label,statusClass]=statusLabel(result);
+  const group=result?runGroupFor(model.id,test.id,result):[],meanScore=officialTestScore(model.id,test.id);
   const score=meanScore!=null?String(meanScore):(isScoredResult(result)?result.score:"··");
   const weight=testWeight(test);
   const runBadge=group.length>1?`<span class="run-badge" title="${group.length} attempts · official score is the mean">×${group.length}</span>`:"";
@@ -1451,19 +1451,23 @@ function renderTestCard(model,test){
     if(createdDelta!==0)return createdDelta>0;
     return Number(row.id||0)>Number(result.id||0);
   });
-  const priorTitle=newerUnscored
+  const archivedOnly=!result&&priorCount>0;
+  const priorTitle=archivedOnly
+    ?`Older battery history · does not count toward ${seasonLabel()} · open to browse`
+    :newerUnscored
     ?`${priorCount} other run${priorCount===1?"":"s"} · a newer complete run is awaiting a score · open to browse`
     :`${priorCount} prior run${priorCount===1?"":"s"} · open to browse all runs`;
-  const priorBadge=priorCount>0?`<span class="prior-runs" data-prior-test="${test.id}" title="${escapeHtml(priorTitle)}">↻ ${priorCount}</span>`:"";
+  const priorBadge=priorCount>0?`<button type="button" class="prior-runs${archivedOnly?" test-history":""}" data-prior-test="${test.id}" title="${escapeHtml(priorTitle)}">↻ ${archivedOnly?"View history":priorCount}</button>`:"";
   // Prefer the snapshotted run effort; fall back to the model setting for unrun cards.
   const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);
   // Token split across the official run group (sums multi-attempt build runs).
   const usageHtml=group.length?usageChip(group,{compact:true}):"";
   return `<article class="test-card ${statusClass}" style="--test-color:${escapeHtml(test.accent)}" data-test-id="${test.id}" tabindex="0">
     <div class="test-top"><span class="test-number">TEST ${String(test.order).padStart(2,"0")} · ${escapeHtml(test.category)}</span><span class="test-icon">${escapeHtml(test.icon)}</span></div>
-    <h4>${escapeHtml(test.name)}</h4><p>${escapeHtml(test.description)}</p>
+    <h4>${escapeHtml(test.name)}</h4><p>${archivedOnly?`Needs a ${escapeHtml(seasonLabel())} run. Older battery scores are saved in history.`:escapeHtml(test.description)}</p>
+    ${archivedOnly?priorBadge:""}
     ${usageHtml?`<div class="test-usage">${usageHtml}</div>`:""}
-    <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span>${thinkingBadge(think,{compact:true})}<span class="test-score">${score}<small>/100</small></span>${runBadge}${priorBadge}</div>
+    <div class="test-foot"><span class="run-state ${statusClass}"><i></i>${label}</span>${thinkingBadge(think,{compact:true})}<span class="test-score">${score}<small>/100</small></span>${runBadge}${archivedOnly?"":priorBadge}</div>
     <button class="test-prompt" data-prompt-test="${test.id}" title="See the exact prompt this model gets">▤ prompt</button>
     <button class="test-score-override" data-score-test="${test.id}" title="Set the score even if this test never ran or the run failed">★ score</button>
     <button class="test-run" data-run-test="${test.id}" title="Run only ${escapeHtml(test.name)}" ${result?.status==="running"||result?.status==="queued"?"disabled":""}>▶</button>
@@ -1604,15 +1608,15 @@ async function renderCompareOutputs(models){
   // Guard: skip the full rebuild (which destroys + recreates iframes, causing
   // flicker) when the same models + test + result fingerprints are already
   // rendered. Just refresh the header scores in place.
-  const fp=models.map(m=>{const r=latestResult(m.id,state.compareTestId);return m.id+":"+(r?(r.scored?1:0)+":"+r.score:"none")}).join("|")+"@"+state.compareTestId;
+  const fp=models.map(m=>{const r=currentTestResult(m.id,testById(state.compareTestId));return m.id+":"+(r?(r.scored?1:0)+":"+r.score:"none")}).join("|")+"@"+state.compareTestId;
   if(columns.dataset.fp===fp){
     // Only update score badges without touching iframes
-    models.forEach(model=>{const col=columns.querySelector(`article.output-column[data-mid="${model.id}"]`);if(!col)return;const span=col.querySelector(".output-column-head span");const result=latestResult(model.id,state.compareTestId);if(span)span.textContent=isScoredResult(result)?result.score:"··"});
+    models.forEach(model=>{const col=columns.querySelector(`article.output-column[data-mid="${model.id}"]`);if(!col)return;const span=col.querySelector(".output-column-head span");const result=currentTestResult(model.id,testById(state.compareTestId));if(span)span.textContent=isScoredResult(result)?result.score:"··"});
     return;
   }
   columns.dataset.fp=fp;
-  columns.innerHTML=models.map(model=>{const result=latestResult(model.id,state.compareTestId);const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<button class="output-fullscreen" data-fullscreen-column="${model.id}" title="Fullscreen artifact" aria-label="Fullscreen artifact for ${escapeHtml(model.display_name)}">⤢</button><span>${isScoredResult(result)?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
-  const details=await Promise.all(models.map(async model=>{const result=latestResult(model.id,state.compareTestId);if(!result||!result.has_output)return{model,result,detail:null};try{return{model,result,detail:await getResultDetail(result.id)}}catch{return{model,result,detail:null}}}));
+  columns.innerHTML=models.map(model=>{const result=currentTestResult(model.id,testById(state.compareTestId));const think=result?resultReasoningLevel(result,model):modelReasoningLevel(model);return`<article class="output-column" data-mid="${model.id}"><div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i><b>${escapeHtml(model.display_name)}</b>${thinkingBadge(think,{compact:true})}<button class="output-fullscreen" data-fullscreen-column="${model.id}" title="Fullscreen artifact" aria-label="Fullscreen artifact for ${escapeHtml(model.display_name)}">⤢</button><span>${isScoredResult(result)?result.score:"··"}</span></div><div class="no-output">Loading artifact...</div></article>`}).join("");
+  const details=await Promise.all(models.map(async model=>{const result=currentTestResult(model.id,testById(state.compareTestId));if(!result||!result.has_output)return{model,result,detail:null};try{return{model,result,detail:await getResultDetail(result.id)}}catch{return{model,result,detail:null}}}));
   if(!$("outputColumns")||columns.dataset.fp!==fp)return;
   columns.addEventListener("click",event=>{
     const btn=event.target.closest("[data-fullscreen-column]");
@@ -1688,7 +1692,7 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
     :`<div class="leader-econ" title="Average cost across ${stats.tasks} latest completed/running tests${stats.costEstimated?" (estimated)":""}"><b>${formatMoney(stats.costPerTask)}</b><span class="sub">${stats.costEstimated?"est ":""}/task · ${stats.tasks}</span></div>`;
   const tpsCell=`<div class="leader-econ" title="Completion tokens / suite runtime (latest results only)"><b>${formatTokPerSec(stats.tokPerSec)}</b><span class="sub">out tok</span></div>`;
   const timeCell=`<div class="leader-econ" title="Sum of latest per-test runtimes"><b>${formatTime(stats.duration)}</b><span class="sub">suite</span></div>`;
-  return`<tr${tiedWithPrev||tiedWithNext?` class="leader-tied"`:""}><td class="leader-rank">${String(rankNum).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same average as neighbor · lower cost ranks above">TIE·COST</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=latestResult(model.id,test.id),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.finalScore!=null&&stats.flatAverage!=null&&stats.flatAverage!==stats.finalScore?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.finalScore==null?"pending":""}" title="${totalTitle}">${stats.finalScore??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
+  return`<tr${tiedWithPrev||tiedWithNext?` class="leader-tied"`:""}><td class="leader-rank">${String(rankNum).padStart(2,"0")}</td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">LOCAL</span>`:model.source==="manual"?`<span class="source-badge manual">MANUAL</span>`:""}${thinkingBadge(think,{compact:true})}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same average as neighbor · lower cost ranks above">TIE·COST</span>`:""}</b><span>${escapeHtml(model.openrouter_id)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=currentTestResult(model.id,test),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td>${stats.scored.length}/${state.config.tests.length} ${stats.official?"· full":"· partial"}${stats.finalScore!=null&&stats.flatAverage!=null&&stats.flatAverage!==stats.finalScore?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.finalScore==null?"pending":""}" title="${totalTitle}">${stats.finalScore??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
 }
 async function openResultInspector(result){
   if(!result){toast("Run this test first");return}
@@ -1698,7 +1702,7 @@ async function openResultInspector(result){
 }
 async function openLatestResult(modelId,testId){
   const test=testById(testId);
-  await openResultInspector((test&&eligibleResult(modelId,test))||latestResult(modelId,testId));
+  await openResultInspector(test?currentTestResult(modelId,test):latestResult(modelId,testId));
 }
 // Emergency score. A failed run, an empty run, or no run at all can still take
 // a 0-100 score. Used when the battery had to be finished in another harness.
@@ -1707,7 +1711,7 @@ async function openScoreOverride(modelId,testId){
   const test=testById(testId);
   const model=modelById(modelId);
   if(!test||!model){toast("Pick a model and a test first");return}
-  const existing=(eligibleResult(modelId,test)||latestResult(modelId,testId));
+  const existing=currentTestResult(modelId,test);
   const baseScore=Number.isFinite(Number(existing?.score))?Number(existing.score):0;
   const notes=existing?.notes||"";
   const status=existing?statusLabel(existing)[0]:"not run";
@@ -2235,7 +2239,7 @@ function renderStaleBanner(files){
   if(!banner) return;
   const stale=Array.isArray(files)?files:[];
   if(!stale.length){banner.hidden=true;return}
-  banner.innerHTML=`<span>⚠ <b>The studio server is running old code.</b> ${escapeHtml(stale.join(", "))} changed after it booted, so saving a score will fail. Restart the studio to load it.</span><button type="button" id="staleDismiss">Dismiss</button>`;
+  banner.innerHTML=`<span>⚠ <b>The studio server is running old code.</b> Reopen the desktop shortcut to load the current V2 code. Your saved results are safe.</span><button type="button" id="staleDismiss">Dismiss</button>`;
   banner.hidden=false;
   $("staleDismiss")?.addEventListener("click",()=>{banner.hidden=true});
 }
