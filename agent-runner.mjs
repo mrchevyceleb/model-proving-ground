@@ -242,13 +242,14 @@ function reasoningRequestFields(){
     const map={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"};
     return { reasoning_effort: map[String(REASONING_LEVEL).toLowerCase()] || "high" };
   }
-  // Google Gemini OpenAI-compatible surface: reasoning_effort takes
-  // none|minimal|low|medium|high. xhigh maps to high (Argon's ceiling).
+  // Google Gemini OpenAI-compatible surface: Hydrogen adds xhigh; earlier
+  // Gemini models still top out at high. Max means the model's real ceiling.
   if(isGoogleSource){
     // include_thoughts returns the thought text in content, which goes back in history
     // so the model keeps its own plan across tool turns (OpenRouter parity: Gemini 3.1 Pro
     // scored 8 on Q3 Close without it vs 100 via OpenRouter).
-    const lv={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"};
+    const top=String(model).replace(/^google\//,"")==="gemini-4-hydrogen"?"xhigh":"high";
+    const lv={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:top,max:top};
     return { extra_body:{ google:{ thinking_config:{ thinking_level: lv[String(REASONING_LEVEL).toLowerCase()] || "high", include_thoughts:true } } } };
   }
   // Qwen Token Plan (DashScope compatible-mode) toggles thinking with a boolean
