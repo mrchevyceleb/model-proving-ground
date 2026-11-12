@@ -8,7 +8,7 @@ import path from "path";
 import os from "os";
 import { fileURLToPath } from "url";
 import { exec, spawn } from "child_process";
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns } from "./benchmark-config.mjs";
 import { initSupabaseSync } from "./supabase-sync.mjs";
@@ -23,14 +23,13 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
 const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs"];
+function sourceHash(file){
+  try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
+}
+const BOOT_SOURCE_HASHES = new Map(BOOT_SOURCES.map(file=>[file,sourceHash(file)]));
 function staleSources(){
-  const stale=[];
-  for(const file of BOOT_SOURCES){
-    try{
-      if(fs.statSync(path.join(__dirname,file)).mtimeMs>BOOTED_AT) stale.push(file);
-    }catch{}
-  }
-  return stale;
+  // Git checkout/Syncthing may change timestamps without changing the code.
+  return BOOT_SOURCES.filter(file=>sourceHash(file)!==BOOT_SOURCE_HASHES.get(file));
 }
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
 
@@ -1296,6 +1295,7 @@ async function handleApi(req,res,url){
     if(req.method==="GET" && pathname==="/api/health"){
       return sendJson(res,200,{
         ok:true,
+        app:"model-proving-ground",projectRoot:__dirname,processId:process.pid,bootedAt:BOOTED_AT,
         keyConfigured:Boolean(OPENROUTER_KEY),
         queueRunning:activeJobCount>0,
         activeJobs:activeJobCount,
