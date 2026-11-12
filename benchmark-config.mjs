@@ -1,3 +1,5 @@
+// V2 is the only active battery. V1 is retired; "run the battery" always means this file.
+// Archived session notes and old test lists must never select tests for a new run.
 // Canonical benchmark definition shared by the server, browser studio, and agent runner.
 // Keep this file dependency-free so the proving ground remains a no-build-step tool.
 
@@ -303,7 +305,7 @@ export function publicBenchmarkConfig() {
     weights: { ...TEST_WEIGHTS },
     // Attach weight on every public test so the studio can recompute ranks live.
     carryForward: [...CARRY_FORWARD_IDS],
-    tests: TESTS.map(({ prompt, agentPrompt, ...test }) => ({
+    tests: TESTS.map(({ prompt, ...test }) => ({
       ...test,
       weight: testWeight(test.id),
       carriesForward: CARRY_FORWARD_IDS.has(test.id)

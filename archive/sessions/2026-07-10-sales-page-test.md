@@ -1,3 +1,5 @@
+> **HISTORICAL RECORD — NOT CURRENT INSTRUCTIONS.** V1 and the V3 name are retired. For any new run, use the V2 battery and root `AGENTS.md`. Commands and test lists below describe past work only.
+
 # Session: Sales Page test added (season 1.4)
 
 ## Focus

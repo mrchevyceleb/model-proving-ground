@@ -1,3 +1,5 @@
+> **HISTORICAL RECORD — NOT CURRENT INSTRUCTIONS.** V1 and the V3 name are retired. For any new run, use the V2 battery and root `AGENTS.md`. Commands and test lists below describe past work only.
+
 # Session: Bambu Studio STL Export - Friday, July 10, 2026
 
 ## Focus

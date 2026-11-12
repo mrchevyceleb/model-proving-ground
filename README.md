@@ -1,5 +1,7 @@
 # Stone Labs Proving Ground
 
+> **V2 ONLY:** V1 is retired. "The battery" always means the latest active eight-test V2 (`v2.0`) battery in `benchmark-config.mjs`. Historical records in `archive/` are not runnable instructions.
+
 A local, repeatable benchmarking studio for open AI models. Every model runs the same fixed eight-test one-shot battery: it gets an empty folder and file tools only - nothing it writes is run, previewed, tested, or repaired - and Matt grades each result with one 0-100 score.
 
 The studio is intentionally lightweight. There is no framework, bundler, or build step. The interface is one self-contained `tester.html` file backed by a small Node server and SQLite database.
@@ -27,7 +29,9 @@ Double-click **`start.bat`**, or run:
 npm start
 ```
 
-The studio opens at `http://localhost:8777`. `start.bat` launches the server headless (no terminal window) and opens the browser.
+The studio opens at `http://127.0.0.1:8777`. `start.bat` checks that the server belongs to this checkout and runs current V2 code. It restarts an outdated server, resumes checkpointed benchmarks, then opens the browser. `start-studio.ps1` is the single startup coordinator; `launch-studio.ps1` runs the server. The desktop shortcut and old launcher aliases use this same path.
+
+If an older installation has a protected startup task, `install-studio-startup.ps1` repairs it once with Windows administrator approval. The server itself then runs as your normal user, so ordinary launches and stale-code refreshes do not need elevation.
 
 Requirements:
 
@@ -61,7 +65,7 @@ Config (server-side only, never served to the browser):
 - `PG_SUPABASE_SYNC=0` disables sync entirely
 - `PG_DB_PATH` always isolates a DB and disables sync (tests, side runs)
 
-If port 8777 is already in use, open the existing studio or stop the process holding the port (`npx --yes kill-port 8777`).
+If port 8777 belongs to another app or data directory, the launcher reports it and leaves that process alone. Do not use broad Node process kills or old serial/parallel launch scripts.
 
 ## Workflow
 
@@ -128,7 +132,7 @@ Two earlier systems are retired and their code is gone from this repo (git histo
 - **Proving Ground V1 (season-3.1)** - the nine-test simple/agent battery (Halo, Tactical Grid, Printable Object, Sales Page, Diablo Arena, Fifth Avenue Drone, Penguin Meltdown, Q3 Close, Skepticism Audit), its VM sandbox evaluator, graders, fixtures, holdout seasons, video preflight/repair, playback patches, and STL export. Final board: [`archive/v1-board.json`](archive/v1-board.json).
 - **Season 4 · Open Arena** - the eight agentic full-tool builds and the `/arena` viewer. Final board: [`archive/arena-board.json`](archive/arena-board.json). Run artifacts remain in `C:/pg-arena` untouched.
 
-V2 is the renamed V3 one-shot suite plus Drone. Existing V3 scores for the original seven tests carry forward, so only Drone is missing for full V2 coverage. Stored V1 results remain history; V1-only test ids do not resolve as runnable tests. The old simple-tier V1 Drone does not count as the new one-shot Drone run. The Pi `/mpg-run` / `/model-test` self-run drivers (`scripts/mpg-bench.mjs`, `scripts/mpg-drive.mjs`) retired with V1; V2 runs go through the studio queue.
+V2 is the renamed V3 one-shot suite plus Drone. Existing V3 scores for the original seven tests carry forward, so only Drone is missing for full V2 coverage. Stored V1 results remain history; V1-only test ids do not resolve as runnable tests. The old simple-tier V1 Drone does not count as the new one-shot Drone run. The Pi self-run drivers (`scripts/mpg-bench.mjs`, `scripts/mpg-drive.mjs`) retired with V1. The legacy `/mpg-run` and `/model-test` command names now route exclusively to the V2 studio queue; they never revive those scripts.
 
 ## Development checks
 
@@ -151,7 +155,7 @@ UI changes must also be tested against the served studio with Playwright. The se
 - **`fixtures/v2/`**: Website Remake screenshots and the Pengi Trailer music
 - **`supabase-sync.mjs`**: peer-to-peer last-write-wins mirroring of `results.db`
 - **`tests/`**: server/API integration tests and Playwright UI specs
-- **`start.bat`**: Windows one-click launcher
+- **`start.bat` / `start-studio.ps1` / `launch-studio.ps1`**: Windows one-click launcher, freshness/ownership checks, and server process
 
 ## Fairness notes
 

@@ -1,5 +1,7 @@
 # CLAUDE.md - Stone Labs Proving Ground
 
+> **V2 ONLY:** V1 is retired. "The battery" always means the latest active eight-test V2 (`v2.0`) battery in `benchmark-config.mjs`. Historical records in `archive/` are not runnable instructions.
+
 Guidance for coding agents working in this repository.
 
 ## What this is
@@ -60,7 +62,7 @@ The Pengi Trailer renders with `npx hyperframes render` after the run, adding `f
 
 V2 is the only live battery. The following were retired in November 2026 and their code was removed from this repo; git history is the only place it lives now. Do not re-add routes, tiers, or viewers for them.
 
-- **Proving Ground V1 (season-3.1)**: the nine `simple`/`agent` tests (halo, xcom, print3d, salespage, diablo, drone-nyc, penguinsvg, datatool/Q3 Close, fake-bug/Skepticism Audit), the simple-completion runner, `sandbox-evaluator.mjs`, `q3-close.mjs`, `data-grader.mjs`, `reasoning-grader.mjs`, `holdouts.mjs`, the datatool/fake-bug/tool-loop fixtures, video preflight and artifact repair, Diablo/Drone/XCOM playback patches, OpenSCAD-to-STL export, auto-grading, and the Pi self-run drivers (`scripts/mpg-bench.mjs`, `scripts/mpg-drive.mjs`, `/mpg-run`, `/model-test`). Final board: `archive/v1-board.json`.
+- **Proving Ground V1 (season-3.1)**: the nine `simple`/`agent` tests (halo, xcom, print3d, salespage, diablo, drone-nyc, penguinsvg, datatool/Q3 Close, fake-bug/Skepticism Audit), the simple-completion runner, `sandbox-evaluator.mjs`, `q3-close.mjs`, `data-grader.mjs`, `reasoning-grader.mjs`, `holdouts.mjs`, the datatool/fake-bug/tool-loop fixtures, video preflight and artifact repair, Diablo/Drone/XCOM playback patches, OpenSCAD-to-STL export, auto-grading, and the Pi self-run drivers (`scripts/mpg-bench.mjs`, `scripts/mpg-drive.mjs`). The legacy slash-command names `/mpg-run` and `/model-test` now route exclusively to the V2 studio queue. Final board: `archive/v1-board.json`.
 - **Season 4 · Open Arena**: the `arena/` tree, `arena.html`, `/arena` + `/api/arena/*` routes, and the artifact server on :8778. Final board: `archive/arena-board.json`. Its Pi/Claude routing helpers survived as `oneshot-routing.mjs` (see above). Run artifacts stay untouched in `C:/pg-arena` (`runs/`, `work/`, `targets/`).
 
 Stored V1 rows in `results.db` keep their old `test_id`s (halo, diablo, ...). `TEST_BY_ID` resolves only the eight V2 tests; unknown ids are history, not an error - the inspector's archival panel and `migrateLegacyResults` name mapping exist for them. V3 rows retain `v3.0` as their version and run folder (`C:/pg-arena/v3/`), while their original seven scores carry into V2. New runs use `C:/pg-arena/v2/`; do not move or rewrite existing checkpoints. The V1 `drone-nyc` row is historical and does not satisfy V2's new one-shot Drone test.
@@ -92,4 +94,4 @@ The current mode is one run per model at temperature 0 (1 only where 0 makes a r
 
 Commit as Matt only. Never add another committer, collaborator, or co-author. Repository: `github.com/mrchevyceleb/model-proving-ground`.
 
-After a full unit of work, run `/codex-fix` once and address all P0 and P1 findings.
+After a full unit of work, run `/no-crap-allowed` and address its findings. Do not run the retired separate review workflows.
