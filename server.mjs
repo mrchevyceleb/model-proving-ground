@@ -1095,11 +1095,17 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   }
   if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started,resultId);
   const fallback=oneShotFallback(model,providerFor(model.source));
+  let readDirArg=[];
+  if(test.repoPath){
+    const readRepo=process.env.PG_PENGI_REPO_DIR||test.repoPath;
+    if(!readRepo||!fs.existsSync(readRepo)||!fs.statSync(readRepo).isDirectory()) throw new Error(`Required repository directory is missing: ${readRepo||test.repoPath}`);
+    readDirArg=["--read-dir",fs.realpathSync(readRepo)];
+  }
   const result=await runAgentTest(model,test,onProgress,jobId,{
     // No clock on one-shot runs: the runner only ends when it goes completely silent.
     timeoutMs:0, idleMs:ONESHOT_SILENT_MS,
     extraSources:fallback?[fallback.id]:[],
-    extraArgs:["--run-dir",runDir,"--run-key",runKey,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
+    extraArgs:["--run-dir",runDir,"--run-key",runKey,...readDirArg,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
   });
   const output=fs.readFileSync(result.metadata.outputPath,"utf8");
   return finishOneShot({...result,output,correctness:null,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started,resultId);
@@ -1151,12 +1157,19 @@ function renderTrailer(runDir,test,jobId){
   const source=path.join(runDir,"work"),dest=path.join(runDir,"render"),out=path.join(runDir,"trailer.mp4");
   fs.rmSync(dest,{recursive:true,force:true});fs.rmSync(out,{force:true});
   fs.cpSync(source,dest,{recursive:true});
-  fs.copyFileSync(path.join(__dirname,"fixtures","v2",test.id,test.music),path.join(dest,"pg-music.mp3"));
   const entry=path.join(dest,"index.html");
   const html=fs.readFileSync(entry,"utf8");
-  const audio=`<audio id="pg-music" class="clip" src="pg-music.mp3" data-start="0" data-duration="45" data-track-index="90" data-volume="1"></audio>`;
-  const rooted=html.replace(/<[a-z]+\b[^>]*\bdata-composition-id\b[^>]*>/i,match=>match+audio);
-  if(rooted===html) return Promise.resolve({renderError:"index.html has no composition root"});
+  const rootMatch=html.match(/<[a-z]+\b[^>]*\bdata-composition-id\b[^>]*>/i);
+  if(!rootMatch) return Promise.resolve({renderError:"index.html has no composition root"});
+  let rooted=html;
+  const hasAudio=listWorkspaceFiles(dest).some(({path:f})=>/\.html?$/i.test(f)&&/<audio\b/i.test(fs.readFileSync(path.join(dest,f),"utf8")));
+  if(test.music && !hasAudio){
+    fs.copyFileSync(path.join(__dirname,"fixtures","v2",test.id,test.music),path.join(dest,"pg-music.mp3"));
+    const dur=Number(rootMatch[0].match(/\bdata-duration\s*=\s*["']?(\d+(?:\.\d+)?)/i)?.[1]);
+    const musicDur=Number.isFinite(dur)&&dur>0?Math.min(45,dur):45;
+    const audio=`<audio id="pg-music" class="clip" src="pg-music.mp3" data-start="0" data-duration="${musicDur}" data-track-index="90" data-volume="1"></audio>`;
+    rooted=html.replace(rootMatch[0],rootMatch[0]+audio);
+  }
   // Model code runs in a real browser here, so it gets the same no-network policy as the viewer.
   const csp=`<meta http-equiv="Content-Security-Policy" content="${ONESHOT_RENDER_CSP}">`;
   const withCsp=doc=>/<head[^>]*>/i.test(doc)?doc.replace(/<head[^>]*>/i,match=>match+csp):csp+doc;

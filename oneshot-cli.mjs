@@ -42,7 +42,15 @@ function claudeExe(){
   if(fs.existsSync(local)) return local;
   return spawnSync("where",["claude"],{encoding:"utf8"}).stdout?.split(/\r?\n/).find(line=>/\.exe$/i.test(line)) || "claude";
 }
-function buildCommand(route, prompt, effort, test, sessionDir, session, maxTokens){
+function resolveReadDir(test){
+  if(!test.repoPath) return null;
+  const raw = process.env.PG_PENGI_REPO_DIR || test.repoPath;
+  if(!raw || !fs.existsSync(raw) || !fs.statSync(raw).isDirectory()){
+    throw new Error(`Required repository directory is missing: ${raw || test.repoPath}`);
+  }
+  return fs.realpathSync(raw);
+}
+function buildCommand(route, prompt, effort, test, sessionDir, session, maxTokens, readDir=null){
   if(route.harness==="claude-code"){
     const args = ["-p",prompt,"--output-format","stream-json","--verbose","--include-partial-messages",
       "--model",route.model,"--effort",effort,"--system-prompt",SYSTEM_PROMPT,
@@ -60,7 +68,8 @@ function buildCommand(route, prompt, effort, test, sessionDir, session, maxToken
     "--tools","read,write,edit,ls","--system-prompt",SYSTEM_PROMPT];
   if(session) args.push("--continue");
   args.push("--",prompt);
-  return { cmd:pi.cmd, args, env:cliEnv(), shell:pi.shell };
+  const extraEnv = readDir ? { ONESHOT_READ_DIR: readDir } : {};
+  return { cmd:pi.cmd, args, env:{ ...cliEnv(), ...extraEnv }, shell:pi.shell };
 }
 
 // Reads one attempt's event stream. Totals are kept per session because Claude Code
@@ -155,8 +164,12 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   const statePath = path.join(runDir,"cli.json");
   const key = `${test.id}|${route.harness}|${route.model}|${runKey}`;
   fs.mkdirSync(work,{recursive:true});
+  const readDir = resolveReadDir(test);
   const blueprint = buildPromptBlueprint(test.id);
   let prompt = blueprint.messages.at(-1).content;
+  if(readDir && test.repoPath && readDir !== path.resolve(test.repoPath)){
+    prompt = prompt.replaceAll(test.repoPath, readDir);
+  }
   if(blueprint.attachments?.length){
     const shots = path.join(work,"screenshots");
     fs.mkdirSync(shots,{recursive:true});
@@ -186,7 +199,7 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   };
   for(let attempt=0;attempt<CLI_ATTEMPTS && !saved?.finished;attempt++){
     totals.error = null; totals.ended = false;
-    const command = { ...buildCommand(route, totals.session?"Continue.":prompt, effort, test, path.join(runDir,"session"), totals.session, maxTokens), cwd:work };
+    const command = { ...buildCommand(route, totals.session?"Continue.":prompt, effort, test, path.join(runDir,"session"), totals.session, maxTokens, readDir), cwd:work };
     const result = await runAttempt(command, read, trackChild, route.harness);
     if(isStopping()) throw new Error("Stopped");
     if(result.code===0 && totals.ended && !totals.error){ lastError = null; break; }

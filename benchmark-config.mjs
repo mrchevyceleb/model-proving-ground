@@ -58,14 +58,13 @@ const oneshot = {
   maxTokens: 131072
 };
 
-export const HYPERFRAMES_RULES = `Technical rules for the hyperframes renderer, which you can't run:
-- index.html is a normal document whose body holds one root: <div id="root" data-composition-id="main" data-start="0" data-duration="45" data-width="1920" data-height="1080">.
-- Load GSAP from https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js. Build one paused timeline per composition and register it last: window.__timelines["main"] = tl.
-- Every timed element has class="clip", data-start and data-duration in seconds, and is only visible for that window. Paint order is z-index. Never tween display or visibility on a .clip, animate a child instead.
-- The video is rendered by seeking frame by frame, so everything visible must be a function of timeline time. No Date.now(), unseeded Math.random(), timers, repeat: -1 or fetches. Use fromTo, not from.
-- For canvas or Three.js, draw from e.detail.time in a window "hf-seek" listener and set data-duration on the root.
-- Optional scenes: a host div in the root with id, data-composition-id, data-composition-src="compositions/name.html", data-start, data-duration, data-width and data-height, where id and composition id match. The scene file wraps its style, markup and script in <template>, styles its root as #root with position:absolute and inset:0, and registers its own timeline under that same id.
-- The music is already added to the video for you, so do not add audio. It opens soft, nearly drops out around 6s, then the big hits land at 7.3, 13.9, 16.1, 22.6, 35.7, 37.9 and 40.1 seconds. It is silent from 42s, which is where the title goes.`;
+export const HYPERFRAMES_RULES = `HyperFrames render contract (the runner invokes npx hyperframes render, which you can't run):
+- index.html holds a root <div id="root" data-composition-id="main" data-start="0" data-duration="<seconds>" data-width="1920" data-height="1080">.
+- Load GSAP from https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js and register one paused timeline last: window.__timelines["main"] = tl.
+- Timed elements use class="clip" with data-start and data-duration in seconds (animate children, not display/visibility on .clip; use fromTo, not from).
+- Frames seek deterministically by time or window "hf-seek" (e.detail.time): no Date.now(), unseeded Math.random(), timers, repeat: -1 or network fetches.
+- Optional scenes: <div id="name" data-composition-id="name" data-composition-src="compositions/name.html" ...> pointing to a file wrapped in <template> with #root { position:absolute; inset:0 } and window.__timelines["name"].
+- The repo path is read-only via list_files and read_file; write all trailer files in your project folder.`;
 
 export const TESTS = [
   {
@@ -221,17 +220,18 @@ export const TESTS = [
     accent: "#7cc4ff",
     outputType: "video",
     render: "hyperframes",
-    measures: "Story, pacing, visual range, character consistency, cinematic craft, in HyperFrames",
-    description: "A blockbuster game trailer for Pengi, rendered with HyperFrames.",
+    repoPath: "C:\\DEV-PROJECTS\\game-dev\\pengi-laced-up",
+    measures: "Reading a real game repo, creative direction, pacing, motion design, trailer craft, in HyperFrames",
+    description: "A sexy, modern, exciting HyperFrames hype trailer for Pengi: Laced Up, built from the game repo.",
     checks: yesNo(
-      "Renders as a full 45-second video",
-      "Tells the story: colony lost, adventure, going to bring them home",
-      "All five worlds appear and each has its own look",
-      "Pengi stays the same recognizable character throughout, and the shoes transform",
-      "Feels like a real trailer, hits the music and ends on a title"
+      "Renders cleanly in HyperFrames as a real video",
+      "Captures Pengi: Laced Up accurately from the game repo",
+      "Feels sexy, modern and exciting rather than generic slides",
+      "Motion, camera and typography flow like a real game hype trailer",
+      "Lands a punchy ending title reveal that makes you want to play"
     ),
-    qualityBands: craftBands("A slideshow of shapes.", "Has the beats, but looks like a template.", "You'd post it as the real trailer."),
-    prompt: "use hyperframes to make a 45 second high quality, blockbuster video game trailer for a game called pengi, he is a penguin who loses his colony in antarctica and has to go on an adventure through a candy world, greenhouse world, racing world, creepy lighthouse world, and underwater sunk orchestra world to find them and bring them home while defeating enemies with his magical shoes that can turn into stuff",
+    qualityBands: craftBands("Broken or generic shapes with no feel of the game.", "Shows the game clearly, but stiff or template-like.", "A hype trailer you would actually ship."),
+    prompt: "use hyperframes, make a sexy, modern, exciting hype trailer for this video game. the repo is at C:\\DEV-PROJECTS\\game-dev\\pengi-laced-up",
     music: "pengi-trailer-music.mp3",
     harnessNote: HYPERFRAMES_RULES
   }

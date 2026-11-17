@@ -103,28 +103,124 @@ const RUN_DIR = path.resolve(flag("run-dir", path.join(__dirname, ".runs", runId
 const SANDBOX = path.join(RUN_DIR, "work");
 const STATE_PATH = path.join(RUN_DIR, "state.json");
 fs.mkdirSync(SANDBOX, { recursive:true });
+const SANDBOX_REAL = fs.realpathSync(SANDBOX);
 console.log("== sandbox: " + SANDBOX);
 
 /* ---------------- sandboxed tools ---------------- */
+const PROMPT_REPO_PATH = TEST?.repoPath || "";
+const READ_DIR = (() => {
+  const raw = flag("read-dir", PROMPT_REPO_PATH ? (process.env.PG_PENGI_REPO_DIR || PROMPT_REPO_PATH) : "");
+  if(!raw){
+    if(PROMPT_REPO_PATH){ console.error("Required repository directory is missing."); process.exit(1); }
+    return null;
+  }
+  try{
+    const resolved = path.resolve(raw);
+    if(!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()){
+      console.error("Required repository directory is missing: " + resolved);
+      process.exit(1);
+    }
+    return fs.realpathSync(resolved);
+  }catch(e){
+    console.error("Required repository directory is unreadable: " + raw + " (" + e.message + ")");
+    process.exit(1);
+  }
+})();
+const REPO_SKIP_DIRS = new Set([".git", ".claude", "Intermediate", "DerivedDataCache", "Binaries", "Saved", "node_modules"]);
+const BINARY_EXTS = new Set([".uasset", ".umap", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp", ".wav", ".mp3", ".ogg", ".mp4", ".webm", ".glb", ".gltf", ".fbx", ".obj", ".exe", ".dll", ".pdb", ".lib", ".zip", ".7z", ".woff", ".woff2", ".ttf"]);
+
+function isInsideDir(base, candidate){
+  const rel = path.relative(base, candidate);
+  return rel === "" || (rel !== ".." && !rel.startsWith(".."+path.sep) && !path.isAbsolute(rel));
+}
+function realAncestorInside(baseReal, target){
+  let cur = target;
+  while(!fs.existsSync(cur)){
+    const parent = path.dirname(cur);
+    if(parent === cur) return false;
+    cur = parent;
+  }
+  return isInsideDir(baseReal, fs.realpathSync(cur));
+}
+function resolveRepoSubpath(raw){
+  if(!READ_DIR) return null;
+  const input = String(raw || "").trim();
+  if(!input) return null;
+  const normInput = input.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  for(const root of [READ_DIR, PROMPT_REPO_PATH].filter(Boolean)){
+    const normRoot = root.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+    const ci = process.platform === "win32" || root === PROMPT_REPO_PATH;
+    const matchRoot = ci ? normInput.toLowerCase() === normRoot.toLowerCase() : normInput === normRoot;
+    if(matchRoot) return READ_DIR;
+    const prefix = normRoot + "/";
+    const starts = ci ? normInput.toLowerCase().startsWith(prefix.toLowerCase()) : normInput.startsWith(prefix);
+    if(starts){
+      const target = path.resolve(READ_DIR, normInput.slice(prefix.length));
+      if(isInsideDir(READ_DIR, target)) return target;
+    }
+  }
+  return null;
+}
 function safe(p){
+  if(process.platform!=="win32" && /^[A-Za-z]:[\\/]/.test(String(p || "").trim())) throw new Error("path escapes sandbox: "+p);
   const base = path.resolve(SANDBOX);
   const abs = path.resolve(base, p);
-  const rel = path.relative(base, abs);
   // rel === "" means the sandbox dir itself; anything starting with ".." or
   // an absolute path has escaped. (startsWith was unsafe: a sibling dir whose
   // name merely begins with the sandbox path would have passed.)
-  if(rel !== "" && (rel === ".." || rel.startsWith(".."+path.sep) || path.isAbsolute(rel)))
+  if(!isInsideDir(base, abs) || !realAncestorInside(SANDBOX_REAL, abs))
     throw new Error("path escapes sandbox: "+p);
   return abs;
+}
+function resolveRead(p){
+  const repoTarget = resolveRepoSubpath(p);
+  if(repoTarget){
+    const realTarget = fs.realpathSync(repoTarget);
+    if(!isInsideDir(READ_DIR, realTarget)) throw new Error("path escapes repo: "+p);
+    return { abs: realTarget, inRepo: true };
+  }
+  const abs = safe(p);
+  if(fs.existsSync(abs)){
+    const realTarget = fs.realpathSync(abs);
+    if(!isInsideDir(SANDBOX_REAL, realTarget)) throw new Error("path escapes sandbox: "+p);
+    return { abs: realTarget, inRepo: false };
+  }
+  return { abs, inRepo: false };
+}
+function isBinaryFile(abs){
+  if(BINARY_EXTS.has(path.extname(abs).toLowerCase())) return true;
+  const fd = fs.openSync(abs, "r");
+  try{
+    const buf = Buffer.alloc(4096);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, n).includes(0);
+  }finally{ fs.closeSync(fd); }
+}
+const READ_MAX_BYTES = 240_000;
+function readTextBounded(abs){
+  const fd = fs.openSync(abs, "r");
+  try{
+    const buf = Buffer.allocUnsafe(READ_MAX_BYTES);
+    const n = fs.readSync(fd, buf, 0, READ_MAX_BYTES, 0);
+    return buf.subarray(0, n).toString("utf8").slice(0, 60000);
+  }finally{ fs.closeSync(fd); }
 }
 const FILE_LIMIT = 8_000_000;
 const TOOLS = {
   list_files({ dir = "." } = {}){
-    const abs = safe(dir);
+    const { abs, inRepo } = resolveRead(dir);
+    if(!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) throw new Error("not a directory: "+dir);
     return fs.readdirSync(abs, { withFileTypes:true })
+             .filter(e => !inRepo || !REPO_SKIP_DIRS.has(e.name))
              .map(e => e.isDirectory() ? e.name+"/" : e.name).join("\n") || "(empty)";
   },
-  read_file({ path:p }){ return fs.readFileSync(safe(p), "utf8").slice(0,60000); },
+  read_file({ path:p }){
+    const { abs } = resolveRead(p);
+    const st = fs.statSync(abs);
+    if(st.isDirectory()) throw new Error("path is a directory; use list_files: "+p);
+    if(isBinaryFile(abs)) return `Binary file (${st.size} bytes); read_file only supports text files.`;
+    return readTextBounded(abs);
+  },
   write_file({ path:p, content }){
     if(typeof content!=="string") throw new Error("content must be text");
     if(Buffer.byteLength(content,"utf8")>FILE_LIMIT) throw new Error("file exceeds the sandbox limit");
@@ -582,7 +678,7 @@ async function main(){
       const short = name + " " + JSON.stringify(args).slice(0,80);
       console.log("[step "+step+"] "+short);
 
-      messages.push({ role:"tool", tool_call_id:call.id, content:String(result).slice(0,6000) });
+      messages.push({ role:"tool", tool_call_id:call.id, content:String(result).slice(0,24000) });
       if(name === "write_file"){ wroteOnce = true; wroteThisStep = true; }
       if(name === "done"){ finished = true; }
     }
