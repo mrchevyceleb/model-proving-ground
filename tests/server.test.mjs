@@ -196,6 +196,42 @@ test("bundleWorkspace with inlineMedia=false leaves binary media links relative"
   assert.ok(inlineHtml.includes("data:image/png;base64"));
 });
 
+test("bundleWorkspace rewrites dynamic import() inside deferred classic scripts and inlines icons safely",()=>{
+  const dir=fs.mkdtempSync(path.join(tempDir,"bundle-dyn-"));
+  fs.writeFileSync(path.join(dir,"mod.js"),"export const ok = 42;");
+  fs.writeFileSync(path.join(dir,"app.css"),"body{color:#fff}");
+  fs.writeFileSync(path.join(dir,"boot.js"),"window.ready=true\nimport('./mod.js');\nif(x){}else{}/[import('./mod.js')]/.test('a'); if(import('./mod.js'))/'/.test(x); const n=function(){}/2; const ok1=import('./mod.js'); const k=class{}/2; const ok2=import('./mod.js'); { const blk = 1; } /[import('./mod.js')]/.test('k'); switch(v){ case 1: { break; } /'/.test(x); } lbl: { break lbl; } /'/.test(x); outer: { if(false) break\n /[import('./mod.js')]/.test('g'); break outer\n /[import('./mod.js')]/.test('h'); } const inst=/x/ instanceof /'/.constructor; const nw=new /'/.constructor('a'); const ok3=import('./mod.js'); const re1=// c\n/'/; const r={} / 2; if(text.includes('(')) /'/.test(x); const loader={import:p=>p}; const s=\"import('./mod.js')\"; window.__l=loader./* c */import('./mod.js'); window.__opt=loader?.import('./mod.js'); async function load(){ for await(const x of xs) /[import('./mod.js')]/.test(x); return await import(/* chunk */ './mod.js'); } load().then(m => { window.__ok = m.ok; });");
+  fs.writeFileSync(path.join(dir,"ec.js"),"window.__ec=1;");
+  fs.writeFileSync(path.join(dir,"dark.css"),"body{background:#000}");
+  fs.writeFileSync(path.join(dir,"mark.svg"),"<svg/>");
+  fs.writeFileSync(path.join(dir,"index.html"),"<head><link href=\"app.css\" rel=stylesheet id=icon-theme><link rel=\"alternate stylesheet\" title=\"Dark\" href=\"dark.css\"><link rel=\"icon\" href=\"mark.svg\"><script type=\"application/json\">{\"ex\":\"import('./mod.js')\"}</script><script data-type=\"app\" type=\"text/ecmascript; charset=utf-8\" src=\"ec.js\"></script><script defer src=\"boot.js\"></script></head><body></body>");
+  const html=bundleWorkspace(dir);
+  assert.ok(html.includes("<style>body{color:#fff}</style>"));
+  assert.ok(html.includes(`<link rel="alternate stylesheet" title="Dark" href="data:text/css;base64,${Buffer.from("body{background:#000}").toString("base64")}">`));
+  assert.ok(html.includes("window.__ec=1;"));
+  assert.ok(html.includes('{"ex":"import(\'./mod.js\')"}'));
+  assert.ok(html.includes("pg-local/mod.js"));
+  assert.ok(html.includes("<script type=\"importmap\">"));
+  assert.ok(html.includes("data:image/svg+xml;base64"));
+  const srcMatch=html.match(/src="(data:text\/javascript;base64,[^"]+)"/);
+  assert.ok(srcMatch);
+  const decodedBoot=Buffer.from(srcMatch[1].split(",")[1],"base64").toString("utf8");
+  assert.ok(decodedBoot.includes("window.ready=true\nimport('pg-local/mod.js')"));
+  assert.ok(decodedBoot.includes("if(import('pg-local/mod.js'))/'/.test(x)"));
+  assert.ok(decodedBoot.includes("ok1=import('pg-local/mod.js')"));
+  assert.ok(decodedBoot.includes("ok2=import('pg-local/mod.js')"));
+  assert.ok(decodedBoot.includes("ok3=import('pg-local/mod.js')"));
+  assert.ok(decodedBoot.includes("{ const blk = 1; } /[import('./mod.js')]/"));
+  assert.ok(decodedBoot.includes("/[import('./mod.js')]/"));
+  assert.ok(decodedBoot.includes("loader./* c */import('./mod.js')"));
+  assert.ok(decodedBoot.includes("loader?.import('./mod.js')"));
+  assert.ok(decodedBoot.includes("for await(const x of xs) /[import('./mod.js')]/.test(x)"));
+  assert.ok(decodedBoot.includes("if(false) break\n /[import('./mod.js')]/.test('g')"));
+  assert.ok(decodedBoot.includes("break outer\n /[import('./mod.js')]/.test('h')"));
+  assert.ok(decodedBoot.includes("const s=\"import('./mod.js')\""));
+  assert.ok(decodedBoot.includes("await import(/* chunk */ 'pg-local/mod.js')")||decodedBoot.includes("await import(/* chunk */ \"pg-local/mod.js\")"));
+});
+
 test("legacy SQLite rows are idempotently migrated into the model roster and score system",async()=>{
   const models=(await request("/api/models")).body;
   const legacy=models.find(model=>model.openrouter_id==="legacy-provider/old-model");

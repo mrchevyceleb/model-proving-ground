@@ -10,6 +10,223 @@ const MIME = {
   ".ttf":"font/ttf", ".html":"text/html", ".txt":"text/plain", ".glsl":"text/plain", ".wasm":"application/wasm"
 };
 const LOCAL_PREFIX = "pg-local/";
+const REGEX_KWS = /^(?:return|throw|case|in|instanceof|of|typeof|void|delete|new|await|yield|else|do)$/;
+const CTRL_KWS = /^(?:if|while|for|with)$/;
+const BLOCK_KWS = /^(?:else|do|try|finally|catch)$/;
+const STMT_END_TOKS = new Set(["id","num","str","re","inc",")","]","jump-kw","stmt-kw"]);
+const RESTRICTED_KWS = /^(?:return|throw|yield|break|continue|debugger)$/;
+
+function skipTriviaFwd(src, idx){
+  const n = src.length;
+  while(idx < n){
+    if(/\s/.test(src[idx])){ idx++; continue; }
+    if(src[idx] === "/" && src[idx+1] === "/"){
+      const nl = src.indexOf("\n", idx + 2);
+      idx = nl < 0 ? n : nl + 1;
+      continue;
+    }
+    if(src[idx] === "/" && src[idx+1] === "*"){
+      const end = src.indexOf("*/", idx + 2);
+      idx = end < 0 ? n : end + 2;
+      continue;
+    }
+    break;
+  }
+  return idx;
+}
+
+function scanRegex(src, start){
+  const n = src.length;
+  let j = start + 1, inClass = false;
+  while(j < n){
+    if(src[j] === "\\"){ j += 2; continue; }
+    if(src[j] === "["){ inClass = true; j++; continue; }
+    if(src[j] === "]"){ inClass = false; j++; continue; }
+    if(src[j] === "/" && !inClass){
+      j++;
+      while(j < n && /[a-z]/i.test(src[j])) j++;
+      break;
+    }
+    if(src[j] === "\n" && !inClass) break;
+    j++;
+  }
+  return j;
+}
+
+function rewriteDynamicImports(code, mapImport){
+  const src = String(code), n = src.length;
+  function scan(start, stopOnBrace){
+    let buf = "", pos = start, depth = stopOnBrace ? 1 : 0, nesting = 0;
+    let prevTok = "", prevWord = "", prevStmtLabel = false, inCaseAt = -1;
+    let canRegex = true, sawNewline = false, inStmt = !stopOnBrace;
+    const parenIsCtrl = [], braceIsExpr = [], exprBodyDepths = [], ternaries = [];
+    while(pos < n){
+      const ch = src[pos];
+      if(stopOnBrace){
+        if(ch === "{") depth++;
+        else if(ch === "}" && --depth === 0) return { text: buf + "}", end: pos + 1 };
+      }
+      if(ch === "'" || ch === '"' || ch === "`"){
+        buf += ch; pos++;
+        while(pos < n){
+          if(src[pos] === "\\"){ buf += src.slice(pos, pos + 2); pos += 2; continue; }
+          if(ch === "`" && src[pos] === "$" && src[pos+1] === "{"){
+            const inner = scan(pos + 2, true);
+            buf += "${" + inner.text;
+            pos = inner.end;
+            continue;
+          }
+          const c = src[pos++];
+          buf += c;
+          if(c === ch) break;
+        }
+        prevTok = "str"; prevWord = ""; prevStmtLabel = false; canRegex = false; sawNewline = false; inStmt = false;
+        continue;
+      }
+      if(ch === "/" && src[pos+1] === "/"){
+        const nl = src.indexOf("\n", pos + 2);
+        const next = nl < 0 ? n : nl + 1;
+        if(nl >= 0) sawNewline = true;
+        buf += src.slice(pos, next); pos = next; continue;
+      }
+      if(ch === "/" && src[pos+1] === "*"){
+        const end = src.indexOf("*/", pos + 2);
+        const next = end < 0 ? n : end + 2;
+        if(src.slice(pos, next).includes("\n")) sawNewline = true;
+        buf += src.slice(pos, next); pos = next; continue;
+      }
+      if(ch === "/" && (canRegex || (sawNewline && (prevTok === "jump-kw" || prevTok === "stmt-kw")))){
+        const next = scanRegex(src, pos);
+        buf += src.slice(pos, next); pos = next;
+        prevTok = "re"; prevWord = ""; prevStmtLabel = false; canRegex = false; sawNewline = false; inStmt = false;
+        continue;
+      }
+      if(src.startsWith("import", pos) && !/[\w$]/.test(src[pos+6] || "") && prevTok !== "." && prevTok !== "?." && (prevTok !== "id" || sawNewline)){
+        const open = skipTriviaFwd(src, pos + 6);
+        if(src[open] === "("){
+          const qPos = skipTriviaFwd(src, open + 1);
+          const m = src.slice(qPos).match(/^(["'`])(\.{0,2}\/[^"'`\n]+)\1/);
+          const endArg = m ? skipTriviaFwd(src, qPos + m[0].length) : -1;
+          const isStaticArg = m && (m[1] !== "`" || !m[2].includes("${")) && (src[endArg] === ")" || src[endArg] === ",");
+          if(isStaticArg){
+            const mapped = mapImport(m[2]);
+            if(mapped){
+              buf += src.slice(pos, qPos) + m[1] + mapped + m[1];
+              pos = qPos + m[0].length;
+              // Record the consumed "(" so its matching ")" restores the outer paren stack cleanly.
+              parenIsCtrl.push(false);
+              nesting++;
+              prevTok = "str"; prevWord = ""; prevStmtLabel = false; canRegex = false; sawNewline = false; inStmt = false;
+              continue;
+            }
+          }
+        }
+      }
+      if(/[a-zA-Z_$]/.test(ch)){
+        let end = pos + 1;
+        while(end < n && /[\w$]/.test(src[end])) end++;
+        const word = src.slice(pos, end);
+        const isPropName = prevTok === "." || prevTok === "?.";
+        const stmtHere = !isPropName && (inStmt || (sawNewline && (STMT_END_TOKS.has(prevTok) || RESTRICTED_KWS.test(prevWord))));
+        if(!isPropName && (word === "function" || word === "class") && src[skipTriviaFwd(src, end)] !== ":"){
+          if(!stmtHere) exprBodyDepths.push(nesting);
+        }
+        if(!isPropName && word === "case") inCaseAt = nesting;
+        const wasStmtLabel = !isPropName && ((stmtHere && word === "default") || (inStmt && !REGEX_KWS.test(word) && !CTRL_KWS.test(word) && !BLOCK_KWS.test(word) && word !== "function" && word !== "class" && word !== "async"));
+        const wasJumpKw = prevTok === "jump-kw" && !sawNewline;
+        buf += word; pos = end; sawNewline = false;
+        prevWord = (!isPropName && word === "await" && prevWord === "for") ? "for" : (isPropName ? "" : word);
+        prevStmtLabel = wasStmtLabel;
+        if(!isPropName && REGEX_KWS.test(word)){
+          prevTok = "kw"; canRegex = true; inStmt = word === "else" || word === "do";
+        }else if(!isPropName && (word === "break" || word === "continue")){
+          prevTok = "jump-kw"; canRegex = false; inStmt = false;
+        }else if(!isPropName && (word === "debugger" || wasJumpKw)){
+          prevTok = "stmt-kw"; canRegex = false; inStmt = false;
+        }else if(!isPropName && (word === "async" || word === "try" || word === "finally")){
+          prevTok = "id"; canRegex = false; inStmt = word === "async" ? stmtHere : true;
+        }else{
+          prevTok = "id"; canRegex = false; inStmt = false;
+        }
+        continue;
+      }
+      if(/[0-9]/.test(ch)){
+        let end = pos + 1;
+        while(end < n && /[\w.]/.test(src[end])) end++;
+        buf += src.slice(pos, end); pos = end;
+        prevTok = "num"; prevWord = ""; prevStmtLabel = false; canRegex = false; sawNewline = false; inStmt = false;
+        continue;
+      }
+      if((ch === "+" && src[pos+1] === "+") || (ch === "-" && src[pos+1] === "-")){
+        buf += ch + ch; pos += 2; sawNewline = false;
+        canRegex = prevTok !== "id" && prevTok !== ")" && prevTok !== "]";
+        prevTok = "inc"; prevWord = ""; prevStmtLabel = false; inStmt = false;
+        continue;
+      }
+      if(ch === "=" && src[pos+1] === ">"){
+        buf += "=>"; pos += 2; sawNewline = false;
+        prevTok = "=>"; prevWord = ""; prevStmtLabel = false; canRegex = true; inStmt = false;
+        continue;
+      }
+      if(ch === "?" && ((src[pos+1] === "." && !/[0-9]/.test(src[pos+2] || "")) || src[pos+1] === "?")){
+        const tok = ch + src[pos+1];
+        buf += tok; pos += 2; sawNewline = false;
+        prevTok = tok; prevWord = ""; prevStmtLabel = false;
+        canRegex = tok === "??"; inStmt = false;
+        continue;
+      }
+      buf += ch; pos++;
+      if(/\s/.test(ch)){ if(ch === "\n") sawNewline = true; continue; }
+      const asiStmt = sawNewline && (STMT_END_TOKS.has(prevTok) || RESTRICTED_KWS.test(prevWord));
+      sawNewline = false;
+      if(ch === "("){
+        parenIsCtrl.push(CTRL_KWS.test(prevWord)); nesting++;
+        canRegex = true; inStmt = false;
+      }else if(ch === ")"){
+        nesting = Math.max(0, nesting - 1);
+        while(exprBodyDepths.length && exprBodyDepths.at(-1) > nesting) exprBodyDepths.pop();
+        while(ternaries.length && ternaries.at(-1) > nesting) ternaries.pop();
+        const isCtrl = Boolean(parenIsCtrl.pop());
+        canRegex = isCtrl; inStmt = isCtrl;
+      }else if(ch === "["){
+        nesting++; canRegex = true; inStmt = false;
+      }else if(ch === "]"){
+        nesting = Math.max(0, nesting - 1);
+        while(exprBodyDepths.length && exprBodyDepths.at(-1) > nesting) exprBodyDepths.pop();
+        while(ternaries.length && ternaries.at(-1) > nesting) ternaries.pop();
+        canRegex = false; inStmt = false;
+      }else if(ch === "{"){
+        const isExprFn = exprBodyDepths.at(-1) === nesting;
+        if(isExprFn) exprBodyDepths.pop();
+        const isStmtBlock = inStmt || asiStmt;
+        const isExpr = isExprFn || (!isStmtBlock && canRegex && !CTRL_KWS.test(prevWord) && !BLOCK_KWS.test(prevWord) && prevTok !== ")" && prevTok !== "=>");
+        braceIsExpr.push(isExpr); nesting++;
+        canRegex = true; inStmt = isExprFn || !isExpr;
+      }else if(ch === "}"){
+        nesting = Math.max(0, nesting - 1);
+        while(exprBodyDepths.length && exprBodyDepths.at(-1) > nesting) exprBodyDepths.pop();
+        while(ternaries.length && ternaries.at(-1) > nesting) ternaries.pop();
+        if(inCaseAt > nesting) inCaseAt = -1;
+        const wasExpr = Boolean(braceIsExpr.pop());
+        canRegex = !wasExpr; inStmt = !wasExpr;
+      }else{
+        if(ch === "?") ternaries.push(nesting);
+        if((ch === "," || ch === ";") && exprBodyDepths.at(-1) === nesting) exprBodyDepths.pop();
+        canRegex = true;
+        if(ch === ":"){
+          if(ternaries.at(-1) === nesting){ ternaries.pop(); inStmt = false; }
+          else if(inCaseAt === nesting){ inCaseAt = -1; inStmt = true; }
+          else { inStmt = prevStmtLabel; }
+        }else{
+          inStmt = ch === ";";
+        }
+      }
+      prevTok = ch; prevWord = ""; prevStmtLabel = false;
+    }
+    return { text: buf, end: pos };
+  }
+  return scan(0, false).text;
+}
 
 export function bundleWorkspace(dir, { inlineMedia = true } = {}){
   const root = path.resolve(dir);
@@ -48,6 +265,12 @@ export function bundleWorkspace(dir, { inlineMedia = true } = {}){
     addModule(rel);
     return `${lead}${quote}${LOCAL_PREFIX}${rel}${quote}`;
   });
+  const rewriteDynamic = (code, fromRel) => rewriteDynamicImports(code, ref => {
+    const rel = resolveLocal(ref, fromRel);
+    if(!rel) return null;
+    addModule(rel);
+    return `${LOCAL_PREFIX}${rel}`;
+  });
   function addModule(rel){
     if(modules.has(rel)) return;
     modules.set(rel, "");
@@ -70,21 +293,39 @@ export function bundleWorkspace(dir, { inlineMedia = true } = {}){
     if(rel){ addModule(rel); aliases.push([name, rel]); }
   }
   html = html.replace(/<link\b[^>]*>/gi, tag => {
-    if(!/rel\s*=\s*["']?stylesheet/i.test(tag)) return tag;
-    const rel = resolveLocal(tag.match(/href\s*=\s*["']([^"']+)["']/i)?.[1]);
-    return rel ? `<style>${inlineCss(read(rel), rel)}</style>` : tag;
+    const relMatch = tag.match(/(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const relTokens = String(relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    if(relTokens.includes("stylesheet") && !relTokens.includes("alternate")){
+      const rel = resolveLocal(tag.match(/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)?.slice(1,4).find(Boolean));
+      return rel ? `<style>${inlineCss(read(rel), rel)}</style>` : tag;
+    }
+    if(relTokens.includes("stylesheet") || (inlineMedia && relTokens.includes("icon"))){
+      return tag.replace(/((?:^|\s)href\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i, (m, lead, d, s, u) => {
+        const rel = resolveLocal(d ?? s ?? u);
+        if(!rel) return m;
+        const url = relTokens.includes("stylesheet") ? dataUrl(rel, inlineCss(read(rel), rel)) : dataUrl(rel);
+        return `${lead}"${url}"`;
+      });
+    }
+    return tag;
   });
   html = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, block => inlineCss(block, "index.html"));
   html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match, attrs, body) => {
-    const isModule = /type\s*=\s*["']module["']/i.test(attrs);
-    const srcMatch = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+    const typeMatch = attrs.match(/(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const scriptMime = String(typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? "").split(";")[0].trim().toLowerCase();
+    const isModule = scriptMime === "module";
+    const isClassicJs = !scriptMime || /^(?:(?:text|application)\/(?:javascript|ecmascript|x-javascript|x-ecmascript|jscript|livescript)|text\/javascript1\.[0-5])$/i.test(scriptMime);
+    if(!isModule && !isClassicJs) return match;
+    const srcMatch = attrs.match(/(?:^|\s)src\s*=\s*["']([^"']+)["']/i);
     const rel = srcMatch ? resolveLocal(srcMatch[1]) : null;
     if(srcMatch && !rel) return match;
     // Inline scripts ignore defer and async, so these stay external as data URLs.
-    if(rel && !isModule && /\b(?:defer|async)\b/i.test(attrs)) return `<script${attrs.replace(srcMatch[0],`src="${dataUrl(rel)}"`)}></script>`;
-    if(rel && !isModule) return `<script>${scriptText(read(rel))}</script>`;
+    if(rel && !isModule && /\b(?:defer|async)\b/i.test(attrs)) return `<script${attrs.replace(srcMatch[0],` src="${dataUrl(rel, rewriteDynamic(read(rel), rel))}"`)}></script>`;
+    if(rel && !isModule) return `<script>${scriptText(rewriteDynamic(read(rel), rel))}</script>`;
     if(rel) return `<script type="module">${scriptText(rewriteImports(read(rel), rel))}</script>`;
-    return isModule ? `<script${attrs}>${scriptText(rewriteImports(body, "index.html"))}</script>` : match;
+    return isModule
+      ? `<script${attrs}>${scriptText(rewriteImports(body, "index.html"))}</script>`
+      : `<script${attrs}>${scriptText(rewriteDynamic(body, "index.html"))}</script>`;
   });
   if(inlineMedia){
     html = html.replace(/<(?:img|audio|video|source|image|use|track)\b[^>]*>/gi, tag => tag.replace(/\b((?:xlink:)?href|src|poster)\s*=\s*(["'])([^"']+)\2/gi, (match, attr, quote, ref) => {
