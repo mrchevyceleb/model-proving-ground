@@ -5,7 +5,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { spawn, spawnSync } from "child_process";
-import { buildPromptBlueprint, ONESHOT_SYSTEM_PROMPT } from "./benchmark-config.mjs";
+import { buildPromptBlueprint } from "./benchmark-config.mjs";
 import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { piCatalog, piProviderExtensions, resolvePiCommand, claudeResultTotals } from "./oneshot-routing.mjs";
 
@@ -13,9 +13,14 @@ import { piCatalog, piProviderExtensions, resolvePiCommand, claudeResultTotals }
 const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
 const NO_OUTPUT_MS = Math.max(STALL_MS, Number(process.env.PG_NO_OUTPUT_MS || 60*60_000));
 const CLI_ATTEMPTS = 3;
-const SYSTEM_PROMPT = ONESHOT_SYSTEM_PROMPT
-  .replace("write_file and append_file both save immediately, so split large files across several calls. Call done() when you are finished.",
-    "Your file tools save immediately, so split large files across several calls. Stop when you are finished.");
+function cliSystemPrompt(blueprint){
+  return String(blueprint?.system || "")
+    .replace("copy_file to copy game assets (images, video clips, audio, fonts, 3D models) into your project folder so index.html can load them by relative path, and ", "")
+    .replace("write_file and append_file both save immediately, so split large files across several calls. Call done() when you are finished.",
+      "Your file tools save immediately, so split large files across several calls. Stop when you are finished.")
+    .replace("write_file and append_file save immediately, so split large files across several calls. Call done() when you are finished.",
+      "Your file tools save immediately, so split large files across several calls. Stop when you are finished.");
+}
 
 export function subscriptionRoute(model){
   if(process.env.PG_ONESHOT_SUBSCRIPTIONS==="0" || String(model.source||"openrouter")!=="openrouter") return null;
@@ -50,10 +55,10 @@ function resolveReadDir(test){
   }
   return fs.realpathSync(raw);
 }
-function buildCommand(route, prompt, effort, test, sessionDir, session, maxTokens, readDir=null){
+function buildCommand(route, prompt, effort, systemPrompt, sessionDir, session, maxTokens, readDir=null){
   if(route.harness==="claude-code"){
     const args = ["-p",prompt,"--output-format","stream-json","--verbose","--include-partial-messages",
-      "--model",route.model,"--effort",effort,"--system-prompt",SYSTEM_PROMPT,
+      "--model",route.model,"--effort",effort,"--system-prompt",systemPrompt,
       "--tools","Read,Write,Edit,Glob","--permission-mode","acceptEdits",
       "--setting-sources","project,local","--strict-mcp-config","--disable-slash-commands"];
     if(session) args.push("--resume",session);
@@ -65,7 +70,7 @@ function buildCommand(route, prompt, effort, test, sessionDir, session, maxToken
   const extensions = [...piProviderExtensions(),path.join(import.meta.dirname,"oneshot-pi-jail.ts")];
   const args = [...pi.pre,"-ne",...extensions.flatMap(file=>["-e",file]),"-nc","-ns","-np","--no-mcp","-p","--mode","json",
     "--session-dir",sessionDir,"--provider",route.provider,"--model",route.model,"--thinking",effort,
-    "--tools","read,write,edit,ls","--system-prompt",SYSTEM_PROMPT];
+    "--tools","read,write,edit,ls","--system-prompt",systemPrompt];
   if(session) args.push("--continue");
   args.push("--",prompt);
   const extraEnv = readDir ? { ONESHOT_READ_DIR: readDir } : {};
@@ -166,7 +171,9 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   fs.mkdirSync(work,{recursive:true});
   const readDir = resolveReadDir(test);
   const blueprint = buildPromptBlueprint(test.id);
-  let prompt = blueprint.messages.at(-1).content;
+  const systemPrompt = cliSystemPrompt(blueprint);
+  let prompt = blueprint.messages.at(-1).content
+    .replace(" Copy audio from the repo with copy_file, or omit <audio> to use the default soundtrack automatically.", " Include a local audio file in your project folder or omit <audio> to use the default soundtrack automatically.");
   if(readDir && test.repoPath && readDir !== path.resolve(test.repoPath)){
     prompt = prompt.replaceAll(test.repoPath, readDir);
   }
@@ -199,7 +206,7 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   };
   for(let attempt=0;attempt<CLI_ATTEMPTS && !saved?.finished;attempt++){
     totals.error = null; totals.ended = false;
-    const command = { ...buildCommand(route, totals.session?"Continue.":prompt, effort, test, path.join(runDir,"session"), totals.session, maxTokens, readDir), cwd:work };
+    const command = { ...buildCommand(route, totals.session?"Continue.":prompt, effort, systemPrompt, path.join(runDir,"session"), totals.session, maxTokens, readDir), cwd:work };
     const result = await runAttempt(command, read, trackChild, route.harness);
     if(isStopping()) throw new Error("Stopped");
     if(result.code===0 && totals.ended && !totals.error){ lastError = null; break; }
@@ -210,7 +217,7 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   save(true);
   fs.rmSync(path.join(work,"screenshots"),{recursive:true,force:true});
   let output;
-  try{ output = bundleWorkspace(work); }
+  try{ output = bundleWorkspace(work, { inlineMedia: test.outputType !== "video" }); }
   catch{ throw Object.assign(new Error("Model finished without an index.html"),{ modelFailure:true }); }
   const outputPath = path.join(runDir,"output.html");
   fs.writeFileSync(outputPath,output);

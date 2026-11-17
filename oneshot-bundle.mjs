@@ -11,7 +11,7 @@ const MIME = {
 };
 const LOCAL_PREFIX = "pg-local/";
 
-export function bundleWorkspace(dir){
+export function bundleWorkspace(dir, { inlineMedia = true } = {}){
   const root = path.resolve(dir);
   const entry = path.join(root, "index.html");
   if(!fs.existsSync(entry)) throw new Error("No index.html was written");
@@ -37,6 +37,7 @@ export function bundleWorkspace(dir){
     seen.add(rel);
     return inlineCss(read(rel), rel, seen);
   }).replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (match, quote, ref) => {
+    if(!inlineMedia) return match;
     const rel = resolveLocal(ref.trim(), fromRel);
     return rel ? `url("${dataUrl(rel)}")` : match;
   });
@@ -85,18 +86,20 @@ export function bundleWorkspace(dir){
     if(rel) return `<script type="module">${scriptText(rewriteImports(read(rel), rel))}</script>`;
     return isModule ? `<script${attrs}>${scriptText(rewriteImports(body, "index.html"))}</script>` : match;
   });
-  html = html.replace(/<(?:img|audio|video|source|image|use|track)\b[^>]*>/gi, tag => tag.replace(/\b((?:xlink:)?href|src|poster)\s*=\s*(["'])([^"']+)\2/gi, (match, attr, quote, ref) => {
-    const rel = resolveLocal(ref);
-    return rel ? `${attr}=${quote}${dataUrl(rel)}${quote}` : match;
-  }).replace(/\bsrcset\s*=\s*(["'])([^"']+)\1/gi, (match, quote, list) => {
-    if(list.includes("data:")) return match;
-    const inlined = list.split(",").map(item => {
-      const [ref, ...descriptor] = item.trim().split(/\s+/);
+  if(inlineMedia){
+    html = html.replace(/<(?:img|audio|video|source|image|use|track)\b[^>]*>/gi, tag => tag.replace(/\b((?:xlink:)?href|src|poster)\s*=\s*(["'])([^"']+)\2/gi, (match, attr, quote, ref) => {
       const rel = resolveLocal(ref);
-      return [rel ? dataUrl(rel) : ref, ...descriptor].join(" ");
-    });
-    return `srcset=${quote}${inlined.join(", ")}${quote}`;
-  }));
+      return rel ? `${attr}=${quote}${dataUrl(rel)}${quote}` : match;
+    }).replace(/\bsrcset\s*=\s*(["'])([^"']+)\1/gi, (match, quote, list) => {
+      if(list.includes("data:")) return match;
+      const inlined = list.split(",").map(item => {
+        const [ref, ...descriptor] = item.trim().split(/\s+/);
+        const rel = resolveLocal(ref);
+        return [rel ? dataUrl(rel) : ref, ...descriptor].join(" ");
+      });
+      return `srcset=${quote}${inlined.join(", ")}${quote}`;
+    }));
+  }
 
   // Import map values must be URLs, so aliases point straight at the data URL.
   for(const [name, rel] of aliases) importMap.imports[name] = modules.get(rel);

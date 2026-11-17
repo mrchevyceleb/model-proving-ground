@@ -59,12 +59,10 @@ const oneshot = {
 };
 
 export const HYPERFRAMES_RULES = `HyperFrames render contract (the runner invokes npx hyperframes render, which you can't run):
-- index.html holds a root <div id="root" data-composition-id="main" data-start="0" data-duration="<seconds>" data-width="1920" data-height="1080">.
+- index.html holds <div id="root" data-composition-id="main" data-start="0" data-duration="<seconds>" data-width="1920" data-height="1080">.
 - Load GSAP from https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js and register one paused timeline last: window.__timelines["main"] = tl.
-- Timed elements use class="clip" with data-start and data-duration in seconds (animate children, not display/visibility on .clip; use fromTo, not from).
-- Frames seek deterministically by time or window "hf-seek" (e.detail.time): no Date.now(), unseeded Math.random(), timers, repeat: -1 or network fetches.
-- Optional scenes: <div id="name" data-composition-id="name" data-composition-src="compositions/name.html" ...> pointing to a file wrapped in <template> with #root { position:absolute; inset:0 } and window.__timelines["name"].
-- The repo path is read-only via list_files and read_file; write all trailer files in your project folder.`;
+- Time scenes with class="clip", data-start and data-duration in seconds (animate children, not display/visibility on .clip; use fromTo, not from), driven deterministically by timeline time or window "hf-seek" (e.detail.time) with no timers, Date.now(), unseeded randomness or repeat: -1.
+- Audio: HyperFrames only mixes static <audio class="clip" src="..." data-start="..." data-duration="..."> tags pointing to real local audio files in your project folder (it ignores runtime data: URLs and WebAudio). Copy audio from the repo with copy_file, or omit <audio> to use the default soundtrack automatically.`;
 
 export const TESTS = [
   {
@@ -264,6 +262,21 @@ export const ONESHOT_TOOL_SCHEMA = [
   { type:"function", function:{ name:"done", description:"Call when you have finished.", parameters:{ type:"object", properties:{ summary:{type:"string"} } } } }
 ];
 
+export const TRAILER_SYSTEM_PROMPT =
+  "You are working in an empty project folder to build a HyperFrames trailer (index.html is the entry point). " +
+  "Nothing can be run, previewed or tested before rendering: you get one attempt. " +
+  "You have list_files and read_file to inspect files and images in both your project folder and the read-only game repo, " +
+  "copy_file to copy game assets (images, video clips, audio, fonts, 3D models) into your project folder so index.html can load them by relative path, " +
+  "and write_file / append_file to write code. Scripts and stylesheets can also come from cdn.jsdelivr.net, unpkg.com, esm.sh or Google Fonts; external network fetches stay blocked. " +
+  "write_file and append_file save immediately, so split large files across several calls. Call done() when you are finished.";
+
+export const TRAILER_TOOL_SCHEMA = [
+  { type:"function", function:{ name:"list_files", description:"List files in your project folder or the read-only game repo.", parameters:{ type:"object", properties:{ dir:{type:"string"} } } } },
+  { type:"function", function:{ name:"read_file", description:"Read a text file or inspect an image file in your project folder or the read-only game repo.", parameters:{ type:"object", properties:{ path:{type:"string"} }, required:["path"] } } },
+  { type:"function", function:{ name:"copy_file", description:"Copy an asset (image, video, audio, font, 3D model, etc.) from the game repo or project folder into your project folder.", parameters:{ type:"object", properties:{ from:{type:"string"}, to:{type:"string"} }, required:["from","to"] } } },
+  ...ONESHOT_TOOL_SCHEMA.slice(2)
+];
+
 
 /**
  * Returns the EXACT messages + request params the LLM receives for a test.
@@ -275,6 +288,9 @@ export function buildPromptBlueprint(testId) {
   if(!test) return null;
 
   if(test.tier === "oneshot"){
+    const hasRepoTrailer = Boolean(test.repoPath && test.render === "hyperframes");
+    const system = hasRepoTrailer ? TRAILER_SYSTEM_PROMPT : ONESHOT_SYSTEM_PROMPT;
+    const tools = test.repoPath ? TRAILER_TOOL_SCHEMA : ONESHOT_TOOL_SCHEMA;
     const userText = [test.prompt, test.harnessNote].filter(Boolean).join("\n\n");
     return {
       kind: "oneshot",
@@ -284,14 +300,16 @@ export function buildPromptBlueprint(testId) {
       tier: test.tier,
       maxSteps: test.maxSteps,
       params: { temperature: 0, tool_choice: "auto", max_tokens: test.maxTokens },
-      system: ONESHOT_SYSTEM_PROMPT,
-      tools: ONESHOT_TOOL_SCHEMA,
+      system,
+      tools,
       attachments: test.images || [],
       messages: [
-        { role: "system", content: ONESHOT_SYSTEM_PROMPT },
+        { role: "system", content: system },
         { role: "user", content: userText }
       ],
-      note: "One run. The model can only write files; nothing it writes is run, previewed or repaired before grading."
+      note: hasRepoTrailer
+        ? "One run. Inspect repo docs, images and assets, copy media into your project folder, and build the trailer; nothing runs before render."
+        : "One run. The model can only write files; nothing it writes is run, previewed or repaired before grading."
     };
   }
 

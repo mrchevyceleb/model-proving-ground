@@ -7,7 +7,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { fileURLToPath } from "url";
-import { exec, spawn } from "child_process";
+import { exec, execFileSync, spawn } from "child_process";
 import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns } from "./benchmark-config.mjs";
@@ -1080,7 +1080,8 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   const limits=await oneShotLimits(baseModel);
   const model={...baseModel,reasoning_level:limits.reasoning};
   updateResultStatus(resultId,{reasoning_level:limits.reasoning});
-  const route=subscriptionRoute(baseModel);
+  // Repo-backed tests need copy_file + vision image reads, which bare CLI presets don't expose uniformly.
+  const route=test.repoPath?null:subscriptionRoute(baseModel);
   let viaPlan=null,planError=null;
   if(route){
     try{
@@ -1151,8 +1152,36 @@ function queueRender(task){
   renderQueue=run.catch(()=>{});
   return run;
 }
+// Only treat <audio> as renderable if an HTML file points src= at a real local file in dest.
+function hasStaticLocalAudio(dest){
+  const root=path.resolve(dest);
+  for(const {path:file} of listWorkspaceFiles(root)){
+    if(!/\.html?$/i.test(file)) continue;
+    const html=fs.readFileSync(path.join(root,file),"utf8");
+    const tags=html.match(/<audio\b[^>]*>/gi)||[];
+    for(const tag of tags){
+      const src=tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1]?.trim();
+      if(!src || /^(?:data:|blob:|https?:|\/\/)/i.test(src)) continue;
+      const clean=src.split(/[?#]/)[0];
+      const abs=clean.startsWith("/")?path.join(root,clean):path.resolve(root,path.dirname(file),clean);
+      const rel=path.relative(root,abs);
+      if(rel && !rel.startsWith("..") && !path.isAbsolute(rel) && fs.existsSync(abs) && fs.statSync(abs).isFile()) return true;
+    }
+  }
+  return false;
+}
+function renderedHasAudio(file){
+  const ffprobeBin=process.env.FFPROBE_PATH||"ffprobe";
+  try{
+    const out=execFileSync(ffprobeBin,["-v","error","-select_streams","a","-show_entries","stream=codec_type","-of","csv=p=0",file],{encoding:"utf8",windowsHide:true});
+    return { probed:true, hasAudio:out.trim().length>0 };
+  }catch(error){
+    console.warn(`  Audio probe skipped (${error.code||error.message}); set FFPROBE_PATH or ensure ffprobe is on PATH`);
+    return { probed:false, hasAudio:null };
+  }
+}
 // A failed render is the model's result, not a harness error: it keeps its source and the
-// error shows in the viewer. The music goes in here so no model has to place it.
+// error shows in the viewer. Default music goes in whenever the trailer has no real audio file.
 function renderTrailer(runDir,test,jobId){
   const source=path.join(runDir,"work"),dest=path.join(runDir,"render"),out=path.join(runDir,"trailer.mp4");
   fs.rmSync(dest,{recursive:true,force:true});fs.rmSync(out,{force:true});
@@ -1161,18 +1190,21 @@ function renderTrailer(runDir,test,jobId){
   const html=fs.readFileSync(entry,"utf8");
   const rootMatch=html.match(/<[a-z]+\b[^>]*\bdata-composition-id\b[^>]*>/i);
   if(!rootMatch) return Promise.resolve({renderError:"index.html has no composition root"});
-  let rooted=html;
-  const hasAudio=listWorkspaceFiles(dest).some(({path:f})=>/\.html?$/i.test(f)&&/<audio\b/i.test(fs.readFileSync(path.join(dest,f),"utf8")));
-  if(test.music && !hasAudio){
-    fs.copyFileSync(path.join(__dirname,"fixtures","v2",test.id,test.music),path.join(dest,"pg-music.mp3"));
-    const dur=Number(rootMatch[0].match(/\bdata-duration\s*=\s*["']?(\d+(?:\.\d+)?)/i)?.[1]);
-    const musicDur=Number.isFinite(dur)&&dur>0?Math.min(45,dur):45;
-    const audio=`<audio id="pg-music" class="clip" src="pg-music.mp3" data-start="0" data-duration="${musicDur}" data-track-index="90" data-volume="1"></audio>`;
-    rooted=html.replace(rootMatch[0],rootMatch[0]+audio);
-  }
-  // Model code runs in a real browser here, so it gets the same no-network policy as the viewer.
   const csp=`<meta http-equiv="Content-Security-Policy" content="${ONESHOT_RENDER_CSP}">`;
   const withCsp=doc=>/<head[^>]*>/i.test(doc)?doc.replace(/<head[^>]*>/i,match=>match+csp):csp+doc;
+  const injectMusic=doc=>{
+    fs.copyFileSync(path.join(__dirname,"fixtures","v2",test.id,test.music),path.join(dest,"pg-music.mp3"));
+    const rm=doc.match(/<[a-z]+\b[^>]*\bdata-composition-id\b[^>]*>/i);
+    const dur=Number(rm?.[0]?.match(/\bdata-duration\s*=\s*["']?(\d+(?:\.\d+)?)/i)?.[1]);
+    const musicDur=Number.isFinite(dur)&&dur>0?Math.min(45,dur):45;
+    const audio=`<audio id="pg-music" class="clip" src="pg-music.mp3" data-start="0" data-duration="${musicDur}" data-track-index="90" data-volume="1"></audio>`;
+    return rm?doc.replace(rm[0],rm[0]+audio):doc;
+  };
+  let rooted=html, musicInjected=false;
+  if(test.music && !hasStaticLocalAudio(dest)){
+    rooted=injectMusic(html);
+    musicInjected=true;
+  }
   fs.writeFileSync(entry,withCsp(rooted));
   // Other pages get it too, or a navigation could leave the policy behind. Files that open
   // with <template> are sub-compositions, which only ever run inside the entry page.
@@ -1183,7 +1215,7 @@ function renderTrailer(runDir,test,jobId){
     if(!/^\s*<template\b/i.test(doc)) fs.writeFileSync(full,withCsp(doc));
   }
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/KEY|TOKEN|SECRET/i.test(name)));
-  return new Promise(resolve=>{
+  const execRender=()=>new Promise(resolve=>{
     const child=spawn("npx",["hyperframes","render",".","-o",JSON.stringify(out),"--fps","30","--quality","standard","--quiet"],{cwd:dest,env,shell:true,windowsHide:true,stdio:["ignore","pipe","pipe"]});
     if(jobId) trackAgentChild(jobId,child);
     let log="";
@@ -1194,8 +1226,20 @@ function renderTrailer(runDir,test,jobId){
     child.on("error",error=>finish({renderError:String(error.message||error)}));
     child.on("close",code=>{
       if(code!==0||!fs.existsSync(out)) return finish({renderError:`Render failed (exit ${code}). ${log.slice(-1200)}`});
-      finish({video:{bytes:fs.statSync(out).size}});
+      finish({ok:true});
     });
+  });
+  return execRender().then(res=>{
+    if(res.renderError) return res;
+    if(test.music && !musicInjected){
+      const probe=renderedHasAudio(out);
+      if(probe.probed && !probe.hasAudio){
+        fs.writeFileSync(entry,withCsp(injectMusic(rooted)));
+        fs.rmSync(out,{force:true});
+        return execRender().then(retry=>retry.renderError?retry:{video:{bytes:fs.statSync(out).size}});
+      }
+    }
+    return {video:{bytes:fs.statSync(out).size}};
   });
 }
 

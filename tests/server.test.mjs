@@ -6,7 +6,8 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, ONESHOT_SYSTEM_PROMPT, ONESHOT_TOOL_SCHEMA, TEST_BY_ID, buildPromptBlueprint } from "../benchmark-config.mjs";
+import { BENCHMARK_VERSION, ONESHOT_SYSTEM_PROMPT, ONESHOT_TOOL_SCHEMA, TRAILER_SYSTEM_PROMPT, TRAILER_TOOL_SCHEMA, TEST_BY_ID, buildPromptBlueprint } from "../benchmark-config.mjs";
+import { bundleWorkspace } from "../oneshot-bundle.mjs";
 
 const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),"model-proving-ground-"));
 const dbPath=path.join(tempDir,"test-results.db");
@@ -167,16 +168,32 @@ test("buildPromptBlueprint is the single source of truth shared with the runner"
   for(const id of Object.keys(TEST_BY_ID)){
     const blueprint=buildPromptBlueprint(id);
     const test=TEST_BY_ID[id];
+    const expectedSys=test.repoPath&&test.render==="hyperframes"?TRAILER_SYSTEM_PROMPT:ONESHOT_SYSTEM_PROMPT;
+    const expectedTools=test.repoPath?TRAILER_TOOL_SCHEMA:ONESHOT_TOOL_SCHEMA;
     assert.equal(test.tier,"oneshot",id);
     assert.equal(blueprint.kind,"oneshot",id);
-    assert.equal(blueprint.system,ONESHOT_SYSTEM_PROMPT,id);
-    assert.deepEqual(blueprint.tools,ONESHOT_TOOL_SCHEMA,id);
-    assert.deepEqual(blueprint.messages[0],{role:"system",content:ONESHOT_SYSTEM_PROMPT},id);
+    assert.equal(blueprint.system,expectedSys,id);
+    assert.deepEqual(blueprint.tools,expectedTools,id);
+    assert.deepEqual(blueprint.messages[0],{role:"system",content:expectedSys},id);
     assert.ok(blueprint.messages[1].content.startsWith(test.prompt),id);
   }
+  assert.ok(buildPromptBlueprint("pengi-trailer").tools.some(t=>t.function.name==="copy_file"));
   // Retired test ids no longer resolve.
   assert.equal(buildPromptBlueprint("fake-bug"),null);
   assert.equal(buildPromptBlueprint("halo"),null);
+});
+
+test("bundleWorkspace with inlineMedia=false leaves binary media links relative",()=>{
+  const dir=fs.mkdtempSync(path.join(tempDir,"bundle-"));
+  fs.mkdirSync(path.join(dir,"assets"));
+  fs.writeFileSync(path.join(dir,"assets","hero.png"),Buffer.from([0x89,0x50,0x4e,0x47]));
+  fs.writeFileSync(path.join(dir,"app.css"),"body{background:url('assets/hero.png')}");
+  fs.writeFileSync(path.join(dir,"index.html"),"<link rel='stylesheet' href='app.css'><img src='assets/hero.png'><audio src='assets/theme.wav'></audio>");
+  const videoHtml=bundleWorkspace(dir,{inlineMedia:false});
+  assert.ok(videoHtml.includes("assets/hero.png"));
+  assert.ok(!videoHtml.includes("data:image/png;base64"));
+  const inlineHtml=bundleWorkspace(dir);
+  assert.ok(inlineHtml.includes("data:image/png;base64"));
 });
 
 test("legacy SQLite rows are idempotently migrated into the model roster and score system",async()=>{

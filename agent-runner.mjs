@@ -16,7 +16,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import https from "https";
 import http from "http";
-import { TEST_BY_ID, ONESHOT_TOOL_SCHEMA, buildPromptBlueprint } from "./benchmark-config.mjs";
+import { TEST_BY_ID, buildPromptBlueprint } from "./benchmark-config.mjs";
 import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -126,8 +126,12 @@ const READ_DIR = (() => {
     process.exit(1);
   }
 })();
-const REPO_SKIP_DIRS = new Set([".git", ".claude", "Intermediate", "DerivedDataCache", "Binaries", "Saved", "node_modules"]);
-const BINARY_EXTS = new Set([".uasset", ".umap", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp", ".wav", ".mp3", ".ogg", ".mp4", ".webm", ".glb", ".gltf", ".fbx", ".obj", ".exe", ".dll", ".pdb", ".lib", ".zip", ".7z", ".woff", ".woff2", ".ttf"]);
+const REPO_SKIP_DIRS = new Set([".git", ".claude", ".codex", ".agents", ".playwright-mcp", "Intermediate", "DerivedDataCache", "Binaries", "Saved", "node_modules"]);
+const BINARY_EXTS = new Set([".uasset", ".umap", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp", ".wav", ".mp3", ".ogg", ".mp4", ".webm", ".mov", ".glb", ".gltf", ".fbx", ".obj", ".exe", ".dll", ".pdb", ".lib", ".zip", ".7z", ".woff", ".woff2", ".ttf", ".otf"]);
+const IMAGE_MIME = { ".png":"image/png", ".jpg":"image/jpeg", ".jpeg":"image/jpeg", ".webp":"image/webp", ".gif":"image/gif" };
+const IMAGE_READ_LIMIT = 4_000_000;
+const COPY_FILE_LIMIT = 50_000_000;
+const SANDBOX_TOTAL_LIMIT = 250_000_000;
 
 function isInsideDir(base, candidate){
   const rel = path.relative(base, candidate);
@@ -185,7 +189,25 @@ function resolveRead(p){
     if(!isInsideDir(SANDBOX_REAL, realTarget)) throw new Error("path escapes sandbox: "+p);
     return { abs: realTarget, inRepo: false };
   }
+  const clean = String(p || "").trim().replace(/\\/g, "/");
+  if(READ_DIR && clean && !clean.startsWith("~") && !path.isAbsolute(clean) && !/^[A-Za-z]:[\\/]/.test(clean)){
+    const candidate = path.resolve(READ_DIR, clean);
+    if(isInsideDir(READ_DIR, candidate) && fs.existsSync(candidate)){
+      const realTarget = fs.realpathSync(candidate);
+      if(!isInsideDir(READ_DIR, realTarget)) throw new Error("path escapes repo: "+p);
+      return { abs: realTarget, inRepo: true };
+    }
+  }
   return { abs, inRepo: false };
+}
+function sandboxTotalBytes(dir = SANDBOX_REAL){
+  let total = 0;
+  for(const entry of fs.readdirSync(dir, { withFileTypes:true })){
+    const full = path.join(dir, entry.name);
+    if(entry.isDirectory()) total += sandboxTotalBytes(full);
+    else if(entry.isFile()) total += fs.statSync(full).size;
+  }
+  return total;
 }
 function isBinaryFile(abs){
   if(BINARY_EXTS.has(path.extname(abs).toLowerCase())) return true;
@@ -218,8 +240,38 @@ const TOOLS = {
     const { abs } = resolveRead(p);
     const st = fs.statSync(abs);
     if(st.isDirectory()) throw new Error("path is a directory; use list_files: "+p);
-    if(isBinaryFile(abs)) return `Binary file (${st.size} bytes); read_file only supports text files.`;
+    const ext = path.extname(abs).toLowerCase();
+    const mime = IMAGE_MIME[ext];
+    if(mime){
+      if(st.size > IMAGE_READ_LIMIT){
+        return `Image ${ext} (${st.size} bytes) exceeds inline preview limit (${IMAGE_READ_LIMIT} bytes).` + (READ_DIR ? " You can still copy it into your project folder with copy_file." : "");
+      }
+      const b64 = fs.readFileSync(abs).toString("base64");
+      return { __image:true, path:p, mime, bytes:st.size, url:`data:${mime};base64,${b64}` };
+    }
+    if(isBinaryFile(abs)){
+      return `Binary ${ext || "file"} (${st.size} bytes); read_file reads text and images only.` + (READ_DIR ? " Use copy_file to copy video, audio, font, or 3D assets into your project folder." : "");
+    }
     return readTextBounded(abs);
+  },
+  copy_file({ from, to }){
+    if(!READ_DIR) throw new Error("copy_file is only available when a repo directory is attached");
+    const { abs } = resolveRead(from);
+    const st = fs.statSync(abs);
+    if(!st.isFile()) throw new Error("source is not a file: "+from);
+    if(st.size > COPY_FILE_LIMIT) throw new Error(`file exceeds asset size limit (${st.size} > ${COPY_FILE_LIMIT} bytes): `+from);
+    const target = safe(to);
+    if(fs.existsSync(target)){
+      const lst = fs.lstatSync(target);
+      if(lst.isSymbolicLink() || lst.isDirectory()) throw new Error("invalid destination: "+to);
+    }
+    const existingBytes = fs.existsSync(target) ? fs.statSync(target).size : 0;
+    if(sandboxTotalBytes() - existingBytes + st.size > SANDBOX_TOTAL_LIMIT){
+      throw new Error(`project folder exceeds ${SANDBOX_TOTAL_LIMIT} byte limit`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive:true });
+    fs.copyFileSync(abs, target);
+    return `copied ${from} to ${to} (${st.size} bytes)`;
   },
   write_file({ path:p, content }){
     if(typeof content!=="string") throw new Error("content must be text");
@@ -242,7 +294,7 @@ const TOOLS = {
 };
 // The tool schema comes from benchmark-config.mjs (single source of truth), so
 // the wire format always matches the blueprint the studio's prompt viewer shows.
-const ACTIVE_TOOLS = ONESHOT_TOOL_SCHEMA;
+const ACTIVE_TOOLS = buildPromptBlueprint(task).tools;
 
 /* ---------------- agent loop ---------------- */
 // The seed messages come from benchmark-config.mjs (buildPromptBlueprint),
@@ -605,7 +657,7 @@ async function main(){
   let wroteOnce = false;   // has the model attempted any write_file yet?
   let liveSteps = 0;       // steps where the model actually responded
 
-  const toolHint = "list_files/read_file/write_file/append_file";
+  const toolHint = ACTIVE_TOOLS.map(t=>t.function.name).filter(n=>n!=="done").join("/");
   while(step < MAX_STEPS && !finished){
     step++;
     let data, msg, emptyRetries=0;
@@ -656,6 +708,7 @@ async function main(){
     idleStall = 0;
 
     let wroteThisStep = false;
+    const pendingImages = [];
     for(const call of calls){
       const name = call.function?.name;
       let args = {};
@@ -678,9 +731,30 @@ async function main(){
       const short = name + " " + JSON.stringify(args).slice(0,80);
       console.log("[step "+step+"] "+short);
 
-      messages.push({ role:"tool", tool_call_id:call.id, content:String(result).slice(0,24000) });
-      if(name === "write_file"){ wroteOnce = true; wroteThisStep = true; }
+      if(result && typeof result === "object" && result.__image){
+        messages.push({
+          role:"tool",
+          tool_call_id:call.id,
+          content:`Loaded image ${result.path} (${result.bytes} bytes). Visual content is attached immediately after this turn's tool responses.`
+        });
+        pendingImages.push(result);
+      }else{
+        messages.push({ role:"tool", tool_call_id:call.id, content:String(result).slice(0,24000) });
+      }
+      if(name === "write_file" || name === "copy_file"){ wroteOnce = true; wroteThisStep = true; }
       if(name === "done"){ finished = true; }
+    }
+    if(pendingImages.length && !finished){
+      messages.push({
+        role:"user",
+        content:[
+          { type:"text", text:"Attached image(s) from read_file for visual inspection:" },
+          ...pendingImages.flatMap(img => [
+            { type:"text", text:img.path },
+            { type:"image_url", image_url:{ url:img.url } }
+          ])
+        ]
+      });
     }
 
     if(wroteThisStep){
@@ -722,7 +796,7 @@ async function main(){
 function finishOneShot(steps, deathStep, finished, providerError){
   const files=listWorkspaceFiles(SANDBOX);
   let html;
-  try{ html=bundleWorkspace(SANDBOX); }
+  try{ html=bundleWorkspace(SANDBOX, { inlineMedia: TEST.outputType !== "video" }); }
   catch(error){
     console.error("MODEL DELIVERED NOTHING: "+error.message);
     console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error:"Model finished without an index.html",steps,finished,usage,files}));
