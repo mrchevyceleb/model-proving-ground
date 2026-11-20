@@ -12,6 +12,7 @@ import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns } from "./benchmark-config.mjs";
 import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
+import { readStudioKeyFile } from "./studio-secrets.mjs";
 import { createTrailerStore } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
@@ -23,7 +24,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -44,7 +45,6 @@ const INSTANCE_ID = randomUUID();
 const HOST_NAME = os.hostname() || "unknown-host";
 
 const DB_PATH = process.env.PG_DB_PATH ? path.resolve(process.env.PG_DB_PATH) : LOCAL_DB_PATH;
-// Cross-machine single-writer coordination is handled by the Supabase lock
 // There is no local file lock and no global writer lock; Supabase coordinates peers.
 function envClampedInt(name, fallback, {min, max}){
   const raw = process.env[name];
@@ -69,28 +69,13 @@ const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b"
 // timeoutMs 0 (no clock) plus a silence watchdog instead.
 const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_000);
 
+const studioKeyFile = readStudioKeyFile(__dirname);
+
 function loadKey(){
   if(process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY.trim();
-  try{
-    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
-    return local.match(/sk-or-[A-Za-z0-9_-]+/)?.[0] || "";
-  }catch{ return ""; }
+  return studioKeyFile.match(/sk-or-[A-Za-z0-9_-]+/)?.[0] || "";
 }
 
-// Key ferry: on a second machine the complete key.local.js arrives via the
-// synced GLOBAL-AGENT-CONFIGS folder. Import it when the repo copy is missing
-// or predates the Supabase sync entries, so start.bat is the only step needed.
-try{
-  const sharedKey = process.platform === "win32"
-    ? "C:\\GLOBAL-AGENT-CONFIGS\\model-proving-ground\\key.local.js"
-    : path.join(os.homedir(), "GLOBAL-AGENT-CONFIGS", "model-proving-ground", "key.local.js");
-  const localKey = path.join(__dirname, "key.local.js");
-  const current = fs.existsSync(localKey) ? fs.readFileSync(localKey, "utf8") : "";
-  if(!current.includes("PG_SUPABASE_URL") && fs.existsSync(sharedKey)){
-    fs.copyFileSync(sharedKey, localKey);
-    console.log("  Imported key.local.js from the synced GLOBAL-AGENT-CONFIGS folder.");
-  }
-}catch{}
 const OPENROUTER_KEY = loadKey();
 
 // Qwen Token Plan (OpenAI-compatible). Used for preview models not yet on OpenRouter
@@ -98,10 +83,7 @@ const OPENROUTER_KEY = loadKey();
 const QWEN_API_BASE = (process.env.QWEN_BASE_URL || "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1").replace(new RegExp("/+$"), "");
 function loadQwenKey(){
   if(process.env.QWEN_API_KEY) return process.env.QWEN_API_KEY.trim();
-  try{
-    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
-    return local.match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0] || "";
-  }catch{ return ""; }
+  return studioKeyFile.match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0] || "";
 }
 const QWEN_KEY = loadQwenKey();
 // Z.ai GLM Coding Plan (OpenAI-compatible passthrough). GLM 5.3 was pulled from
@@ -110,10 +92,7 @@ const ZAI_API_BASE = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/coding/p
 function loadZaiKey(){
   if(process.env.Z_AI_API_KEY) return process.env.Z_AI_API_KEY.trim();
   if(process.env.ZAI_CODING_CN_API_KEY) return process.env.ZAI_CODING_CN_API_KEY.trim();
-  try{
-    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
-    return local.match(/sk-zai-[A-Za-z0-9_.-]+/)?.[0] || "";
-  }catch{ return ""; }
+  return studioKeyFile.match(/sk-zai-[A-Za-z0-9_.-]+/)?.[0] || "";
 }
 const ZAI_KEY = loadZaiKey();
 
@@ -123,10 +102,7 @@ const XAI_API_BASE = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace
 function loadXaiKey(){
   if(process.env.GROK_API_KEY) return process.env.GROK_API_KEY.trim();
   if(process.env.XAI_API_KEY) return process.env.XAI_API_KEY.trim();
-  try{
-    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
-    return local.match(/xai-[A-Za-z0-9_.-]+/)?.[0] || "";
-  }catch{ return ""; }
+  return studioKeyFile.match(/xai-[A-Za-z0-9_.-]+/)?.[0] || "";
 }
 const XAI_KEY = loadXaiKey();
 
@@ -134,10 +110,7 @@ const XAI_KEY = loadXaiKey();
 const STEPFUN_API_BASE = (process.env.STEPFUN_BASE_URL || "https://api.stepfun.ai/v1").replace(new RegExp("/+$"), "");
 function loadStepfunKey(){
   if(process.env.STEPFUN_API_KEY) return process.env.STEPFUN_API_KEY.trim();
-  try{
-    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
-    return local.match(/STEPFUN_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
-  }catch{ return ""; }
+  return studioKeyFile.match(/STEPFUN_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
 }
 const STEPFUN_KEY = loadStepfunKey();
 
@@ -146,10 +119,7 @@ const STEPFUN_KEY = loadStepfunKey();
 const GOOGLE_API_BASE = (process.env.GOOGLE_API_BASE || "https://generativelanguage.googleapis.com/v1beta/openai").replace(new RegExp("/+$"), "");
 function loadGoogleKey(){
   if(process.env.GOOGLE_API_KEY) return process.env.GOOGLE_API_KEY.trim();
-  try{
-    const local = fs.readFileSync(path.join(__dirname, "key.local.js"), "utf8");
-    return local.match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
-  }catch{ return ""; }
+  return studioKeyFile.match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
 }
 const GOOGLE_KEY = loadGoogleKey();
 function providerModelId(model, prov){

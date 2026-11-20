@@ -42,17 +42,15 @@ Requirements:
 
 ### Second machine setup
 
-1. `git pull` in the repo folder.
-2. Double-click **`start.bat`**.
+1. Check out the studio code and install Node 22 or newer.
+2. Configure the studio from the fresh server-side settings. Use a gitignored, owner-only `key.local.js` or set the variables in the studio process.
+3. Double-click **`start.bat`** on Windows or use `npm start`.
 
-That is all. The API keys arrive by themselves: `key.local.js` rides the
-GLOBAL-AGENT-CONFIGS Syncthing share (`model-proving-ground\key.local.js`),
-and both `start.bat` and the server import it automatically when the repo
-copy is missing or outdated. Node 22+ is the only prerequisite.
+See the [rebuild runbook](docs/deployment-maintenance.md) for credentials and first sync.
 
 ### Shared results (Supabase sync)
 
-The studio keeps results in the repo-local `results.db` and mirrors them to Supabase (dedicated proving-ground project `ajtouzgszdhjkppmialm`, `mpg_rows` table). Sync is peer-to-peer with per-row last-write-wins and a monotonic logical clock - there is no single-writer lock, so every machine can run the studio and edits converge:
+The studio keeps results in the repo-local `results.db` and mirrors them to the configured Supabase project (`mpg_rows` table). Sync is peer-to-peer with per-row last-write-wins and a monotonic logical clock - there is no single-writer lock, so every machine can run the studio and edits converge:
 
 - **Boot:** merges the canonical remote rows into the local DB.
 - **Live:** pushes local state on a short interval (`PG_SYNC_PUSH_MS`) and pulls remote changes.
@@ -63,7 +61,7 @@ Config (server-side only, never served to the browser):
 
 - `PG_SUPABASE_URL` + `PG_SUPABASE_KEY` env vars, or the `PG_SUPABASE_URL` / `PG_SUPABASE_KEY` entries in the gitignored `key.local.js`
 - `PG_SUPABASE_SYNC=0` disables sync entirely
-- `PG_DB_PATH` always isolates a DB and disables sync (tests, side runs)
+- `PG_DB_PATH` selects a separate SQLite file and disables sync by default. Set `PG_SYNC_FORCE=1` for an isolated peer that intentionally uses the configured Supabase project.
 
 If port 8777 belongs to another app or data directory, the launcher reports it and leaves that process alone. Do not use broad Node process kills or old serial/parallel launch scripts.
 

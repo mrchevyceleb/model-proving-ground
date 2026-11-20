@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Supabase-backed MULTI-WRITER shared state for the proving ground studio.
 // Local SQLite stays the fast working store; Supabase Postgres (mpg_rows) is the
 // canonical shared state so the same models/scores/artifacts follow Matt across
@@ -47,8 +48,7 @@
 //    collisions need two machines to create a NEW row in the same ~sync window
 //    without having pulled each other's id. A global id (UUID/sequence) is a
 //    larger separate migration.
-import fs from "fs";
-import path from "path";
+import { readStudioKeyFile, supabaseAdminHeaders } from "./studio-secrets.mjs";
 
 const STORES = ["models", "results", "jobs", "job_items"];
 const PUSH_EVERY_MS = Math.max(10_000, Number(process.env.PG_SYNC_PUSH_MS || 20_000));
@@ -56,19 +56,38 @@ const PAGE = 1000;
 // Sub-second millisecond wall clock in SQL (SQLite 3.42+ supports 'subsec').
 const SQL_NOW_MS = `CAST(strftime('%s','now','subsec') AS REAL)*1000`;
 
-function fromKeyFile(rootDir, name){
-  try{
-    const text = fs.readFileSync(path.join(rootDir, "key.local.js"), "utf8");
-    const m = text.match(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + String.raw`\s*=\s*"([^"]+)"`));
-    return m?.[1] || "";
-  }catch{ return ""; }
+const FROZEN_PROJECT_HOST_HASH = "942e8796a5383e5c3a2c8db9a80611bf80a9b6877dbcaf914cc4c238e2444844";
+
+function fromKeyFile(text, name){
+  const assignment = String.raw`^\s*(?:(?:export\s+)?(?:const|let|var)\s+)?${name}\s*=\s*"([^"\r\n]+)"`;
+  return text.match(new RegExp(assignment, "m"))?.[1] || "";
 }
 
 export function loadSupabaseConfig(rootDir){
-  const url = (process.env.PG_SUPABASE_URL || fromKeyFile(rootDir, "PG_SUPABASE_URL")).trim();
-  const key = (process.env.PG_SUPABASE_KEY || process.env.PG_SUPABASE_SERVICE_KEY || fromKeyFile(rootDir, "PG_SUPABASE_KEY")).trim();
+  let url = process.env.PG_SUPABASE_URL?.trim();
+  let key = (process.env.PG_SUPABASE_KEY || process.env.PG_SUPABASE_SERVICE_KEY)?.trim();
+  if (url || key) {
+    if (!url || !key) throw new Error("Set both PG_SUPABASE_URL and PG_SUPABASE_KEY in the studio environment");
+  } else {
+    const local = readStudioKeyFile(rootDir).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    url = fromKeyFile(local, "PG_SUPABASE_URL").trim();
+    key = fromKeyFile(local, "PG_SUPABASE_KEY").trim();
+    if (!url && !key && /\bPG_SUPABASE_(?:URL|KEY)\b/.test(local)) {
+      throw new Error("Use top-level double-quoted PG_SUPABASE_URL and PG_SUPABASE_KEY assignments in key.local.js");
+    }
+    if (Boolean(url) !== Boolean(key)) throw new Error("Set both PG_SUPABASE_URL and PG_SUPABASE_KEY in key.local.js");
+  }
   if(!url || !key) return null;
-  return { base: url.replace(/\/+$/, "") + "/rest/v1", key };
+  const endpoint = URL.canParse(url) ? new URL(url) : null;
+  const loopback = endpoint && ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
+  if (!endpoint || (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && loopback)) ||
+    endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error("PG_SUPABASE_URL must use HTTPS outside loopback");
+  }
+  if(createHash("sha256").update(endpoint.hostname.replace(/\.$/, "")).digest("hex") === FROZEN_PROJECT_HOST_HASH){
+    throw new Error("The frozen Supabase project cannot be used by the studio");
+  }
+  return { base: endpoint.href.replace(/\/+$/, "") + "/rest/v1", key };
 }
 
 function quoteIdent(name){ return '"' + String(name).replace(/"/g, '""') + '"'; }
@@ -120,8 +139,7 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
   }
 
   const headers = {
-    apikey: cfg.key,
-    Authorization: `Bearer ${cfg.key}`,
+    ...supabaseAdminHeaders(cfg.key),
     "Content-Type": "application/json"
   };
   const state = { enabled:true, lastPullAt:null, lastPushAt:null, lastError:null, pulled:null, pushed:null };
@@ -135,13 +153,14 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
   async function rest(route, { method = "GET", body, prefer } = {}){
     const response = await fetch(`${cfg.base}/${route}`, {
       method,
+      redirect: "error",
       headers: { ...headers, ...(prefer ? { Prefer: prefer } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(20_000)
     });
     if(!response.ok){
-      const detail = (await response.text()).slice(0, 300);
-      throw new Error(`Supabase ${method} ${route.split("?")[0]} HTTP ${response.status}: ${detail}`);
+      await response.body?.cancel();
+      throw new Error(`Supabase ${method} ${route.split("?")[0]} HTTP ${response.status}`);
     }
     const text = await response.text();
     return text ? JSON.parse(text) : null;

@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { supabaseAdminHeaders } from "./studio-secrets.mjs";
 
 const BUCKET="mpg-trailers";
 const CHUNK_BYTES=8*1024*1024;
@@ -10,13 +11,13 @@ const MAX_BYTES=1024*1024*1024;
 
 export function createTrailerStore({config,fetchImpl=fetch}={}){
   const base=config?.base.replace(/\/rest\/v1$/,"/storage/v1");
-  const headers=config?{apikey:config.key,Authorization:`Bearer ${config.key}`} : {};
+  const headers=config ? supabaseAdminHeaders(config.key) : {};
   const downloads=new Map();
   let bucketReady=false;
   async function request(route,options={}){
     for(let attempt=0;;attempt++){
       try{
-        const response=await fetchImpl(`${base}/${route}`,{...options,headers:{...headers,...options.headers},signal:AbortSignal.timeout(60_000)});
+        const response=await fetchImpl(`${base}/${route}`,{...options,redirect:"error",headers:{...headers,...options.headers},signal:AbortSignal.timeout(60_000)});
         if(response.status>=500&&attempt<2){await response.body?.cancel();continue}
         return response;
       }catch(error){if(attempt>=2)throw new Error("Shared video storage could not be reached",{cause:error})}

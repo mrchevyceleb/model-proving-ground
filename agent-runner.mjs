@@ -18,16 +18,13 @@ import https from "https";
 import http from "http";
 import { TEST_BY_ID, buildPromptBlueprint } from "./benchmark-config.mjs";
 import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
-
+import { readStudioKeyFile } from "./studio-secrets.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
-let KEY = process.env.OPENROUTER_API_KEY;
-// Fall back to the baked local key file (same one tester.html uses).
-if(!KEY){
-  try{ const m = fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/sk-or-[A-Za-z0-9_-]+/); if(m) KEY = m[0]; }catch(e){}
-}
-// Qwen Token Plan key (sk-sp-...) for preview models not on OpenRouter yet.
-const QWEN_KEY = process.env.QWEN_API_KEY || (()=>{ try{ return fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0]||""; }catch{ return ""; } })();
+const localKey = readStudioKeyFile(__dirname);
+const KEY = process.env.OPENROUTER_API_KEY || localKey.match(/sk-or-[A-Za-z0-9_-]+/)?.[0] || "";
+// Qwen Token Plan key for preview models not on OpenRouter yet.
+const QWEN_KEY = process.env.QWEN_API_KEY || localKey.match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0] || "";
 
 
 /* ---------------- args ---------------- */
@@ -56,7 +53,7 @@ let isMoonshotSource = SOURCE === "moonshot";
 let moonshotMode = isMoonshotSource || isMoonshotEndpoint();
 const ZAI_KEY = process.env.Z_AI_API_KEY || process.env.ZAI_CODING_CN_API_KEY || "";
 const XAI_KEY = process.env.GROK_API_KEY || process.env.XAI_API_KEY || "";
-const GOOGLE_KEY = process.env.GOOGLE_API_KEY || (()=>{ try{ return fs.readFileSync(path.join(__dirname,"key.local.js"),"utf8").match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1]||""; }catch{ return ""; } })();
+const GOOGLE_KEY = process.env.GOOGLE_API_KEY || localKey.match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
 const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
 // bearer token, even when reached over a LAN or Docker hostname.
