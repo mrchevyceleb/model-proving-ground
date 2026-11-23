@@ -534,7 +534,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
       </div>
     </div>
     <div class="model-list" id="modelList"></div>
-    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking OpenRouter</span></div><div class="sidebar-tip">Drag models to reorder. Tag specimens with open/closed/frontier/local (or your own tags) and filter the roster. Mark two or more for a direct comparison.</div></div>
+    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking keys</span></div><div class="sidebar-tip">Drag models to reorder. Tag specimens with open/closed/frontier/local (or your own tags) and filter the roster. Mark two or more for a direct comparison.</div></div>
   </aside>
   <main class="main">
     <header class="topbar">
@@ -1015,6 +1015,16 @@ function currentTestResult(modelId,test){
 }
 function seasonLabel(){return String(state.config?.version||"season").replace(/^season-/i,"Season ");}
 function activeModel(){return modelById(state.activeModelId)}
+// The sidebar key line names the provider of the selected model, so the missing key is the one Matt is told to add.
+// LM Studio and manual models have no key of their own, so they name OpenRouter, the default hosted route.
+function renderKeyState(){
+  const providers=state.config.providers??{};
+  const ready=Object.values(providers).filter(provider=>provider.configured).map(provider=>provider.label);
+  const model=activeModel();
+  const provider=Object.hasOwn(providers,model?.source)?providers[model.source]:providers.openrouter;
+  $("keyDot").classList.toggle("ready",ready.length>0);
+  $("keyState").textContent=ready.length?`${ready.join(" + ")} secured · LM Studio on demand`:`LM Studio ready · add the ${provider?.label??"OpenRouter"} key for hosted models`;
+}
 const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max"};
 function normalizeReasoningLevel(level){
   if(level==null||level==="")return null;
@@ -1053,7 +1063,7 @@ function setView(view){
   $("viewEyebrow").textContent=headings[view][0];$("viewTitle").textContent=headings[view][1];
   render();document.body.classList.remove("sidebar-open");
 }
-function render(){renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus();updateCompareNav()}
+function render(){renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus();renderKeyState();updateCompareNav()}
 function updateCompareNav(){
   const n=state.compareIds.length,badge=$("navCompareCount"),clear=$("navCompareClear");
   if(badge){badge.textContent=n;badge.hidden=n===0}
@@ -2307,8 +2317,6 @@ async function init(){
       }).catch(()=>{});
     }
     if(!state.activeModelId&&state.models.length)state.activeModelId=state.models[0].id;
-    const hostedReady=Object.values(state.config.providers??{}).filter(provider=>provider.configured).map(provider=>provider.label);
-    $("keyDot").classList.toggle("ready",hostedReady.length>0);$("keyState").textContent=hostedReady.length?`${hostedReady.join(" + ")} secured · LM Studio on demand`:"LM Studio ready · add an OpenRouter key for hosted models";
     const phrases=state.config.tests.map(test=>`<b>${String(test.order).padStart(2,"0")}</b>${escapeHtml(test.name)} · ${escapeHtml(test.measures)}`).join(" &nbsp;&nbsp; ");$("tickerTrack").innerHTML=phrases+" &nbsp;&nbsp; "+phrases;
     setView(state.view);schedulePoll();
   // Keep the roster honest in a tab that stays open: cheap status poll plus a
