@@ -1475,10 +1475,14 @@ function renderTestCard(model,test){
   </article>`;
 }
 function bindCommon(root){root.querySelectorAll("[data-open-catalog]").forEach(button=>button.addEventListener("click",openCatalog))}
-function canRunModel(model){return model&&model.source!=="manual"&&(model.source==="lm-studio"||Boolean(state.config.keyConfigured))}
+// A model can run when its own provider has a key. Unknown sources route to OpenRouter, the same as the server.
+function canRunModel(model){
+  if(!model||model.source==="manual") return false;
+  if(model.source==="lm-studio") return true;
+  return Boolean((state.config.providers?.[model.source]||state.config.providers?.openrouter)?.configured);
+}
 async function runBenchmarks(modelIds,testIds,options={}){
-  const unavailable=modelIds.map(modelById).find(model=>!canRunModel(model));
-  if(unavailable){toast("OpenRouter key is not configured for this model");return}
+  // The server names the missing provider and its key in its reply, and api() shows that message in the toast.
   const payload={modelIds,testIds};
   // Optional one-off thinking override for this job only. Empty string means "default thinking".
   if(options.reasoningLevel!==undefined) payload.reasoningLevel=options.reasoningLevel;
@@ -2301,7 +2305,7 @@ async function init(){
       }).catch(()=>{});
     }
     if(!state.activeModelId&&state.models.length)state.activeModelId=state.models[0].id;
-    $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio local ready · OpenRouter key missing";
+    $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio ready · add an OpenRouter key for hosted models";
     const phrases=state.config.tests.map(test=>`<b>${String(test.order).padStart(2,"0")}</b>${escapeHtml(test.name)} · ${escapeHtml(test.measures)}`).join(" &nbsp;&nbsp; ");$("tickerTrack").innerHTML=phrases+" &nbsp;&nbsp; "+phrases;
     setView(state.view);schedulePoll();
   // Keep the roster honest in a tab that stays open: cheap status poll plus a

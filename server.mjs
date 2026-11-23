@@ -138,14 +138,28 @@ function providerModelId(model, prov){
 //   thinking- "openrouter" (reasoning:{effort}) | "qwen" (enable_thinking) | null
 function providerFor(source){
   const s = String(source || "openrouter");
-  if(s === "lm-studio") return { id:"lm-studio", label:"LM Studio", base:LM_STUDIO_API, key:"", usage:false, thinking:null };
-  if(s === "qwen")      return { id:"qwen", label:"Qwen Token Plan", base:QWEN_API_BASE, key:QWEN_KEY, usage:true, thinking:"qwen" };
-  if(s === "zai")       return { id:"zai", label:"Z.ai Coding Plan", base:ZAI_API_BASE, key:ZAI_KEY, usage:true, thinking:null };
-  if(s === "xai")       return { id:"xai", label:"xAI", base:XAI_API_BASE, key:XAI_KEY, usage:true, thinking:"xai" };
-  if(s === "stepfun")   return { id:"stepfun", label:"StepFun", base:STEPFUN_API_BASE, key:STEPFUN_KEY, usage:true, thinking:null };
+  if(s === "lm-studio") return { id:"lm-studio", label:"LM Studio", base:LM_STUDIO_API, key:"", keyEnv:"", usage:false, thinking:null };
+  if(s === "qwen")      return { id:"qwen", label:"Qwen Token Plan", base:QWEN_API_BASE, key:QWEN_KEY, keyEnv:"QWEN_API_KEY", usage:true, thinking:"qwen" };
+  if(s === "zai")       return { id:"zai", label:"Z.ai Coding Plan", base:ZAI_API_BASE, key:ZAI_KEY, keyEnv:"Z_AI_API_KEY", usage:true, thinking:null };
+  if(s === "xai")       return { id:"xai", label:"xAI", base:XAI_API_BASE, key:XAI_KEY, keyEnv:"GROK_API_KEY", usage:true, thinking:"xai" };
+  if(s === "stepfun")   return { id:"stepfun", label:"StepFun", base:STEPFUN_API_BASE, key:STEPFUN_KEY, keyEnv:"STEPFUN_API_KEY", usage:true, thinking:null };
   // thinking:"xai" emits reasoning_effort with xhigh->high, which is exactly Google's dial (none|minimal|low|medium|high).
-  if(s === "google")    return { id:"google", label:"Google AI", base:GOOGLE_API_BASE, key:GOOGLE_KEY, usage:true, thinking:"xai" };
-  return { id:"openrouter", label:"OpenRouter", base:OPENROUTER_API, key:OPENROUTER_KEY, usage:true, thinking:"openrouter" };
+  if(s === "google")    return { id:"google", label:"Google AI", base:GOOGLE_API_BASE, key:GOOGLE_KEY, keyEnv:"GOOGLE_API_KEY", usage:true, thinking:"xai" };
+  return { id:"openrouter", label:"OpenRouter", base:OPENROUTER_API, key:OPENROUTER_KEY, keyEnv:"OPENROUTER_API_KEY", usage:true, thinking:"openrouter" };
+}
+// Each hosted provider has its own key. The sidebar gates every model on its own provider, so a missing Z.ai key
+// never blocks OpenRouter models and a missing OpenRouter key never blocks Z.ai ones.
+const HOSTED_SOURCES = ["openrouter", "qwen", "zai", "xai", "stepfun", "google"];
+function providerReadiness(){
+  return Object.fromEntries(HOSTED_SOURCES.map(source => {
+    const prov = providerFor(source);
+    return [prov.id, { label:prov.label, keyEnv:prov.keyEnv, configured:Boolean(prov.key) }];
+  }));
+}
+function missingKeyMessage(providers){
+  const names = providers.map(prov => prov.label).join(" and ");
+  const vars = providers.map(prov => prov.keyEnv).join(" and ");
+  return `${names} ${providers.length === 1 ? "needs its key" : "need their keys"} before these models can run. Add ${vars} to the studio's environment and restart the studio. After that they're good to go.`;
 }
 
 const db = new DatabaseSync(DB_PATH);
@@ -1365,7 +1379,7 @@ async function handleApi(req,res,url){
       });
     }
     if(req.method==="GET" && pathname==="/api/config"){
-      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), autoSync:catalogSyncSnapshot(), staleSources:staleSources() });
+      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), providers:providerReadiness(), autoSync:catalogSyncSnapshot(), staleSources:staleSources() });
     }
     if(req.method==="GET" && pathname==="/api/tests/prompts"){
       // Operator-only (loopback server). Returns the EXACT messages + params the
@@ -1763,8 +1777,8 @@ async function handleApi(req,res,url){
       const models=modelIds.map(getModel).filter(Boolean);
       if(!models.length || models.length!==modelIds.length) return sendJson(res,400,{ error:"Select a valid model" });
       if(models.some(model=>model.source==="manual")) return sendJson(res,400,{ error:"Manual models can't be auto-run. Use Document result instead." });
-      const missingProviders=[...new Set(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&!prov.key).map(prov=>prov.label))];
-      if(missingProviders.length) return sendJson(res,503,{ error:`${missingProviders.join(", ")} key is not configured` });
+      const missingProviders=[...new Map(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&!prov.key).map(prov=>[prov.id,prov])).values()];
+      if(missingProviders.length) return sendJson(res,503,{ error:missingKeyMessage(missingProviders) });
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : TESTS.map(test=>test.id);
       const tests=requested.map(id=>TEST_BY_ID[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
