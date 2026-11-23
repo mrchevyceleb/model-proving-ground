@@ -1015,15 +1015,15 @@ function currentTestResult(modelId,test){
 }
 function seasonLabel(){return String(state.config?.version||"season").replace(/^season-/i,"Season ");}
 function activeModel(){return modelById(state.activeModelId)}
-// The sidebar key line names the provider of the selected model, so the missing key is the one Matt is told to add.
-// LM Studio and manual models have no key of their own, so they name OpenRouter, the default hosted route.
+// The sidebar key line follows the selected model: a hosted model whose own key is missing names its provider and env var.
+// LM Studio and manual models have no key of their own, so with no keys at all the line falls back to the OpenRouter default.
 function renderKeyState(){
   const providers=state.config.providers??{};
   const ready=Object.values(providers).filter(provider=>provider.configured).map(provider=>provider.label);
-  const model=activeModel();
-  const provider=Object.hasOwn(providers,model?.source)?providers[model.source]:providers.openrouter;
-  $("keyDot").classList.toggle("ready",ready.length>0);
-  $("keyState").textContent=ready.length?`${ready.join(" + ")} secured · LM Studio on demand`:`LM Studio ready · add the ${provider?.label??"OpenRouter"} key for hosted models`;
+  const selected=Object.hasOwn(providers,activeModel()?.source)?providers[activeModel().source]:null;
+  const missing=Boolean(selected&&!selected.configured);
+  $("keyDot").classList.toggle("ready",ready.length>0&&!missing);
+  $("keyState").textContent=missing?`${selected.label} needs ${selected.keyEnv} to run`:ready.length?`${ready.join(" + ")} secured · LM Studio on demand`:"LM Studio ready · add the OpenRouter key for hosted models";
 }
 const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max"};
 function normalizeReasoningLevel(level){
