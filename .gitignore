@@ -21,6 +21,7 @@ test-results/
 
 # Rendered secret env files (deploy/secrets/secrets-sync.sh output; templates end in .example)
 deploy/**/*.env
+**/.secrets-sync.*
 
 # Local Supabase CLI project link state
 /supabase/.temp/
