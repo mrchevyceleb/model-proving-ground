@@ -19,6 +19,9 @@ _server.mjs
 node_modules/
 test-results/
 
+# Rendered secret env files (deploy/secrets/secrets-sync.sh output; templates end in .example)
+deploy/**/*.env
+
 # Local Supabase CLI project link state
 /supabase/.temp/
 /supabase/.branches/
