@@ -159,7 +159,9 @@ function providerReadiness(){
 function missingKeyMessage(providers){
   const names = providers.map(prov => prov.label).join(" and ");
   const vars = providers.map(prov => prov.keyEnv).join(" and ");
-  return `${names} ${providers.length === 1 ? "needs its key" : "need their keys"} before these models can run. Add ${vars} to the studio's environment and restart the studio. After that they're good to go.`;
+  return providers.length === 1
+    ? `${names} is waiting on its key. Add ${vars} to the studio's environment, restart the studio, and you're set.`
+    : `${names} are waiting on their keys. Add ${vars} to the studio's environment, restart the studio, and you're set.`;
 }
 
 const db = new DatabaseSync(DB_PATH);
