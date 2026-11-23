@@ -19,8 +19,15 @@ _server.mjs
 node_modules/
 test-results/
 
-# Local Supabase CLI scratch (project link state, not migrations/functions)
-supabase/
+# Rendered secret env files (deploy/secrets/secrets-sync.sh output; templates end in .example)
+deploy/**/*.env
+**/.secrets-sync.*
+
+# Local Supabase CLI project link state
+/supabase/.temp/
+/supabase/.branches/
+/supabase/.env*
+/supabase/functions/**/.env*
 
 # Pi subagent artifacts
 .pi-subagents/

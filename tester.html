@@ -122,6 +122,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .empty-roster b{color:var(--ink)}
 .sidebar-foot{border-top:1px solid var(--line);padding:14px 16px 17px;background:#0f0e15}
 .key-state{display:flex;gap:9px;align-items:center;font:10px var(--mono);color:var(--muted)}
+.key-state span{text-wrap:balance}
 .key-dot{width:8px;height:8px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 4px rgba(255,108,108,.08)}
 .key-dot.ready{background:var(--good);box-shadow:0 0 0 4px rgba(107,220,139,.08)}
 .sidebar-tip{font-size:10px;color:var(--dim);margin-top:9px;line-height:1.4}
@@ -444,7 +445,7 @@ video[data-trailer][hidden]{display:none}
 .rerun-row .secondary-btn{width:100%}
 @media(max-width:1100px){.rerun-row{grid-template-columns:1fr}}
 .result-meta{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:15px}.result-meta div{background:#111017;border-radius:8px;padding:8px}.result-meta span{display:block;font:8px var(--mono);color:var(--muted);text-transform:uppercase}.result-meta b{display:block;font:10px var(--mono);margin-top:4px;overflow:hidden;text-overflow:ellipsis}
-.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);z-index:120;background:var(--ink);color:#111018;border-radius:999px;padding:11px 17px;font-size:11px;font-weight:750;opacity:0;pointer-events:none;transition:.22s ease;box-shadow:var(--shadow)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);z-index:120;width:max-content;max-width:min(460px,calc(100vw - 32px));background:var(--ink);color:#111018;border-radius:20px;padding:11px 18px;font-size:11px;font-weight:750;line-height:1.45;text-align:center;opacity:0;pointer-events:none;transition:.22s ease;box-shadow:var(--shadow)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 /* prompt blueprint viewer */
 .prompt-modal{width:min(920px,97vw);height:min(840px,94vh)}
@@ -534,7 +535,7 @@ body.presenting .compare-overview{grid-template-columns:420px 1fr}
       </div>
     </div>
     <div class="model-list" id="modelList"></div>
-    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking OpenRouter</span></div><div class="sidebar-tip">Drag models to reorder. Tag specimens with open/closed/frontier/local (or your own tags) and filter the roster. Mark two or more for a direct comparison.</div></div>
+    <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">checking keys</span></div><div class="sidebar-tip">Drag models to reorder. Tag specimens with open/closed/frontier/local (or your own tags) and filter the roster. Mark two or more for a direct comparison.</div></div>
   </aside>
   <main class="main">
     <header class="topbar">
@@ -800,7 +801,7 @@ function usageChip(resultOrResults,{compact=true}={}){
   return`<span class="usage-chip" title="${escapeHtml(title)}"><b>${formatTok(u.prompt)}</b> in · <b>${formatTok(u.completion)}</b> out${tps}${costPart}${multi?` · ${u.runs}×`:""}</span>`;
 }
 const api=async(path,options={})=>{const response=await fetch(path,{headers:{"Content-Type":"application/json",...(options.headers||{})},...options});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);return data};
-function toast(message){const element=$("toast");element.textContent=message;element.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>element.classList.remove("show"),2200)}
+function toast(message){const element=$("toast");element.textContent=message;element.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>element.classList.remove("show"),Math.min(7000,Math.max(2200,String(message).length*40)))}
 function testById(id){return state.config?.tests.find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
 function resultsFor(modelId,testId){return state.results.filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId)}
@@ -1015,6 +1016,16 @@ function currentTestResult(modelId,test){
 }
 function seasonLabel(){return String(state.config?.version||"season").replace(/^season-/i,"Season ");}
 function activeModel(){return modelById(state.activeModelId)}
+// The sidebar key line follows the selected model: a hosted model whose own key is missing names its provider and env var.
+// LM Studio and manual models have no key of their own, so with no keys at all the line falls back to the OpenRouter default.
+function renderKeyState(){
+  const providers=state.config.providers??{};
+  const ready=Object.values(providers).filter(provider=>provider.configured).map(provider=>provider.label);
+  const selected=Object.hasOwn(providers,activeModel()?.source)?providers[activeModel().source]:null;
+  const missing=Boolean(selected&&!selected.configured);
+  $("keyDot").classList.toggle("ready",ready.length>0&&!missing);
+  $("keyState").textContent=missing?`${selected.label} needs ${selected.keyEnv} to run`:ready.length?`${ready.join(" + ")} secured · LM Studio on demand`:"LM Studio ready · add the OpenRouter key for hosted models";
+}
 const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max"};
 function normalizeReasoningLevel(level){
   if(level==null||level==="")return null;
@@ -1053,7 +1064,7 @@ function setView(view){
   $("viewEyebrow").textContent=headings[view][0];$("viewTitle").textContent=headings[view][1];
   render();document.body.classList.remove("sidebar-open");
 }
-function render(){renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus();updateCompareNav()}
+function render(){renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus();renderKeyState();updateCompareNav()}
 function updateCompareNav(){
   const n=state.compareIds.length,badge=$("navCompareCount"),clear=$("navCompareClear");
   if(badge){badge.textContent=n;badge.hidden=n===0}
@@ -1403,7 +1414,7 @@ function renderWorkbench(){
   root.innerHTML=`
     <div class="job-banner ${activeJob?"":"hidden"}"><div class="job-spinner"></div><div class="job-copy"><b>${activeJob?escapeHtml(activeJob.status==="cancelling"?"Cancelling safely":activeJob.current?.phase||"Queued for benchmark"):""}</b><div>${activeJob?escapeHtml((activeJob.current?.model||model.display_name)+" · "+(activeJob.current?.test||"waiting for runner")):""}</div></div><div class="job-count">${activeJob?activeJob.done+" / "+activeJob.total:""}</div>${activeJob?`<button class="job-cancel" data-cancel-job="${activeJob.id}">Cancel queue</button>`:""}</div>
     <div class="model-hero" style="--model-color:${escapeHtml(model.color)}">
-      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · ${escapeHtml(seasonLabel())} · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-price"><span class="hero-price-label">published price</span>${pricingRef(model)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${escapeHtml(primaryLabel)}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
+      <article class="hero-card"><div class="hero-copy"><div class="provider">${model.source==="lm-studio"?"LM STUDIO LOCAL":model.source==="manual"?"MANUAL ENTRY":escapeHtml(model.provider)} specimen · ${escapeHtml(seasonLabel())} · thinking ${escapeHtml(reasoningShort(modelReasoningLevel(model)))}</div><h2>${escapeHtml(model.display_name)}</h2><div class="model-slug">${escapeHtml(model.openrouter_id)} ${thinkingBadge(modelReasoningLevel(model))}</div><div class="hero-price"><span class="hero-price-label">published price</span>${pricingRef(model)}</div><div class="hero-actions"><button class="primary-btn" data-run-suite ${activeJob?"disabled":""}>${escapeHtml(primaryLabel)}</button><button class="secondary-btn" data-document-result title="Document a result you ran yourself">✎ Document</button><button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Add to comparison"}</button>${model.source!=="manual"?`<select class="reasoning-select" data-reasoning-model="${model.id}" title="Reasoning effort level sent to the API">
   <option value="" ${!model.reasoning_level?"selected":""}>Default thinking</option>
   <option value="none" ${model.reasoning_level==="none"?"selected":""}>No reasoning</option>
   <option value="minimal" ${model.reasoning_level==="minimal"?"selected":""}>Minimal</option>
@@ -1475,10 +1486,16 @@ function renderTestCard(model,test){
   </article>`;
 }
 function bindCommon(root){root.querySelectorAll("[data-open-catalog]").forEach(button=>button.addEventListener("click",openCatalog))}
-function canRunModel(model){return model&&model.source!=="manual"&&(model.source==="lm-studio"||Boolean(state.config.keyConfigured))}
+// A model can run when its own provider has a key. Unknown sources route to OpenRouter, the same as the server.
+function canRunModel(model){
+  if(!model||model.source==="manual") return false;
+  if(model.source==="lm-studio") return true;
+  const providers=state.config.providers??{};
+  const provider=Object.hasOwn(providers,model.source)?providers[model.source]:providers.openrouter;
+  return Boolean(provider?.configured);
+}
 async function runBenchmarks(modelIds,testIds,options={}){
-  const unavailable=modelIds.map(modelById).find(model=>!canRunModel(model));
-  if(unavailable){toast("OpenRouter key is not configured for this model");return}
+  // The server names the missing provider and its key in its reply, and api() shows that message in the toast.
   const payload={modelIds,testIds};
   // Optional one-off thinking override for this job only. Empty string means "default thinking".
   if(options.reasoningLevel!==undefined) payload.reasoningLevel=options.reasoningLevel;
@@ -2301,7 +2318,6 @@ async function init(){
       }).catch(()=>{});
     }
     if(!state.activeModelId&&state.models.length)state.activeModelId=state.models[0].id;
-    $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio local ready · OpenRouter key missing";
     const phrases=state.config.tests.map(test=>`<b>${String(test.order).padStart(2,"0")}</b>${escapeHtml(test.name)} · ${escapeHtml(test.measures)}`).join(" &nbsp;&nbsp; ");$("tickerTrack").innerHTML=phrases+" &nbsp;&nbsp; "+phrases;
     setView(state.view);schedulePoll();
   // Keep the roster honest in a tab that stays open: cheap status poll plus a

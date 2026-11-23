@@ -2,13 +2,13 @@
   "name": "model-proving-ground",
   "version": "1.0.0",
   "private": true,
-  "description": "Stone Labs Proving Ground · local, repeatable AI model benchmark studio",
+  "description": "Stone Labs Proving Ground \u00b7 local, repeatable AI model benchmark studio",
   "type": "module",
   "scripts": {
     "start": "node --experimental-sqlite server.mjs",
     "test": "node --experimental-sqlite --test tests/*.test.mjs",
     "test:ui": "playwright test",
-    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check benchmark-config.mjs && node --check oneshot-bundle.mjs && node --check oneshot-cli.mjs && node --check oneshot-routing.mjs && node --check supabase-sync.mjs && node --check trailer-store.mjs"
+    "check": "node --check server.mjs && node --check agent-runner.mjs && node --check benchmark-config.mjs && node --check oneshot-bundle.mjs && node --check oneshot-cli.mjs && node --check oneshot-routing.mjs && node --check supabase-sync.mjs && node --check trailer-store.mjs && node --check studio-secrets.mjs && node --check scripts/deployment-maintenance/common.mjs && node --check scripts/deployment-maintenance/snapshot.mjs && node --check scripts/deployment-maintenance/database.mjs && node --check scripts/deployment-maintenance/rebuild.mjs && node --check scripts/deployment-maintenance/smoke-studio.mjs"
   },
   "engines": {
     "node": ">=22"
