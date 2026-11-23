@@ -91,7 +91,6 @@ const QWEN_KEY = loadQwenKey();
 const ZAI_API_BASE = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/coding/paas/v4").replace(new RegExp("/+$"), "");
 function loadZaiKey(){
   if(process.env.Z_AI_API_KEY) return process.env.Z_AI_API_KEY.trim();
-  if(process.env.ZAI_CODING_CN_API_KEY) return process.env.ZAI_CODING_CN_API_KEY.trim();
   return studioKeyFile.match(/sk-zai-[A-Za-z0-9_.-]+/)?.[0] || "";
 }
 const ZAI_KEY = loadZaiKey();
@@ -101,7 +100,6 @@ const ZAI_KEY = loadZaiKey();
 const XAI_API_BASE = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(new RegExp("/+$"), "");
 function loadXaiKey(){
   if(process.env.GROK_API_KEY) return process.env.GROK_API_KEY.trim();
-  if(process.env.XAI_API_KEY) return process.env.XAI_API_KEY.trim();
   return studioKeyFile.match(/xai-[A-Za-z0-9_.-]+/)?.[0] || "";
 }
 const XAI_KEY = loadXaiKey();

@@ -51,8 +51,8 @@ let isXaiSource = SOURCE === "xai";
 let isGoogleSource = SOURCE === "google";
 let isMoonshotSource = SOURCE === "moonshot";
 let moonshotMode = isMoonshotSource || isMoonshotEndpoint();
-const ZAI_KEY = process.env.Z_AI_API_KEY || process.env.ZAI_CODING_CN_API_KEY || "";
-const XAI_KEY = process.env.GROK_API_KEY || process.env.XAI_API_KEY || "";
+const ZAI_KEY = process.env.Z_AI_API_KEY || "";
+const XAI_KEY = process.env.GROK_API_KEY || "";
 const GOOGLE_KEY = process.env.GOOGLE_API_KEY || localKey.match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
 const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
