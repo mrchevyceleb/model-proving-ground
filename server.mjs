@@ -12,7 +12,7 @@ import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns } from "./benchmark-config.mjs";
 import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
-import { readStudioKeyFile } from "./studio-secrets.mjs";
+import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 import { createTrailerStore } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
@@ -69,57 +69,33 @@ const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b"
 // timeoutMs 0 (no clock) plus a silence watchdog instead.
 const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_000);
 
-const studioKeyFile = readStudioKeyFile(__dirname);
+loadStudioProviderKeys(__dirname);
 
-function loadKey(){
-  if(process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY.trim();
-  return studioKeyFile.match(/sk-or-[A-Za-z0-9_-]+/)?.[0] || "";
-}
 
-const OPENROUTER_KEY = loadKey();
+const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY?.trim() || "";
 
 // Qwen Token Plan (OpenAI-compatible). Used for preview models not yet on OpenRouter
 // (e.g. qwen3.8-max-preview). Override region/base with QWEN_BASE_URL.
 const QWEN_API_BASE = (process.env.QWEN_BASE_URL || "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1").replace(new RegExp("/+$"), "");
-function loadQwenKey(){
-  if(process.env.QWEN_API_KEY) return process.env.QWEN_API_KEY.trim();
-  return studioKeyFile.match(/sk-sp-[A-Za-z0-9_.-]+/)?.[0] || "";
-}
-const QWEN_KEY = loadQwenKey();
+const QWEN_KEY = process.env.QWEN_API_KEY?.trim() || "";
 // Z.ai GLM Coding Plan (OpenAI-compatible passthrough). GLM 5.3 was pulled from
 // OpenRouter's catalog, so the roster's zai-source specimens route natively here.
 const ZAI_API_BASE = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/coding/paas/v4").replace(new RegExp("/+$"), "");
-function loadZaiKey(){
-  if(process.env.Z_AI_API_KEY) return process.env.Z_AI_API_KEY.trim();
-  return studioKeyFile.match(/sk-zai-[A-Za-z0-9_.-]+/)?.[0] || "";
-}
-const ZAI_KEY = loadZaiKey();
+const ZAI_KEY = process.env.Z_AI_API_KEY?.trim() || "";
 
 // xAI native API (OpenAI-compatible). Grok benches skip OpenRouter.
 // Model ids on xAI are "grok-4.7", not OpenRouter's "x-ai/grok-4.7".
 const XAI_API_BASE = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(new RegExp("/+$"), "");
-function loadXaiKey(){
-  if(process.env.GROK_API_KEY) return process.env.GROK_API_KEY.trim();
-  return studioKeyFile.match(/xai-[A-Za-z0-9_.-]+/)?.[0] || "";
-}
-const XAI_KEY = loadXaiKey();
+const XAI_KEY = process.env.GROK_API_KEY?.trim() || "";
 
 // StepFun native API (OpenAI-compatible). Step 5 Preview is not on OpenRouter.
 const STEPFUN_API_BASE = (process.env.STEPFUN_BASE_URL || "https://api.stepfun.ai/v1").replace(new RegExp("/+$"), "");
-function loadStepfunKey(){
-  if(process.env.STEPFUN_API_KEY) return process.env.STEPFUN_API_KEY.trim();
-  return studioKeyFile.match(/STEPFUN_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
-}
-const STEPFUN_KEY = loadStepfunKey();
+const STEPFUN_KEY = process.env.STEPFUN_API_KEY?.trim() || "";
 
 // Google Gemini API (OpenAI-compatible surface). Gemini 4 Argon is not on
 // OpenRouter; the roster's google-source specimens route natively here.
 const GOOGLE_API_BASE = (process.env.GOOGLE_API_BASE || "https://generativelanguage.googleapis.com/v1beta/openai").replace(new RegExp("/+$"), "");
-function loadGoogleKey(){
-  if(process.env.GOOGLE_API_KEY) return process.env.GOOGLE_API_KEY.trim();
-  return studioKeyFile.match(/GOOGLE_API_KEY\s*=\s*"([^"]+)"/)?.[1] || "";
-}
-const GOOGLE_KEY = loadGoogleKey();
+const GOOGLE_KEY = process.env.GOOGLE_API_KEY?.trim() || "";
 function providerModelId(model, prov){
   const id = String(model.openrouter_id || "");
   if(prov.id === "xai") return id.replace(/^x-ai\//, "");
