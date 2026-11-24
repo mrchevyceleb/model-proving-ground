@@ -48,7 +48,7 @@ import { createHash } from "node:crypto";
 //    collisions need two machines to create a NEW row in the same ~sync window
 //    without having pulled each other's id. A global id (UUID/sequence) is a
 //    larger separate migration.
-import { readStudioKeyFile, supabaseAdminHeaders } from "./studio-secrets.mjs";
+import { readStudioKeyFile, readStudioLocalEnv, supabaseAdminHeaders } from "./studio-secrets.mjs";
 
 const STORES = ["models", "results", "jobs", "job_items"];
 const PUSH_EVERY_MS = Math.max(10_000, Number(process.env.PG_SYNC_PUSH_MS || 20_000));
@@ -64,9 +64,12 @@ function fromKeyFile(text, name){
 }
 
 export function loadSupabaseConfig(rootDir){
-  let url = process.env.PG_SUPABASE_URL?.trim();
-  let key = (process.env.PG_SUPABASE_KEY || process.env.PG_SUPABASE_SERVICE_KEY)?.trim();
-  if (url || key) {
+  const localEnv = readStudioLocalEnv(rootDir);
+  const env = localEnv ?? process.env;
+  let url = env.PG_SUPABASE_URL?.trim();
+  let key = (env.PG_SUPABASE_KEY || env.PG_SUPABASE_SERVICE_KEY)?.trim();
+  if (localEnv || url || key) {
+    if (!url && !key) return null;
     if (!url || !key) throw new Error("Set both PG_SUPABASE_URL and PG_SUPABASE_KEY in the studio environment");
   } else {
     const local = readStudioKeyFile(rootDir).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -142,7 +145,7 @@ export async function initSupabaseSync({ db, rootDir, instanceId, host, enabled 
     ...supabaseAdminHeaders(cfg.key),
     "Content-Type": "application/json"
   };
-  const state = { enabled:true, lastPullAt:null, lastPushAt:null, lastError:null, pulled:null, pushed:null };
+  const state = { enabled:true, projectHost:new URL(cfg.base).hostname, lastPullAt:null, lastPushAt:null, lastError:null, pulled:null, pushed:null };
   let timer = null;
   let busy = false;
   let stopped = false;

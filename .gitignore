@@ -1,5 +1,6 @@
 # Secret - never commit
 key.local.js
+.env*.local
 
 # (Retired V1 holdout seasons lived here; kept ignored so old checkouts stay clean.)
 
