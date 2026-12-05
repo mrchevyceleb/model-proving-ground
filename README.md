@@ -43,7 +43,7 @@ Requirements:
 ### Second machine setup
 
 1. Check out the studio code and install Node 22 or newer.
-2. Configure the studio using the [environment template](.env.example). Export the settings before launch or put them in a gitignored, owner-only `.env.local` file.
+2. Configure the studio using the [environment template](.env.example). Export the settings before launch or put them in a gitignored, owner-only `.env.local` file (`chmod 600 .env.local` on Unix).
 3. Double-click **`start.bat`** on Windows or use `npm start`.
 
 ### Shared results (Supabase sync)
