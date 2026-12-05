@@ -43,10 +43,8 @@ Requirements:
 ### Second machine setup
 
 1. Check out the studio code and install Node 22 or newer.
-2. Configure the studio from the fresh server-side settings. Use a gitignored, owner-only `key.local.js` or set the variables in the studio process.
+2. Configure the studio using the [environment template](.env.example). Export the settings before launch or put them in a gitignored, owner-only `.env.local` file.
 3. Double-click **`start.bat`** on Windows or use `npm start`.
-
-See the [rebuild runbook](docs/deployment-maintenance.md) for credentials and first sync.
 
 ### Shared results (Supabase sync)
 
@@ -61,7 +59,7 @@ Config (server-side only, never served to the browser):
 
 - `PG_SUPABASE_URL` + `PG_SUPABASE_KEY` env vars, or the `PG_SUPABASE_URL` / `PG_SUPABASE_KEY` entries in the gitignored `key.local.js`
 - `PG_SUPABASE_SYNC=0` disables sync entirely
-- Provider keys (`OPENROUTER_API_KEY`, `Z_AI_API_KEY`, `GROK_API_KEY`, `GOOGLE_API_KEY`, ...) come from the environment or `key.local.js`. The full key list for the self-hosted runtime is `deploy/self-hosted/runtime.env.example` (hosting notes in `deploy/README.md`).
+- Provider keys (`OPENROUTER_API_KEY`, `Z_AI_API_KEY`, `GROK_API_KEY`, `GOOGLE_API_KEY`, ...) come from the environment or `key.local.js`.
 - `PG_DB_PATH` selects a separate SQLite file and disables sync by default. Set `PG_SYNC_FORCE=1` for an isolated peer that intentionally uses the configured Supabase project.
 
 If port 8777 belongs to another app or data directory, the launcher reports it and leaves that process alone. Do not use broad Node process kills or old serial/parallel launch scripts.

@@ -30,7 +30,7 @@ export function loadStudioProviderKeys(rootDir) {
       process.env[name] = configured;
       continue;
     }
-    // A retired owner-only file can supply provider keys while their secret-store slots are empty.
+    // An owner-only legacy file can supply provider keys when the environment has none.
     // Supabase configuration never reads this archive.
     legacy ??= archive ? readPrivateFile(path.dirname(archive), path.basename(archive)) ?? "" : readStudioKeyFile(rootDir);
     const fallback = legacy.match(pattern)?.[1];
