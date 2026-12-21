@@ -228,19 +228,55 @@ function rewriteDynamicImports(code, mapImport){
   return scan(0, false).text;
 }
 
+const toPosix = value => value.split(path.sep).join("/");
+const isExternalOrFragmentRef = ref => !ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(String(ref).trim());
+function resolveLocalFile(root, ref, fromRel = "index.html"){
+  if(isExternalOrFragmentRef(ref)) return null;
+  let clean = String(ref).trim().split(/[?#]/)[0];
+  try{ clean = decodeURIComponent(clean); }catch{}
+  if(!clean) return null;
+  const abs = clean.startsWith("/") ? path.join(root, clean) : path.resolve(root, path.dirname(fromRel), clean);
+  const rel = path.relative(root, abs);
+  if(!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return fs.existsSync(abs) && fs.statSync(abs).isFile() ? toPosix(rel) : null;
+}
+function isExecutableScriptAttrs(attrs){
+  const typeMatch = attrs.match(/(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  const scriptMime = String(typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? "").split(";")[0].trim().toLowerCase();
+  return !scriptMime || scriptMime === "module" || /^(?:(?:text|application)\/(?:javascript|ecmascript|x-javascript|x-ecmascript|jscript|livescript)|text\/javascript1\.[0-5])$/i.test(scriptMime);
+}
+
+/**
+ * Inspect index.html for local stylesheet/script references that do not resolve to files in dir.
+ */
+export function findMissingWorkspaceAssets(dir){
+  const root = path.resolve(dir);
+  const entry = path.join(root, "index.html");
+  if(!fs.existsSync(entry)) return ["index.html"];
+  const html = fs.readFileSync(entry, "utf8");
+  const missing = new Set();
+  for(const m of html.matchAll(/<link\b[^>]*>/gi)){
+    const tag = m[0];
+    const relMatch = tag.match(/(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const relTokens = String(relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    if(!relTokens.includes("stylesheet")) continue;
+    const href = tag.match(/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)?.slice(1,4).find(Boolean);
+    if(href && !isExternalOrFragmentRef(href) && !resolveLocalFile(root, href)) missing.add(href.trim());
+  }
+  for(const m of html.matchAll(/<script\b([^>]*)>/gi)){
+    const attrs = m[1] || "";
+    if(!isExecutableScriptAttrs(attrs)) continue;
+    const src = attrs.match(/(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)?.slice(1,4).find(Boolean);
+    if(src && !isExternalOrFragmentRef(src) && !resolveLocalFile(root, src)) missing.add(src.trim());
+  }
+  return [...missing].sort();
+}
+
 export function bundleWorkspace(dir, { inlineMedia = true } = {}){
   const root = path.resolve(dir);
   const entry = path.join(root, "index.html");
   if(!fs.existsSync(entry)) throw new Error("No index.html was written");
-  const toPosix = value => value.split(path.sep).join("/");
-  const resolveLocal = (ref, fromRel = "index.html") => {
-    if(!ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) return null;
-    const clean = ref.split(/[?#]/)[0];
-    const abs = clean.startsWith("/") ? path.join(root, clean) : path.resolve(root, path.dirname(fromRel), clean);
-    const rel = path.relative(root, abs);
-    if(!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
-    return fs.existsSync(abs) && fs.statSync(abs).isFile() ? toPosix(rel) : null;
-  };
+  const resolveLocal = (ref, fromRel = "index.html") => resolveLocalFile(root, ref, fromRel);
   const read = rel => fs.readFileSync(path.join(root, rel), "utf8");
   const dataUrl = (rel, body) => {
     const mime = MIME[path.extname(rel).toLowerCase()] || "application/octet-stream";

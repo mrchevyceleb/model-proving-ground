@@ -17,11 +17,13 @@ import { fileURLToPath } from "url";
 import https from "https";
 import http from "http";
 import { TEST_BY_ID, buildPromptBlueprint } from "./benchmark-config.mjs";
-import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
+import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles } from "./oneshot-bundle.mjs";
+import { IMAGE_READ_LIMIT, IMAGE_MAX_INLINE_BYTES, prepareInlineImage, inlineImageBytes, pruneInlineImages, isPayloadTooLargeError, isImageInputUnsupportedError } from "./oneshot-images.mjs";
+
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
 loadStudioProviderKeys(__dirname);
+const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
 const KEY = process.env.OPENROUTER_API_KEY || "";
 // Qwen Token Plan key for preview models not on OpenRouter yet.
 const QWEN_KEY = process.env.QWEN_API_KEY || "";
@@ -51,8 +53,8 @@ let isXaiSource = SOURCE === "xai";
 let isGoogleSource = SOURCE === "google";
 let isMoonshotSource = SOURCE === "moonshot";
 let moonshotMode = isMoonshotSource || isMoonshotEndpoint();
-const ZAI_KEY = process.env.Z_AI_API_KEY || "";
-const XAI_KEY = process.env.GROK_API_KEY || "";
+const ZAI_KEY = process.env.ZAI_GLM_CODING_API_KEY || process.env.Z_AI_API_KEY || process.env.ZAI_CODING_CN_API_KEY || "";
+const XAI_KEY = process.env.GROK_API_KEY || process.env.XAI_API_KEY || "";
 const GOOGLE_KEY = process.env.GOOGLE_API_KEY || "";
 const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
@@ -126,7 +128,6 @@ const READ_DIR = (() => {
 const REPO_SKIP_DIRS = new Set([".git", ".claude", ".codex", ".agents", ".playwright-mcp", "Intermediate", "DerivedDataCache", "Binaries", "Saved", "node_modules"]);
 const BINARY_EXTS = new Set([".uasset", ".umap", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp", ".wav", ".mp3", ".ogg", ".mp4", ".webm", ".mov", ".glb", ".gltf", ".fbx", ".obj", ".exe", ".dll", ".pdb", ".lib", ".zip", ".7z", ".woff", ".woff2", ".ttf", ".otf"]);
 const IMAGE_MIME = { ".png":"image/png", ".jpg":"image/jpeg", ".jpeg":"image/jpeg", ".webp":"image/webp", ".gif":"image/gif" };
-const IMAGE_READ_LIMIT = 4_000_000;
 const COPY_FILE_LIMIT = 50_000_000;
 const SANDBOX_TOTAL_LIMIT = 250_000_000;
 
@@ -240,11 +241,14 @@ const TOOLS = {
     const ext = path.extname(abs).toLowerCase();
     const mime = IMAGE_MIME[ext];
     if(mime){
-      if(st.size > IMAGE_READ_LIMIT){
+      if(visionUnsupported){
+        return `Image ${ext} (${st.size} bytes); this model is text-only so inline image preview is unavailable.` + (READ_DIR ? " You can still copy it into your project folder with copy_file." : "");
+      }
+      const img = prepareInlineImage(abs, ext, mime, st.size);
+      if(img.skipped){
         return `Image ${ext} (${st.size} bytes) exceeds inline preview limit (${IMAGE_READ_LIMIT} bytes).` + (READ_DIR ? " You can still copy it into your project folder with copy_file." : "");
       }
-      const b64 = fs.readFileSync(abs).toString("base64");
-      return { __image:true, path:p, mime, bytes:st.size, url:`data:${mime};base64,${b64}` };
+      return { __image:true, path:p, mime:img.mime, bytes:img.bytes, previewBytes:img.previewBytes, compressed:img.compressed, url:img.dataUrl };
     }
     if(isBinaryFile(abs)){
       return `Binary ${ext || "file"} (${st.size} bytes); read_file reads text and images only.` + (READ_DIR ? " Use copy_file to copy video, audio, font, or 3D assets into your project folder." : "");
@@ -296,7 +300,7 @@ const ACTIVE_TOOLS = buildPromptBlueprint(task).tools;
 /* ---------------- agent loop ---------------- */
 // The seed messages come from benchmark-config.mjs (buildPromptBlueprint),
 // so the studio's prompt viewer shows literally the same bytes this runner sends.
-const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:0 };
+const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:null };
 const EMPTY_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_EMPTY_RETRIES || 2));
 const EMPTY_STEP_RETRY_MS = Math.max(250, Number(process.env.PG_AGENT_EMPTY_RETRY_MS || 1_500));
 // Provider rate limits (esp. Moonshot via OpenRouter) used to zero whole runs
@@ -306,11 +310,24 @@ const EMPTY_STEP_RETRY_MS = Math.max(250, Number(process.env.PG_AGENT_EMPTY_RETR
 function sleep(ms){ return new Promise(resolve=>setTimeout(resolve, ms)); }
 
 function accumulateUsage(u={}){
-  usage.prompt_tokens += Number(u.prompt_tokens || 0);
-  usage.completion_tokens += Number(u.completion_tokens || 0);
-  usage.total_tokens += Number(u.total_tokens || 0);
-  usage.cost += Number(u.cost || 0);
-  const reasoningTokens=Number(u.reasoning_tokens ?? u.completion_tokens_details?.reasoning_tokens ?? 0);
+  const promptTok = Number(u.prompt_tokens || 0);
+  const rawCompletion = Number(u.completion_tokens || 0);
+  const totalTok = Number(u.total_tokens || 0);
+  let reasoningTokens = Number(u.reasoning_tokens ?? u.completion_tokens_details?.reasoning_tokens ?? 0);
+  let completionTok = rawCompletion;
+  // Direct Google OpenAI-compat omits thought tokens from completion_tokens and
+  // completion_tokens_details, reporting them only in total_tokens. Fold them in for
+  // OpenRouter parity on thinking counts and list-price cost estimates.
+  if(isGoogleSource && reasoningTokens === 0 && totalTok > promptTok + rawCompletion){
+    reasoningTokens = totalTok - promptTok - rawCompletion;
+    completionTok = rawCompletion + reasoningTokens;
+  }
+  usage.prompt_tokens += promptTok;
+  usage.completion_tokens += completionTok;
+  usage.total_tokens += totalTok || (promptTok + completionTok);
+  if(u.cost != null && Number.isFinite(Number(u.cost)) && Number(u.cost) > 0){
+    usage.cost = Number(usage.cost || 0) + Number(u.cost);
+  }
   if(reasoningTokens>0){
     usage.reasoning_tokens=Number(usage.reasoning_tokens||0)+reasoningTokens;
     usage.completion_tokens_details={ reasoning_tokens:usage.reasoning_tokens };
@@ -362,7 +379,8 @@ function describeEmptyPayload(data){
 
 function isRetryableProviderError(error){
   const msg=String(error?.message||error||"");
-  if(/HTTP\s*5\d\d/i.test(msg)) return true;
+  if(/HTTP\s*5\d\d|"(?:code|status)"\s*:\s*(?:5\d\d|429)\b/i.test(msg)) return true;
+  if(/provider returned error/i.test(msg) && !/"(?:code|status)"\s*:\s*4(?:0\d|1\d|2[0-8])\b/i.test(msg)) return true;
   if(/HTTP\s*429|\b429\b|rate[- ]?limit|temporar(?:y|ily)|unavailable|overloaded|bad gateway|gateway timeout|cloudflare/i.test(msg)) return true;
   if(/ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|fetch failed|network|socket hang up|UND_ERR|other side closed|terminated|timeout|aborted/i.test(msg)) return true;
   return false;
@@ -379,9 +397,13 @@ function retryAfterMsFromError(error, attempt){
 function isMoonshotEndpoint(){ return /api\.moonshot\.(ai|cn)/i.test(API); }
 function reasoningRequestFields(){
   if(!REASONING_LEVEL) return {};
-  // Z.ai Coding Plan: GLM hybrid-thinking models reason by default; an explicit
-  // reasoning envelope is not part of the OpenAI-compatible surface and can 400.
-  if(isZaiSource) return {};
+  // Z.ai Coding Plan: GLM 5.3/5.4 accept thinking.type + reasoning_effort (low|high|max).
+  if(isZaiSource){
+    const lv=String(REASONING_LEVEL).toLowerCase();
+    if(lv==="none"||lv==="off") return { thinking:{ type:"disabled" } };
+    const map={minimal:"low",low:"low",medium:"high",high:"high",xhigh:"max",max:"max"};
+    return { thinking:{ type:"enabled" }, reasoning_effort: map[lv] || "max" };
+  }
   // xAI: reasoning_effort is low|medium|high. No xhigh.
   if(isXaiSource){
     const map={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:"high",max:"high"};
@@ -393,7 +415,7 @@ function reasoningRequestFields(){
     // include_thoughts returns the thought text in content, which goes back in history
     // so the model keeps its own plan across tool turns (OpenRouter parity: Gemini 3.1 Pro
     // scored 8 on Q3 Close without it vs 100 via OpenRouter).
-    const top=String(model).replace(/^google\//,"")==="gemini-4-hydrogen"?"xhigh":"high";
+    const top=/^gemini-(?:4-(?:hydrogen|helium|neon)|helium)$/.test(String(model).replace(/^google\//,""))?"xhigh":"high";
     const lv={none:"low",minimal:"low",low:"low",medium:"medium",high:"high",xhigh:top,max:top};
     return { extra_body:{ google:{ thinking_config:{ thinking_level: lv[String(REASONING_LEVEL).toLowerCase()] || "high", include_thoughts:true } } } };
   }
@@ -419,6 +441,7 @@ async function readChatSse(source,onChunk=()=>{}){
   const decoder=new TextDecoder();
   let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null,usageSeen=0;
   const details=[];
+  let extraContent=null;
   const toolCalls=new Map();
   // Returns true for real model output, so keepalive comments can't hold a dead stream open forever.
   const consume=line=>{
@@ -439,6 +462,7 @@ async function readChatSse(source,onChunk=()=>{}){
     if(typeof delta.content==="string")content+=delta.content;
     if(typeof delta.reasoning_content==="string")reasoning+=delta.reasoning_content;
     if(typeof delta.reasoning==="string")reasoningText+=delta.reasoning;
+    if(delta.extra_content?.google?.thought_signature)extraContent=delta.extra_content;
     // Thinking signatures have to go back unchanged or the next tool turn is rejected.
     for(const part of delta.reasoning_details||[]){
       const index=Number.isInteger(part.index)?part.index:details.length;
@@ -454,13 +478,14 @@ async function readChatSse(source,onChunk=()=>{}){
       const call=toolCalls.get(index)||{id:"",type:"function",function:{name:"",arguments:""}};
       if(part.id)call.id=part.id;
       if(part.type)call.type=part.type;
+      if(part.extra_content)call.extra_content=part.extra_content;
       if(part.function?.name)call.function.name+=part.function.name;
       if(part.function?.arguments)call.function.arguments+=part.function.arguments;
       toolCalls.set(index,call);
     }
     if(choice.finish_reason)finishReason=choice.finish_reason;
     // Empty deltas are heartbeats too; only real text, thinking, tool calls or an end count.
-    return Boolean(usageGrew||delta.content||delta.reasoning_content||delta.reasoning||delta.reasoning_details?.length||delta.tool_calls?.length||choice.finish_reason);
+    return Boolean(usageGrew||delta.content||delta.reasoning_content||delta.reasoning||delta.reasoning_details?.length||delta.extra_content||delta.tool_calls?.length||choice.finish_reason);
   };
   for await(const value of source){
     buffer+=decoder.decode(value,{stream:true});
@@ -478,6 +503,7 @@ async function readChatSse(source,onChunk=()=>{}){
   if(reasoning)message.reasoning_content=reasoning;
   if(reasoningText)message.reasoning=reasoningText;
   if(details.length)message.reasoning_details=details;
+  if(extraContent)message.extra_content=extraContent;
   return {choices:[{message,finish_reason:finishReason}],usage:usage||{}};
 }
 // Raw http so a long silent think can't hit fetch's five-minute body timeout. A stall
@@ -485,7 +511,7 @@ async function readChatSse(source,onChunk=()=>{}){
 function streamOneShotChat(messages, temperature, activeKey){
   return new Promise((resolve, reject)=>{
     const url=new URL(API);
-    const payload=JSON.stringify({ model, messages, tools:ACTIVE_TOOLS, tool_choice:"auto", temperature, max_tokens:tokenCap, stream:true, ...(SOURCE==="lm-studio"?{}:{stream_options:{include_usage:true}}), ...reasoningRequestFields() });
+    const payload=JSON.stringify({ model, messages, ...(TEST?.tier==="collab"?{}:{tools:ACTIVE_TOOLS, tool_choice:"auto"}), temperature, max_tokens:tokenCap, stream:true, ...(SOURCE==="lm-studio"?{}:{stream_options:{include_usage:true}}), ...reasoningRequestFields() });
     let stall=null, settled=false;
     const finish=(fn,value)=>{ if(settled) return; settled=true; clearTimeout(stall); fn(value); };
     const req=(url.protocol==="http:"?http:https).request(url,{
@@ -540,7 +566,10 @@ let temperatureOverride = null;
 function retryWait(error, attempt){ return Math.min(retryAfterMsFromError(error, attempt), 5*60_000); }
 // Never let the old provider's thinking blocks reach a new one.
 function stripProviderReasoning(messages){
-  for(const message of messages){ delete message.reasoning_details; delete message.reasoning; delete message.reasoning_content; }
+  for(const message of messages){
+    delete message.reasoning_details; delete message.reasoning; delete message.reasoning_content; delete message.extra_content;
+    if(Array.isArray(message.tool_calls)) for(const call of message.tool_calls) delete call.extra_content;
+  }
 }
 function switchRoute(messages, dead){
   if(dead) ROUTES[routeIndex].dead=true;
@@ -553,13 +582,47 @@ function switchRoute(messages, dead){
   }
   return false;
 }
+function isCredentialOrBillingError(error){
+  const msg=String(error?.message||error||"");
+  return !isRetryableProviderError(error) && /HTTP\s*(?:401|402|403)\b|"code"\s*:\s*(?:401|402|403)\b/i.test(msg);
+}
 const HARD_RETRIES=3;
+let visionUnsupported=false;
 let lastProviderSuccess=Date.now();
 async function oneShotChatWithRetry(messages){
-  let failures=0, hardFailures=0;
+  let failures=0, hardFailures=0, primaryErrorMsg=null;
+  const initialPrune=pruneInlineImages(messages, IMAGE_MAX_INLINE_BYTES);
+  if(initialPrune.dropped){
+    console.log(`[images] pruned ${initialPrune.dropped} older inline preview(s) before request (${initialPrune.totalBytes} bytes)`);
+  }
+  const withPrimaryContext=(error)=>{
+    if(primaryErrorMsg) return new Error(`${SOURCE} fallback failed (${String(error?.message||error)}); primary error: ${primaryErrorMsg}`);
+    return error;
+  };
   for(;;){
     try{ const reply=await chatOnce(messages); lastProviderSuccess=Date.now(); return reply; }
     catch(error){
+      if(!TEST?.needsVision && isImageInputUnsupportedError(error)){
+        const cur=inlineImageBytes(messages);
+        if(cur>0){
+          visionUnsupported=true;
+          const { dropped }=pruneInlineImages(messages, 0, { minDrop:1, reason:"unsupported" });
+          if(dropped>0){
+            console.log(`[retry] model is text-only — stripped ${dropped} inline image preview(s), retrying same route`);
+            continue;
+          }
+        }
+      }
+      if(isPayloadTooLargeError(error)){
+        const cur=inlineImageBytes(messages);
+        if(cur>0){
+          const { dropped, totalBytes }=pruneInlineImages(messages, Math.floor(cur/2), { minDrop:1 });
+          if(dropped>0){
+            console.log(`[retry] provider rejected image/payload size (${cur} bytes) — pruned ${dropped} older preview(s) to ${totalBytes} bytes, retrying same route`);
+            continue;
+          }
+        }
+      }
       const retryable=isRetryableProviderError(error);
       // Models cap output differently, so a too-high limit is a harness problem, not a failed run.
       if(!retryable && !/reasoning\.max_tokens|only one of/i.test(String(error.message)) && /max[_ ]?(?:completion[_ ]?)?tokens|maximum.*tokens|context length/i.test(String(error.message)) && tokenCap>8192){
@@ -567,17 +630,26 @@ async function oneShotChatWithRetry(messages){
         console.log("[retry] lowering max_tokens to "+tokenCap);
         continue;
       }
-      if(!retryable && switchRoute(messages,true)) continue;
-      // An unfamiliar error with no other route gets a few spaced tries before the run ends.
       if(!retryable){
-        if(++hardFailures>HARD_RETRIES) throw error;
+        const prevSource=SOURCE;
+        if(switchRoute(messages,true)){
+          if(routeIndex===0) primaryErrorMsg=null;
+          else if(!primaryErrorMsg) primaryErrorMsg=`${prevSource}: ${String(error?.message||error)}`;
+          continue;
+        }
+        if(isCredentialOrBillingError(error)) throw withPrimaryContext(error);
+        // An unfamiliar error with no other route gets a few spaced tries before the run ends.
+        if(++hardFailures>HARD_RETRIES) throw withPrimaryContext(error);
         console.log(`[retry] provider refused (${hardFailures}/${HARD_RETRIES}) · ${String(error.message||error).slice(0,180)}`);
         await sleep(20_000*hardFailures);
         continue;
       }
-      if(Date.now()-lastProviderSuccess>=DEAD_PROVIDER_MS){ lastProviderCall.exhausted=true; throw error; }
+      if(Date.now()-lastProviderSuccess>=DEAD_PROVIDER_MS){ lastProviderCall.exhausted=true; throw withPrimaryContext(error); }
       failures++;
-      if(failures%ROUTE_SWITCH_AFTER===0) switchRoute(messages,false);
+      if(failures%ROUTE_SWITCH_AFTER===0){
+        const prevSource=SOURCE;
+        if(switchRoute(messages,false) && !primaryErrorMsg) primaryErrorMsg=`${prevSource}: ${String(error?.message||error)}`;
+      }
       const wait=retryWait(error, failures-1);
       console.log(`[retry] provider error (${failures}) · ${String(error.message||error).slice(0,180)} · waiting ${Math.round(wait/1000)}s`);
       await sleep(wait);
@@ -629,7 +701,83 @@ function saveCheckpoint(messages, step, finished){
   fs.renameSync(temp, STATE_PATH);
   for(const name of fs.readdirSync(RUN_DIR)) if(name.startsWith("snapshot-") && name!==snapshot) fs.rmSync(path.join(RUN_DIR,name),{recursive:true,force:true});
 }
+async function runCollabTest(){
+  let saved = null;
+  if(fs.existsSync(STATE_PATH)){
+    try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
+  }
+  if(saved && saved.key !== checkpointKey) saved = null;
+  const messages = saved?.messages || [{ role: "system", content: TEST.systemPrompt }];
+  const turns = Array.isArray(saved?.turns) ? saved.turns : [];
+  if(saved){
+    Object.assign(usage, saved.usage || {});
+    if(saved.routeIndex && ROUTES[saved.routeIndex]){ routeIndex = saved.routeIndex; useRoute(ROUTES[routeIndex]); }
+    console.log("[resume] continuing collab from turn " + (turns.length + 1));
+  }
+
+  for(let i = turns.length; i < TEST.turns.length; i++){
+    const t = TEST.turns[i];
+    messages.push({ role: "user", content: t.user });
+    let msg = null, replyText = "", starvedRetries = 0;
+    const t0 = Date.now();
+    const usageBefore = {
+      prompt: Number(usage.prompt_tokens || 0),
+      completion: Number(usage.completion_tokens || 0),
+      reasoning: Number(usage.reasoning_tokens || 0),
+      cost: Number(usage.cost || 0)
+    };
+    while(true){
+      const turn = await chat(messages);
+      msg = turn.message;
+      replyText = String(msg?.content || "").replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").replace(/^<thought>[\s\S]*$/g, "").trim();
+      const completionDelta = Number(usage.completion_tokens || 0) - usageBefore.completion;
+      const reasoningDelta = Number(usage.reasoning_tokens || 0) - usageBefore.reasoning;
+      const starved = !replyText && Number.isFinite(tokenCap) && tokenCap > 0 && completionDelta >= tokenCap * 0.9 && reasoningDelta >= completionDelta * 0.85;
+      if(starved && ++starvedRetries <= 2){
+        temperatureOverride = 1;
+        console.log("[collab turn " + t.turn + "] thinking filled token budget with empty reply · retrying at temperature 1 (" + starvedRetries + "/2)");
+        continue;
+      }
+      break;
+    }
+    const elapsedMs = Date.now() - t0;
+    if(!msg || !replyText){
+      throw new Error("Model returned an empty reply on Turn " + t.turn + " (" + t.label + ")");
+    }
+    messages.push(msg);
+    const turnRecord = {
+      turn: t.turn,
+      clock: t.clock,
+      label: t.label,
+      trap: t.trap,
+      user: t.user,
+      reply: replyText,
+      elapsedMs,
+      promptTokens: Math.max(0, Number(usage.prompt_tokens || 0) - usageBefore.prompt),
+      completionTokens: Math.max(0, Number(usage.completion_tokens || 0) - usageBefore.completion),
+      costUsd: Math.max(0, Number(usage.cost || 0) - usageBefore.cost)
+    };
+    turns.push(turnRecord);
+    console.log("[collab turn " + t.turn + "/" + TEST.turns.length + "] " + replyText.split(/\s+/).filter(Boolean).length + " words in " + (elapsedMs / 1000).toFixed(1) + "s");
+    const temp = STATE_PATH + ".tmp";
+    fs.writeFileSync(temp, JSON.stringify({ key: checkpointKey, messages, turns, usage, routeIndex, finished: turns.length >= TEST.turns.length }));
+    fs.renameSync(temp, STATE_PATH);
+  }
+
+  const outputPath = path.join(RUN_DIR, "output.json");
+  const artifact = {
+    kind: "collab-v1",
+    channel: TEST.channel || "#checkout-fire",
+    title: TEST.scenarioTitle || TEST.name,
+    systemPrompt: TEST.systemPrompt,
+    turns
+  };
+  fs.writeFileSync(outputPath, JSON.stringify(artifact, null, 2));
+  return { task, model, source: SOURCE, status: "complete", steps: turns.length, finished: true, usage, files: ["output.json"], outputPath, workDir: SANDBOX, routeSwitched: routeIndex > 0 };
+}
+
 async function main(){
+  if(TEST?.tier === "collab") return runCollabTest();
   // Derive the seed messages from the single source of truth so the studio's
   // prompt viewer and this runner can never drift.
   let saved = null;
@@ -729,10 +877,11 @@ async function main(){
       console.log("[step "+step+"] "+short);
 
       if(result && typeof result === "object" && result.__image){
+        const sizeNote=result.compressed ? `${result.bytes} bytes; compressed visual preview ${result.previewBytes} bytes` : `${result.bytes} bytes`;
         messages.push({
           role:"tool",
           tool_call_id:call.id,
-          content:`Loaded image ${result.path} (${result.bytes} bytes). Visual content is attached immediately after this turn's tool responses.`
+          content:`Loaded image ${result.path} (${sizeNote}). Visual content is attached immediately after this turn's tool responses.`
         });
         pendingImages.push(result);
       }else{
@@ -752,6 +901,10 @@ async function main(){
           ])
         ]
       });
+      const pruned=pruneInlineImages(messages, IMAGE_MAX_INLINE_BYTES);
+      if(pruned.dropped){
+        console.log(`[images] pruned ${pruned.dropped} older inline preview(s) to ${pruned.totalBytes} bytes (budget ${IMAGE_MAX_INLINE_BYTES})`);
+      }
     }
 
     if(wroteThisStep){
@@ -762,9 +915,7 @@ async function main(){
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
 
-  // A one-shot stopped by the provider still shows what got written.
-  const salvage = deathCause==="api" && fs.existsSync(path.join(SANDBOX,"index.html"));
-  if(!salvage && deathStep && (liveSteps===0 || deathCause==="api")){
+  if(deathStep && (liveSteps===0 || deathCause==="api")){
     // Dead key / wrong endpoint / hard outage: the model never answered once.
     // Also refuse to grade a run the provider killed mid-loop. Anything that escapes
     // chat() is transport/provider/harness-side (HTTP status, provider error body,
@@ -792,6 +943,13 @@ async function main(){
 // No grader and no repair: whatever is in the folder now is the result.
 function finishOneShot(steps, deathStep, finished, providerError){
   const files=listWorkspaceFiles(SANDBOX);
+  const missingAssets=findMissingWorkspaceAssets(SANDBOX);
+  if(missingAssets.length){
+    const error=`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`;
+    console.error("INCOMPLETE DELIVERABLE: "+error);
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error,steps,deathStep,finished:false,missingAssets,usage,files}));
+    process.exit(1);
+  }
   let html;
   try{ html=bundleWorkspace(SANDBOX, { inlineMedia: TEST.outputType !== "video" }); }
   catch(error){

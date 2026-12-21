@@ -6,7 +6,7 @@ import os from "os";
 import path from "path";
 import { spawn, spawnSync } from "child_process";
 import { buildPromptBlueprint } from "./benchmark-config.mjs";
-import { bundleWorkspace, listWorkspaceFiles } from "./oneshot-bundle.mjs";
+import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { piCatalog, piProviderExtensions, resolvePiCommand, claudeResultTotals } from "./oneshot-routing.mjs";
 
 
@@ -216,6 +216,8 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   if(lastError) throw new Error(`${route.via}: ${lastError}`);
   save(true);
   fs.rmSync(path.join(work,"screenshots"),{recursive:true,force:true});
+  const missingAssets = findMissingWorkspaceAssets(work);
+  if(missingAssets.length) throw Object.assign(new Error(`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`),{ modelFailure:true });
   let output;
   try{ output = bundleWorkspace(work, { inlineMedia: test.outputType !== "video" }); }
   catch{ throw Object.assign(new Error("Model finished without an index.html"),{ modelFailure:true }); }

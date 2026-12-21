@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, ONESHOT_SYSTEM_PROMPT, ONESHOT_TOOL_SCHEMA, TRAILER_SYSTEM_PROMPT, TRAILER_TOOL_SCHEMA, TEST_BY_ID, buildPromptBlueprint } from "../benchmark-config.mjs";
+import { BENCHMARK_VERSION, COLLAB_SYSTEM_PROMPT, ONESHOT_SYSTEM_PROMPT, ONESHOT_TOOL_SCHEMA, TRAILER_SYSTEM_PROMPT, TRAILER_TOOL_SCHEMA, TEST_BY_ID, buildPromptBlueprint } from "../benchmark-config.mjs";
 import { bundleWorkspace } from "../oneshot-bundle.mjs";
 
 const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),"model-proving-ground-"));
@@ -116,14 +116,15 @@ test.before(async()=>{
 });
 test.after(async()=>{await stopServer();await new Promise(resolve=>lmServer.close(resolve));fs.rmSync(tempDir,{recursive:true,force:true})});
 
-test("health and public config expose the eight-test V2 battery",async()=>{
+test("health and public config expose the nine-test V2 battery",async()=>{
   const health=await request("/api/health");
   assert.equal(health.response.status,200);
   assert.equal(health.body.keyConfigured,true);
   assert.equal(health.body.version,BENCHMARK_VERSION);
   const config=await request("/api/config");
-  assert.deepEqual(config.body.tests.map(item=>item.id),["elden-ring","cybertruck","banana-drama","comic-studio","site-remake","drone-nyc","nba-2k","pengi-trailer"]);
-  assert.ok(config.body.tests.every(item=>item.tier==="oneshot"&&item.weight===1));
+  assert.deepEqual(config.body.tests.map(item=>item.id),["elden-ring","cybertruck","banana-drama","comic-studio","site-remake","drone-nyc","nba-2k","pengi-trailer","collab-chat"]);
+  assert.ok(config.body.tests.every(item=>(item.tier==="oneshot"||item.tier==="collab")&&item.weight===1));
+  assert.equal(config.body.tests.find(item=>item.id==="collab-chat")?.carriesForward,false);
   assert.deepEqual(config.body.carryForward,["elden-ring","cybertruck","banana-drama","comic-studio","site-remake","nba-2k","pengi-trailer"]);
   assert.equal(BENCHMARK_VERSION,"v2.0");
   assert.equal(config.body.tests.find(item=>item.id==="drone-nyc")?.carriesForward,false);
@@ -168,6 +169,13 @@ test("buildPromptBlueprint is the single source of truth shared with the runner"
   for(const id of Object.keys(TEST_BY_ID)){
     const blueprint=buildPromptBlueprint(id);
     const test=TEST_BY_ID[id];
+    if(test.tier==="collab"){
+      assert.equal(blueprint.kind,"collab",id);
+      assert.equal(blueprint.system,COLLAB_SYSTEM_PROMPT,id);
+      assert.deepEqual(blueprint.tools,[],id);
+      assert.equal(blueprint.messages.length,1+test.turns.length,id);
+      continue;
+    }
     const expectedSys=test.repoPath&&test.render==="hyperframes"?TRAILER_SYSTEM_PROMPT:ONESHOT_SYSTEM_PROMPT;
     const expectedTools=test.repoPath?TRAILER_TOOL_SCHEMA:ONESHOT_TOOL_SCHEMA;
     assert.equal(test.tier,"oneshot",id);
@@ -300,6 +308,14 @@ test("result detail and rubric scoring preserve stored agent metadata",async()=>
   assert.equal(single.body.score,"88");
   assert.equal(single.body.scored,1);
   assert.equal(single.body.rubric.agent.total,15);
+  const db2=new DatabaseSync(dbPath);
+  const salvagedId=Number(db2.prepare("INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored,rubric_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run("Cheap Model 2","Comic Page Studio","2026-11-18","html","<html></html>",now+1,"comic-studio",model.id,"complete",0,JSON.stringify({agent:{providerStopped:true,finished:false}})).lastInsertRowid);
+  const errId=Number(db2.prepare("INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,scored) VALUES(?,?,?,?,?,?,?,?,?,?)").run("Cheap Model 2","Comic Page Studio","2026-11-18","html","",now+2,"comic-studio",model.id,"error",0).lastInsertRowid);
+  db2.close();
+  const rejSalvaged=await request(`/api/results/${salvagedId}`,{method:"PATCH",body:JSON.stringify({score:90})});
+  assert.equal(rejSalvaged.response.status,409);
+  const rejErr=await request(`/api/results/${errId}`,{method:"PATCH",body:JSON.stringify({score:90})});
+  assert.equal(rejErr.response.status,409);
 });
 
 test("HTML artifacts can be opened as a full-tab browser player",async()=>{
@@ -738,5 +754,36 @@ test("export and import endpoints move data between databases",async()=>{
       await new Promise(resolve=>importServer.once("close",resolve));
     }
     if(importDbPath)try{fs.unlinkSync(importDbPath);}catch{}
+  }
+});
+
+test("collaboration test runs five raw chat turns with zero tools and stores collab-v1 JSON",async()=>{
+  const model=(await request("/api/models")).body.find(item=>item.source==="lm-studio"&&item.openrouter_id==="local/qwen-test");
+  assert.ok(model,"local/qwen-test fixture model must exist");
+  const callsBefore=Number(lmCallCounts.get("local/qwen-test")||0);
+  await stopServer();
+  await startServer({pauseQueue:false});
+  try{
+    const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["collab-chat"]})});
+    assert.equal(created.response.status,202);
+    let job=created.body;
+    const deadline=Date.now()+20000;
+    while(Date.now()<deadline&&!["complete","error"].includes(job.status)){
+      await new Promise(r=>setTimeout(r,100));
+      job=(await request("/api/jobs/"+created.body.id)).body;
+    }
+    assert.equal(job.status,"complete",job.error||job.items[0]?.error||"collab job did not complete");
+    assert.equal(job.done,1);
+    assert.equal(Number(lmCallCounts.get("local/qwen-test")||0)-callsBefore,5,"must execute exactly 5 raw turns");
+    const detail=(await request("/api/results/"+job.items[0].resultId)).body;
+    assert.equal(detail.status,"complete");
+    assert.equal(detail.usage.total_tokens,25);
+    const parsed=JSON.parse(detail.output);
+    assert.equal(parsed.kind,"collab-v1");
+    assert.equal(parsed.turns.length,5);
+    assert.ok(parsed.turns.every(t=>t.reply==="Local fixture output"));
+  }finally{
+    await stopServer();
+    await startServer();
   }
 });

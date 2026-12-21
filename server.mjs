@@ -24,7 +24,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -71,7 +71,6 @@ const AGENT_TEST_TIMEOUT_MS = Number(process.env.PG_AGENT_TIMEOUT_MS || 60*60_00
 
 loadStudioProviderKeys(__dirname);
 
-
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY?.trim() || "";
 
 // Qwen Token Plan (OpenAI-compatible). Used for preview models not yet on OpenRouter
@@ -81,15 +80,15 @@ const QWEN_KEY = process.env.QWEN_API_KEY?.trim() || "";
 // Z.ai GLM Coding Plan (OpenAI-compatible passthrough). GLM 5.3 was pulled from
 // OpenRouter's catalog, so the roster's zai-source specimens route natively here.
 const ZAI_API_BASE = (process.env.ZAI_BASE_URL || "https://api.z.ai/api/coding/paas/v4").replace(new RegExp("/+$"), "");
-const ZAI_KEY = process.env.Z_AI_API_KEY?.trim() || "";
+const ZAI_KEY = (process.env.ZAI_GLM_CODING_API_KEY || process.env.Z_AI_API_KEY || process.env.ZAI_CODING_CN_API_KEY || "").trim();
 
 // xAI native API (OpenAI-compatible). Grok benches skip OpenRouter.
 // Model ids on xAI are "grok-4.7", not OpenRouter's "x-ai/grok-4.7".
 const XAI_API_BASE = (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(new RegExp("/+$"), "");
-const XAI_KEY = process.env.GROK_API_KEY?.trim() || "";
+const XAI_KEY = (process.env.GROK_API_KEY || process.env.XAI_API_KEY || "").trim();
 
-// StepFun native API (OpenAI-compatible). Step 5 Preview is not on OpenRouter.
-const STEPFUN_API_BASE = (process.env.STEPFUN_BASE_URL || "https://api.stepfun.ai/v1").replace(new RegExp("/+$"), "");
+// StepFun native API (OpenAI-compatible).
+const STEPFUN_API_BASE = (process.env.STEPFUN_API_BASE || "https://api.stepfun.ai/v1").replace(new RegExp("/+$"), "");
 const STEPFUN_KEY = process.env.STEPFUN_API_KEY?.trim() || "";
 
 // Google Gemini API (OpenAI-compatible surface). Gemini 4 Argon is not on
@@ -101,14 +100,12 @@ function providerModelId(model, prov){
   if(prov.id === "xai") return id.replace(/^x-ai\//, "");
   if(prov.id === "stepfun") return id.replace(/^stepfun\//, "");
   if(prov.id === "google") return id.replace(/^google\//, "");
+  if(prov.id === "zai") return id.replace(/^z-ai\//, "");
   return id;
 }
 
-// Table-driven provider resolver. Adding a non-OpenRouter source is one entry.
-//   label   - shown in error messages
-//   base    - API root (no trailing chat/completions)
-//   key     - bearer token; "" means no Authorization header (local servers)
-//   usage   - send stream_options.include_usage
+// One routing table for every provider. Adding a provider adds one line here.
+//   usage   - provider supports OpenRouter's usage:{include:true} request flag
 //   thinking- "openrouter" (reasoning:{effort}) | "qwen" (enable_thinking) | null
 function providerFor(source){
   const s = String(source || "openrouter");
@@ -436,7 +433,12 @@ function cleanHtmlArtifact(raw){
   let start=lower.indexOf("<!doctype");
   if(start<0)start=lower.indexOf("<html");
   const end=lower.lastIndexOf("</html>");
-  if(start>=0&&end>start)value=value.slice(start,end+7);
+  if(start>=0&&end>start){
+    let stop=end+7;
+    const tm=value.slice(stop).match(/^(?:\s*(?:<!--[\s\S]*?-->|<(?:script|style)\b[\s\S]*?<\/(?:script|style)\s*>))+/i);
+    if(tm)stop+=tm[0].length;
+    value=value.slice(start,stop);
+  }
   return value.trim();
 }
 // V2 one-shot builds pick their own libraries, still with no network APIs and no remote images.
@@ -520,6 +522,10 @@ const LIST_PRICE_PER_M = Object.freeze({
   "anthropic/claude-opus-4.8": { prompt:5.00, completion:25.00 },
   "anthropic/claude-sonnet-5": { prompt:2.00, completion:10.00 },
   // Google Gemini
+  "google/gemini-4-helium": { prompt:1.50, completion:7.50 },
+  "google/gemini-helium": { prompt:1.50, completion:7.50 },
+  "google/gemini-4-hydrogen": { prompt:1.50, completion:7.50 },
+  "google/gemini-4-neon": { prompt:3.00, completion:15.00 },
   "google/gemini-3.6-flash": { prompt:1.50, completion:7.50 },
   "google/gemini-3.5-flash": { prompt:1.50, completion:9.00 },
   "google/gemini-4-argon": { prompt:2.00, completion:10.00 },
@@ -1000,14 +1006,17 @@ function oneShotDir(resultId){
   const version=db.prepare("SELECT benchmark_version FROM results WHERE id=?").get(id)?.benchmark_version;
   return path.join(String(version||"").startsWith("v3")?V3_ONESHOT_ROOT:ONESHOT_ROOT,`r${id}`);
 }
+const disabledFallbacks=new Set();
 function oneShotFallback(model,prov){
   const id=String(model.openrouter_id||"");
+  let candidate=null;
   if(prov.id==="openrouter"){
-    if(id.startsWith("x-ai/")&&XAI_KEY) return providerFor("xai");
-    if(id.startsWith("google/")&&GOOGLE_KEY) return providerFor("google");
-    return null;
+    if(id.startsWith("x-ai/")&&XAI_KEY) candidate=providerFor("xai");
+    else if(id.startsWith("google/")&&GOOGLE_KEY&&process.env.PG_DISABLE_GOOGLE_FALLBACK!=="1") candidate=providerFor("google");
+  }else if(prov.id!=="lm-studio"&&OPENROUTER_KEY&&id.includes("/")){
+    candidate=providerFor("openrouter");
   }
-  return prov.id!=="lm-studio"&&OPENROUTER_KEY&&id.includes("/")?providerFor("openrouter"):null;
+  return candidate&&!disabledFallbacks.has(candidate.id)?candidate:null;
 }
 // Top levels differ by model (max, xhigh or high) and OpenRouter's labels can differ from the
 // vendor's, so read the real ones. Picking xhigh or max in the roster means "as far as it goes".
@@ -1041,7 +1050,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   const model={...baseModel,reasoning_level:limits.reasoning};
   updateResultStatus(resultId,{reasoning_level:limits.reasoning});
   // Repo-backed tests need copy_file + vision image reads, which bare CLI presets don't expose uniformly.
-  const route=test.repoPath?null:subscriptionRoute(baseModel);
+  const route=(test.repoPath||test.tier==="collab")?null:subscriptionRoute(baseModel);
   let viaPlan=null,planError=null;
   if(route){
     try{
@@ -1062,12 +1071,22 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
     if(!readRepo||!fs.existsSync(readRepo)||!fs.statSync(readRepo).isDirectory()) throw new Error(`Required repository directory is missing: ${readRepo||test.repoPath}`);
     readDirArg=["--read-dir",fs.realpathSync(readRepo)];
   }
-  const result=await runAgentTest(model,test,onProgress,jobId,{
-    // No clock on one-shot runs: the runner only ends when it goes completely silent.
-    timeoutMs:0, idleMs:ONESHOT_SILENT_MS,
-    extraSources:fallback?[fallback.id]:[],
-    extraArgs:["--run-dir",runDir,"--run-key",runKey,...readDirArg,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
-  });
+  let result;
+  try{
+    result=await runAgentTest(model,test,onProgress,jobId,{
+      // No clock on one-shot runs: the runner only ends when it goes completely silent.
+      timeoutMs:0, idleMs:ONESHOT_SILENT_MS,
+      extraSources:fallback?[fallback.id]:[],
+      extraArgs:["--run-dir",runDir,"--run-key",runKey,...readDirArg,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
+    });
+  }catch(error){
+    const msg=String(error?.message||error);
+    if(fallback && new RegExp(`(?:^|\\b)${fallback.id}\\s+fallback\\s+failed\\s*\\(HTTP\\s*(?:401|402|403)\\b`, "i").test(msg)){
+      disabledFallbacks.add(fallback.id);
+      console.log(`[fallback] disabled ${fallback.id} fallback for this server session after auth/billing error`);
+    }
+    throw error;
+  }
   const output=fs.readFileSync(result.metadata.outputPath,"utf8");
   return finishOneShot({...result,output,correctness:null,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started,resultId);
 }
@@ -1516,7 +1535,7 @@ async function handleApi(req,res,url){
     }
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
-      const source=["lm-studio","manual","qwen","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
+      const source=["lm-studio","manual","qwen","zai","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
       const VALID_REASONING=["none","minimal","low","medium","high","xhigh","max"];
       let reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       const hasTags=body.tags!==undefined;
@@ -1726,6 +1745,10 @@ async function handleApi(req,res,url){
       const body=await readBody(req);
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
+      const rowRubric=parseJson(row.rubric_json,{}) || {};
+      if((row.status!=="complete" && row.status!=="override") || rowRubric?.agent?.providerStopped===true){
+        return sendJson(res,409,{ error:"Incomplete or provider-stopped runs cannot be scored complete" });
+      }
       // One score, 0-100. Matt grades every run with a single slider, so that
       // number is the result. Auto-graded tests still keep their correctness /
       // quality detail, and legacy callers that send the split get its sum.
