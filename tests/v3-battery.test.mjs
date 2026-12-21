@@ -203,14 +203,14 @@ test("V3 battery exports 10 tests in order with exact verbatim prompts and balan
   assert.equal(TEST_BY_ID, V3_TEST_BY_ID);
 
   const expectedOrder = [
-    "elden-ring",
-    "cybertruck",
-    "banana-drama",
-    "rust-ide",
-    "banana-coffee",
-    "drone-nyc",
     "nba-2k",
     "universe-video",
+    "banana-drama",
+    "drone-nyc",
+    "rust-ide",
+    "elden-ring",
+    "cybertruck",
+    "banana-coffee",
     "collab-chat",
     "cybersec-2026"
   ];

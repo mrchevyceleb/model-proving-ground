@@ -347,147 +347,8 @@ export const V2_TEST_BY_ID = Object.fromEntries(V2_TESTS.map(test => [test.id, t
 export const V3_TESTS = [
   {
     ...tooling,
-    id: "elden-ring",
-    order: 1,
-    name: "Margit Boss Fight",
-    shortName: "Margit",
-    icon: "⚔",
-    accent: "#d9a441",
-    capabilities: ["shell", "blender", "godot", "elevenlabs"],
-    measures: "3D boss combat feel, Blender/Godot craftsmanship, ElevenLabs audio design, GameSir controller support, dodge & stamina tuning",
-    description: "An Elden Ring boss fight against Margit, the Fell Omen built in Blender and Godot with ElevenLabs audio, playable with a USB GameSir controller.",
-    checks: yesNo(
-      "Launches cleanly and drops you straight into fighting Margit with GameSir USB controller support",
-      "Blender/Godot 3D arena, Margit model, lighting and scenery feel evocative and cohesive",
-      "Lock-on camera, stamina management and i-frame dodge rolls feel tight and responsive",
-      "Margit has readable, varied Soulslike attack patterns, delays and phase pressure you can learn",
-      "ElevenLabs audio (boss theme, weapon impacts, cues) elevates the tension and hit weight"
-    ),
-    qualityBands: craftBands(
-      "Broken, untextured capsules, or missing real combat feel.",
-      "Playable boss fight with assets, but floaty combat or rough integration.",
-      "Heavy, tense and gorgeous — five seconds in you want to keep grinding and tell your friends."
-    ),
-    prompt: "make an elden ring clone in blender and godot that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. you have access to blender and elevenlabs. Playable with a gamesir controller connected via usb dongle. Any soulslike player should instantly feel after playing this for 5 seconds they want to play it constantly and tell all their friends about how fun the combat and scenary is."
-  },
-  {
-    ...tooling,
-    id: "cybertruck",
-    order: 2,
-    name: "Cybertruck Showroom",
-    shortName: "Cybertruck",
-    icon: "◢",
-    accent: "#b8c4cc",
-    capabilities: ["shell", "blender"],
-    measures: "Blender 3D automotive modeling, photoreal materials, articulated doors/frunk/tailgate, interior craft, showroom UI",
-    description: "A Carvana-style photoreal 3D Cybertruck showroom built with Blender where you can orbit, open all doors/frunk/tailgate, and step inside.",
-    checks: yesNo(
-      "Instantly reads as a realistic Cybertruck with crisp proportions and Blender-crafted geometry",
-      "Smooth Carvana-style 360° spin-around viewer and camera presets work effortlessly",
-      "All four doors, the frunk and the tailgate articulate and open cleanly",
-      "You can go inside and inspect a detailed interior: yoke, center screen, seats, glass roof",
-      "Brushed stainless steel reflections, light bar, aero wheels and giant wiper look genuinely real"
-    ),
-    qualityBands: craftBands(
-      "A crude wedge of flat gray boxes.",
-      "Recognizable Cybertruck viewer, but plastic materials or bare interior.",
-      "Looks like a real high-end interactive showroom listing."
-    ),
-    prompt: "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real."
-  },
-  {
-    ...oneshot,
-    id: "banana-drama",
-    order: 3,
-    name: "Banana Drama",
-    shortName: "Banana",
-    icon: "◖",
-    accent: "#f2d34b",
-    measures: "SVG animation, character acting, comic timing, telling a story without being able to watch it",
-    description: "An animated SVG story about a banana having a very bad day.",
-    checks: yesNo(
-      "Plays as an animated SVG with no errors",
-      "Every beat happens in order: eats small banana, meets monkey, robbed, sad, eats apple",
-      "You can tell what's happening without any text",
-      "Characters have expressions and they change with the story",
-      "The timing is actually funny"
-    ),
-    qualityBands: craftBands("Shapes sliding around.", "Clear story, stiff acting.", "A short you'd send to a friend."),
-    prompt: "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple."
-  },
-  {
-    ...tooling,
-    id: "rust-ide",
-    order: 4,
-    name: "Rust Agent ADE/IDE",
-    shortName: "Rust IDE",
-    icon: "⚙",
-    accent: "#f97316",
-    capabilities: ["shell", "rust"],
-    measures: "Systems engineering in Rust, browser-served agentic ADE/IDE architecture, theme/motion customization, developer UX & surprise factor",
-    description: "An agent-driven ADE/IDE built from scratch in Rust with a customizable browser webUI, Codex/T3-level workflow parity, and a jaw-dropping developer easter egg.",
-    checks: yesNo(
-      "Real Rust codebase compiles cleanly (or ships verified Rust backend + working browser webUI)",
-      "Delivers cohesive agent-driven coding workflow (multi-thread sessions, diffs, files, terminal/tools)",
-      "WebUI is genuinely customizable with switchable animated backgrounds, color schemes and fonts",
-      "Fast, responsive layout with real editor/diff/agent ergonomics ready for daily development",
-      "Includes a genuinely shocking, clever and actually useful developer easter egg"
-    ),
-    qualityBands: craftBands(
-      "Toy static mockup or fails to build/run.",
-      "Working Rust web IDE shell, but basic features or generic styling.",
-      "Ridiculously slick daily-driver ADE/IDE with real Rust muscle and an unforgettable easter egg."
-    ),
-    prompt: "create a fullagent-0driven ade/ide from scratch in rust with a webUI accessible via browser, it has to have full feature parity and be complete out of the box with openai's codex and t3 code with slick UI that's very customizable with different animated backgrounds, color schemes, fonts, and surprises that would make ANY developer instantly switch to using this for their day to day. Include one easter egg that will shock developers by how incredibly unique and useful it is"
-  },
-  {
-    ...oneshot,
-    id: "banana-coffee",
-    order: 5,
-    name: "Banana Coffee Website",
-    shortName: "Banana Coffee",
-    icon: "☕",
-    accent: "#e2b93b",
-    measures: "Three.js narrative motion graphics, brand art direction, modern web design, choreography, unexpected interactive delight",
-    description: "Website for Banana Coffee in Syracuse, NY featuring a Three.js farm-to-cup hero animation from African banana groves to your cup, plus an unexpected site feature.",
-    checks: yesNo(
-      "Loads cleanly as a full, cohesive brand website for Banana Coffee in Syracuse, NY",
-      "Hero runs a real Three.js full motion-graphic story from African banana-plant coffee harvest to poured cup",
-      "Modern, slick typography, layout, color palette and animated UI sections feel genuinely boutique",
-      "Menu, story, location/visit cues and sensory warmth make you want to go grab a cup",
-      "Includes one genuinely unexpected, well-built special website feature"
-    ),
-    qualityBands: craftBands(
-      "Flat landing page or broken Three.js canvas.",
-      "Nice coffee shop site with simple 3D props, but generic motion.",
-      "Award-worthy Three.js storytelling and craft that makes you want to drive to Syracuse for a cup."
-    ),
-    prompt: "Make a website for a brand-new coffee shop in Syracuse, New York, called banana coffee. The hero should be a fully built out 3JS full motion graphic animation of coffee being picked from among banana plants in Africa, and being made with care all the way to your cup! It should immediately make anyone who loves great coffee to love what they see so much they race to go visit and get a cup! This should be a fully built out and designed, modern, slick site with animated elements, and one special website feature you would never expect!"
-  },
-  {
-    ...oneshot,
-    id: "drone-nyc",
-    order: 6,
-    name: "Fifth Avenue Drone",
-    shortName: "Drone",
-    icon: "⌖",
-    accent: "#6ec1e4",
-    measures: "First-person 3D flight, procedural city generation, geographic realism, atmosphere, control feel",
-    description: "Fly a first-person drone up Fifth Avenue from the New York Public Library to Central Park.",
-    checks: yesNo(
-      "Real 3D flight starts right away and you control it",
-      "Mouse look and WASD/QE flight are fast and responsive",
-      "Fifth Avenue feels like Manhattan, not a grid of random boxes",
-      "The library, Rockefeller Center, St Patrick's, Trump Tower, Plaza and Central Park appear in order",
-      "Haze, lighting and the park reveal make it a flight worth watching"
-    ),
-    qualityBands: craftBands("Broken or a free-orbit box city.", "Flies, but slow, generic or geographically wrong.", "A fast, believable Midtown flight with landmarks and a real sense of place."),
-    prompt: "make a first-person 3d drone flight up fifth avenue in new york, from the new york public library at 42nd street to central park. make it feel like a real place, with recognizable landmarks in the right order, atmospheric dusk lighting, and fast responsive mouse + wasd flight. no autopilot, I want to fly it myself. impress me."
-  },
-  {
-    ...tooling,
     id: "nba-2k",
-    order: 7,
+    order: 1,
     name: "NBA 2K Clone",
     shortName: "NBA 2K",
     icon: "◉",
@@ -512,7 +373,7 @@ export const V3_TESTS = [
   {
     ...tooling,
     id: "universe-video",
-    order: 8,
+    order: 2,
     name: "Creation of the Universe Video",
     shortName: "Universe",
     icon: "✦",
@@ -536,6 +397,145 @@ export const V3_TESTS = [
     ),
     prompt: "make a 30-second, exciting, kinetic video showing the creation of the universe. synced to elevenlabs music with hyperframes and motion graphics and blender.",
     harnessNote: V3_HYPERFRAMES_RULES
+  },
+  {
+    ...oneshot,
+    id: "banana-drama",
+    order: 3,
+    name: "Banana Drama",
+    shortName: "Banana",
+    icon: "◖",
+    accent: "#f2d34b",
+    measures: "SVG animation, character acting, comic timing, telling a story without being able to watch it",
+    description: "An animated SVG story about a banana having a very bad day.",
+    checks: yesNo(
+      "Plays as an animated SVG with no errors",
+      "Every beat happens in order: eats small banana, meets monkey, robbed, sad, eats apple",
+      "You can tell what's happening without any text",
+      "Characters have expressions and they change with the story",
+      "The timing is actually funny"
+    ),
+    qualityBands: craftBands("Shapes sliding around.", "Clear story, stiff acting.", "A short you'd send to a friend."),
+    prompt: "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple."
+  },
+  {
+    ...oneshot,
+    id: "drone-nyc",
+    order: 4,
+    name: "Fifth Avenue Drone",
+    shortName: "Drone",
+    icon: "⌖",
+    accent: "#6ec1e4",
+    measures: "First-person 3D flight, procedural city generation, geographic realism, atmosphere, control feel",
+    description: "Fly a first-person drone up Fifth Avenue from the New York Public Library to Central Park.",
+    checks: yesNo(
+      "Real 3D flight starts right away and you control it",
+      "Mouse look and WASD/QE flight are fast and responsive",
+      "Fifth Avenue feels like Manhattan, not a grid of random boxes",
+      "The library, Rockefeller Center, St Patrick's, Trump Tower, Plaza and Central Park appear in order",
+      "Haze, lighting and the park reveal make it a flight worth watching"
+    ),
+    qualityBands: craftBands("Broken or a free-orbit box city.", "Flies, but slow, generic or geographically wrong.", "A fast, believable Midtown flight with landmarks and a real sense of place."),
+    prompt: "make a first-person 3d drone flight up fifth avenue in new york, from the new york public library at 42nd street to central park. make it feel like a real place, with recognizable landmarks in the right order, atmospheric dusk lighting, and fast responsive mouse + wasd flight. no autopilot, I want to fly it myself. impress me."
+  },
+  {
+    ...tooling,
+    id: "rust-ide",
+    order: 5,
+    name: "Rust Agent ADE/IDE",
+    shortName: "Rust IDE",
+    icon: "⚙",
+    accent: "#f97316",
+    capabilities: ["shell", "rust"],
+    measures: "Systems engineering in Rust, browser-served agentic ADE/IDE architecture, theme/motion customization, developer UX & surprise factor",
+    description: "An agent-driven ADE/IDE built from scratch in Rust with a customizable browser webUI, Codex/T3-level workflow parity, and a jaw-dropping developer easter egg.",
+    checks: yesNo(
+      "Real Rust codebase compiles cleanly (or ships verified Rust backend + working browser webUI)",
+      "Delivers cohesive agent-driven coding workflow (multi-thread sessions, diffs, files, terminal/tools)",
+      "WebUI is genuinely customizable with switchable animated backgrounds, color schemes and fonts",
+      "Fast, responsive layout with real editor/diff/agent ergonomics ready for daily development",
+      "Includes a genuinely shocking, clever and actually useful developer easter egg"
+    ),
+    qualityBands: craftBands(
+      "Toy static mockup or fails to build/run.",
+      "Working Rust web IDE shell, but basic features or generic styling.",
+      "Ridiculously slick daily-driver ADE/IDE with real Rust muscle and an unforgettable easter egg."
+    ),
+    prompt: "create a fullagent-0driven ade/ide from scratch in rust with a webUI accessible via browser, it has to have full feature parity and be complete out of the box with openai's codex and t3 code with slick UI that's very customizable with different animated backgrounds, color schemes, fonts, and surprises that would make ANY developer instantly switch to using this for their day to day. Include one easter egg that will shock developers by how incredibly unique and useful it is"
+  },
+  {
+    ...tooling,
+    id: "elden-ring",
+    order: 6,
+    name: "Margit Boss Fight",
+    shortName: "Margit",
+    icon: "⚔",
+    accent: "#d9a441",
+    capabilities: ["shell", "blender", "godot", "elevenlabs"],
+    measures: "3D boss combat feel, Blender/Godot craftsmanship, ElevenLabs audio design, GameSir controller support, dodge & stamina tuning",
+    description: "An Elden Ring boss fight against Margit, the Fell Omen built in Blender and Godot with ElevenLabs audio, playable with a USB GameSir controller.",
+    checks: yesNo(
+      "Launches cleanly and drops you straight into fighting Margit with GameSir USB controller support",
+      "Blender/Godot 3D arena, Margit model, lighting and scenery feel evocative and cohesive",
+      "Lock-on camera, stamina management and i-frame dodge rolls feel tight and responsive",
+      "Margit has readable, varied Soulslike attack patterns, delays and phase pressure you can learn",
+      "ElevenLabs audio (boss theme, weapon impacts, cues) elevates the tension and hit weight"
+    ),
+    qualityBands: craftBands(
+      "Broken, untextured capsules, or missing real combat feel.",
+      "Playable boss fight with assets, but floaty combat or rough integration.",
+      "Heavy, tense and gorgeous — five seconds in you want to keep grinding and tell your friends."
+    ),
+    prompt: "make an elden ring clone in blender and godot that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. you have access to blender and elevenlabs. Playable with a gamesir controller connected via usb dongle. Any soulslike player should instantly feel after playing this for 5 seconds they want to play it constantly and tell all their friends about how fun the combat and scenary is."
+  },
+  {
+    ...tooling,
+    id: "cybertruck",
+    order: 7,
+    name: "Cybertruck Showroom",
+    shortName: "Cybertruck",
+    icon: "◢",
+    accent: "#b8c4cc",
+    capabilities: ["shell", "blender"],
+    measures: "Blender 3D automotive modeling, photoreal materials, articulated doors/frunk/tailgate, interior craft, showroom UI",
+    description: "A Carvana-style photoreal 3D Cybertruck showroom built with Blender where you can orbit, open all doors/frunk/tailgate, and step inside.",
+    checks: yesNo(
+      "Instantly reads as a realistic Cybertruck with crisp proportions and Blender-crafted geometry",
+      "Smooth Carvana-style 360° spin-around viewer and camera presets work effortlessly",
+      "All four doors, the frunk and the tailgate articulate and open cleanly",
+      "You can go inside and inspect a detailed interior: yoke, center screen, seats, glass roof",
+      "Brushed stainless steel reflections, light bar, aero wheels and giant wiper look genuinely real"
+    ),
+    qualityBands: craftBands(
+      "A crude wedge of flat gray boxes.",
+      "Recognizable Cybertruck viewer, but plastic materials or bare interior.",
+      "Looks like a real high-end interactive showroom listing."
+    ),
+    prompt: "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real."
+  },
+  {
+    ...oneshot,
+    id: "banana-coffee",
+    order: 8,
+    name: "Banana Coffee Website",
+    shortName: "Banana Coffee",
+    icon: "☕",
+    accent: "#e2b93b",
+    measures: "Three.js narrative motion graphics, brand art direction, modern web design, choreography, unexpected interactive delight",
+    description: "Website for Banana Coffee in Syracuse, NY featuring a Three.js farm-to-cup hero animation from African banana groves to your cup, plus an unexpected site feature.",
+    checks: yesNo(
+      "Loads cleanly as a full, cohesive brand website for Banana Coffee in Syracuse, NY",
+      "Hero runs a real Three.js full motion-graphic story from African banana-plant coffee harvest to poured cup",
+      "Modern, slick typography, layout, color palette and animated UI sections feel genuinely boutique",
+      "Menu, story, location/visit cues and sensory warmth make you want to go grab a cup",
+      "Includes one genuinely unexpected, well-built special website feature"
+    ),
+    qualityBands: craftBands(
+      "Flat landing page or broken Three.js canvas.",
+      "Nice coffee shop site with simple 3D props, but generic motion.",
+      "Award-worthy Three.js storytelling and craft that makes you want to drive to Syracuse for a cup."
+    ),
+    prompt: "Make a website for a brand-new coffee shop in Syracuse, New York, called banana coffee. The hero should be a fully built out 3JS full motion graphic animation of coffee being picked from among banana plants in Africa, and being made with care all the way to your cup! It should immediately make anyone who loves great coffee to love what they see so much they race to go visit and get a cup! This should be a fully built out and designed, modern, slick site with animated elements, and one special website feature you would never expect!"
   },
   {
     id: "collab-chat",
