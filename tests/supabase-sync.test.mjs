@@ -300,3 +300,53 @@ test("upgrade path reconciles pre-existing unpushed rows once and falls back cle
   assert.equal(push2.rowsPushed, 0);
   assert.equal(remote.requests.length, 0);
 });
+
+test("jobs and job_items stay local by default and legacy queue triggers are removed", async () => {
+  const rootDir = makeTempRoot();
+  const db = makeLocalDb();
+  const remote = makeFakeSupabase();
+  remote.setRow("models", 1, { id: 1, openrouter_id: "a/m1", display_name: "M1" }, "2026-11-26T10:00:00.000Z", "2026-11-26T10:00:01.000Z");
+  remote.setRow("jobs", "v2-job-1", { id: "v2-job-1", status: "running" }, "2026-11-26T10:00:05.000Z", "2026-11-26T10:00:02.000Z");
+  remote.setRow("job_items", 77, { id: 77, job_id: "v2-job-1", model_id: 1, status: "running" }, "2026-11-26T10:00:05.000Z", "2026-11-26T10:00:03.000Z");
+
+  // Simulate legacy triggers/dirty queue rows left over from an older version.
+  db.exec(`
+    CREATE TABLE sync_meta(k TEXT PRIMARY KEY, v TEXT);
+    CREATE TABLE sync_dirty(store TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(store,id));
+    CREATE TABLE sync_tombstone(store TEXT NOT NULL, id TEXT NOT NULL, deleted_at REAL NOT NULL, PRIMARY KEY(store,id));
+    CREATE TRIGGER pg_sync_jobs_ai AFTER INSERT ON jobs BEGIN SELECT 1; END;
+    INSERT INTO sync_dirty VALUES('jobs', 'old-job');
+    INSERT INTO sync_tombstone VALUES('job_items', '99', 12345);
+  `);
+
+  const sync = await initSupabaseSync({ db, rootDir, fetchImpl: remote.fetchImpl });
+  assert.equal(sync.status().syncJobs, false);
+  assert.deepEqual(sync.status().stores, ["models", "results"]);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name='pg_sync_jobs_ai'").get(), undefined);
+  assert.equal(db.prepare("SELECT count(*) AS c FROM sync_dirty WHERE store IN ('jobs','job_items')").get().c, 0);
+  assert.equal(db.prepare("SELECT count(*) AS c FROM sync_tombstone WHERE store IN ('jobs','job_items')").get().c, 0);
+
+  // Pull merges models, ignores remote jobs/job_items.
+  const p = await sync.pull();
+  assert.equal(p.rowsMerged, 1);
+  assert.equal(db.prepare("SELECT count(*) AS c FROM models").get().c, 1);
+  assert.equal(db.prepare("SELECT count(*) AS c FROM jobs").get().c, 0);
+  assert.equal(db.prepare("SELECT count(*) AS c FROM job_items").get().c, 0);
+
+  // Local job writes stay local and push makes zero HTTP calls.
+  db.prepare("INSERT INTO jobs(id, status) VALUES('v3-local-job', 'queued')").run();
+  db.prepare("INSERT INTO job_items(id, job_id, model_id, status) VALUES(1, 'v3-local-job', 1, 'queued')").run();
+  remote.clearRequests();
+  const push = await sync.push();
+  assert.equal(push.rowsPushed, 0);
+  assert.equal(remote.requests.length, 0);
+  assert.equal(remote.rows.has("jobs:v3-local-job"), false);
+
+  // Explicit opt-in syncJobs=true reconciles and pulls remote jobs/job_items.
+  const optIn = await initSupabaseSync({ db, rootDir, fetchImpl: remote.fetchImpl, syncJobs: true });
+  assert.equal(optIn.status().syncJobs, true);
+  assert.deepEqual(optIn.status().stores, ["models", "results", "jobs", "job_items"]);
+  await optIn.pull();
+  assert.equal(db.prepare("SELECT status FROM jobs WHERE id='v2-job-1'").get().status, "running");
+  assert.equal(db.prepare("SELECT status FROM job_items WHERE id=77").get().status, "running");
+});

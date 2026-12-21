@@ -1085,3 +1085,94 @@ test("raw model capability isolation: server defaults PG_ROOT outside HOME and r
   assert.ok(src.includes("PG_V3_ALLOW_SUBSCRIPTION_CLI"), "V3 should bypass subscription CLI wrappers unless explicitly opted in");
   assert.ok(src.includes("(isV3 && !allowV3SubCli)"), "V3 runs must default needsAgentRunner to true");
 });
+
+test("queue battery isolation: unpaused V3 server never requeues V2 jobs or interrupts synced V2 runs", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-v3-qiso-"));
+  const dbPath = path.join(tmpDir, "results.db");
+  const arenaRoot = path.join(tmpDir, "arena");
+  const seed = new DatabaseSync(dbPath);
+  seed.exec(`
+    CREATE TABLE models(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, openrouter_id TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'OpenRouter', source TEXT NOT NULL DEFAULT 'openrouter',
+      color TEXT NOT NULL DEFAULT '#8b7cff', created INTEGER NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
+      archived INTEGER NOT NULL DEFAULT 0, reasoning_level TEXT
+    );
+    CREATE TABLE results(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, model TEXT NOT NULL, test TEXT NOT NULL,
+      score TEXT, corr TEXT, qual TEXT, date TEXT, notes TEXT, type TEXT, output TEXT, created INTEGER,
+      test_id TEXT, model_id INTEGER, status TEXT NOT NULL DEFAULT 'complete',
+      correctness INTEGER, quality INTEGER, scored INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER, error TEXT, finish_reason TEXT, usage_json TEXT, rubric_json TEXT,
+      batch_id TEXT, started INTEGER, completed INTEGER, benchmark_version TEXT DEFAULT 'v2.0',
+      source TEXT NOT NULL DEFAULT 'auto', run_index INTEGER NOT NULL DEFAULT 1, run_total INTEGER NOT NULL DEFAULT 1,
+      reasoning_level TEXT
+    );
+    CREATE TABLE jobs(
+      id TEXT PRIMARY KEY, status TEXT NOT NULL, created INTEGER NOT NULL, started INTEGER, completed INTEGER,
+      total INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
+      current_json TEXT, error TEXT
+    );
+    CREATE TABLE job_items(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, result_id INTEGER NOT NULL,
+      model_id INTEGER NOT NULL, test_id TEXT NOT NULL, position INTEGER NOT NULL,
+      status TEXT NOT NULL, error TEXT, started INTEGER, completed INTEGER
+    );
+  `);
+  const now = Date.now();
+  seed.prepare("INSERT INTO models(id,openrouter_id,display_name,created) VALUES(1,'test/m1','Test M1',?)").run(now);
+  seed.prepare("INSERT INTO jobs(id,status,created,total,done,failed) VALUES('v2-active','running',?,1,0,0)").run(now);
+  seed.prepare("INSERT INTO results(id,model,test,date,type,output,created,test_id,model_id,status,batch_id,benchmark_version,rubric_json) VALUES(101,'Test M1','Comic Studio','2026-12-21','html','',?,'comic-studio',1,'running','v2-active','v2.0','{\"battery\":\"v2.0\"}')").run(now);
+  seed.prepare("INSERT INTO job_items(id,job_id,result_id,model_id,test_id,position,status) VALUES(1,'v2-active',101,1,'comic-studio',0,'running')").run();
+  // Synced live V2 result from another machine with no local job_items row.
+  seed.prepare("INSERT INTO results(id,model,test,date,type,output,created,test_id,model_id,status,batch_id,benchmark_version,rubric_json) VALUES(102,'Test M1','Site Remake','2026-12-21','html','',?,'site-remake',1,'running','v2-remote','v2.0','{\"battery\":\"v2.0\"}')").run(now);
+  // Synced live V3 result from another machine whose batch_id is not in local jobs.
+  seed.prepare("INSERT INTO results(id,model,test,date,type,output,created,test_id,model_id,status,batch_id,benchmark_version,rubric_json) VALUES(103,'Test M1','Rust IDE','2026-12-21','html','',?,'rust-ide',1,'running','v3-remote','v3.0','{\"battery\":\"v3.0\"}')").run(now);
+  seed.close();
+
+  const port = 19000 + Math.floor(Math.random() * 900);
+  const child = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
+    cwd: path.resolve(import.meta.dirname, ".."),
+    env: {
+      ...process.env,
+      PG_PORT: String(port),
+      PG_DB_PATH: dbPath,
+      PG_NO_OPEN: "1",
+      PG_PAUSE_QUEUE: "0",
+      PG_SUPABASE_SYNC: "0",
+      PG_ARENA_ROOT: arenaRoot,
+      PG_ONESHOT_DIR: "",
+      PG_ONESHOT_SUBSCRIPTIONS: "0"
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  try {
+    let health = null;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+        if (res.ok) { health = await res.json(); break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.ok(health, "server did not start");
+    assert.deepEqual(health.queueBatteries, ["v3.0"]);
+    assert.equal(health.queuedJobs, 0);
+    assert.equal(health.activeJobs, 0);
+
+    const check = new DatabaseSync(dbPath);
+    try {
+      assert.equal(check.prepare("SELECT status FROM jobs WHERE id='v2-active'").get().status, "running");
+      assert.equal(check.prepare("SELECT status FROM job_items WHERE id=1").get().status, "running");
+      assert.equal(check.prepare("SELECT status FROM results WHERE id=101").get().status, "running");
+      assert.equal(check.prepare("SELECT status FROM results WHERE id=102").get().status, "running");
+      assert.equal(check.prepare("SELECT status FROM results WHERE id=103").get().status, "running");
+    } finally {
+      check.close();
+    }
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((resolve) => child.once("exit", resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

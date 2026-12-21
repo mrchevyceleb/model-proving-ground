@@ -41,6 +41,13 @@ function staleSources(){
   return BOOT_SOURCES.filter(file=>sourceHash(file)!==BOOT_SOURCE_HASHES.get(file));
 }
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
+function parseQueueBatteries(raw, fallback){
+  const list = String(raw || "").split(",").map(v => v.trim()).filter(isValidVersion);
+  return new Set(list.length ? list : [fallback]);
+}
+// Each server instance only claims/recovers queued jobs belonging to its own
+// configured battery version(s), even if PG_SYNC_JOBS=1 is explicitly enabled.
+const QUEUE_BATTERIES = parseQueueBatteries(process.env.PG_QUEUE_BATTERIES, BENCHMARK_VERSION);
 
 // Results live in the repo-local results.db. Supabase (supabase-sync.mjs) is the
 // shared brain across machines: multi-writer per-row last-write-wins sync. Pull on
@@ -380,16 +387,70 @@ if(sync.enabled){
   }
 }
 
-// A crash may leave the currently claimed item marked running. Requeue it so
-// the exact model/test resumes on the next launch instead of disappearing.
-// A paused peer owns no workers: never requeue another machine's shared run.
+function jobBelongsToQueueBatteries(jobId){
+  const rows=db.prepare(`SELECT ji.test_id,r.benchmark_version,r.rubric_json,r.created
+    FROM job_items ji
+    LEFT JOIN results r ON r.id=ji.result_id
+    WHERE ji.job_id=?`).all(jobId);
+  if(!rows.length) return false;
+  return rows.every(row=>{
+    const ver=classifyResultVersion({
+      benchmark_version:row.benchmark_version,
+      rubric_json:row.rubric_json,
+      test_id:row.test_id,
+      created:row.created
+    });
+    return QUEUE_BATTERIES.has(isValidVersion(ver)?ver:BENCHMARK_VERSION);
+  });
+}
+function ownedJobIdsWithStatuses(statuses){
+  if(!statuses.length) return [];
+  const marks=statuses.map(()=>"?").join(",");
+  return db.prepare(`SELECT id FROM jobs WHERE status IN (${marks})`).all(...statuses)
+    .map(row=>row.id)
+    .filter(jobBelongsToQueueBatteries);
+}
+function requeueOwnedJobs(jobIds,{resetCompleted=false}={}){
+  if(!jobIds.length) return;
+  const resetItem=resetCompleted
+    ? "UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL,completed=NULL WHERE job_id=? AND status='running'"
+    : "UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL WHERE job_id=? AND status='running'";
+  const resetResult=resetCompleted
+    ? "UPDATE results SET status='queued',error=NULL,started=NULL,completed=NULL WHERE id IN (SELECT result_id FROM job_items WHERE job_id=? AND status='queued')"
+    : "UPDATE results SET status='queued',error=NULL,started=NULL WHERE id IN (SELECT result_id FROM job_items WHERE job_id=? AND status='queued')";
+  const resetJob=resetCompleted
+    ? "UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE id=? AND status IN ('running','cancelling')"
+    : "UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE id=? AND status IN ('running','queued','cancelling') AND EXISTS (SELECT 1 FROM job_items WHERE job_items.job_id=jobs.id AND job_items.status='queued')";
+  const stmtItem=db.prepare(resetItem);
+  const stmtResult=db.prepare(resetResult);
+  const stmtJob=db.prepare(resetJob);
+  for(const id of jobIds){
+    stmtItem.run(id);
+    stmtResult.run(id);
+    stmtJob.run(id);
+  }
+}
+
+// A crash may leave the currently claimed item marked running. Requeue only
+// jobs owned by this server's configured battery so peers running another
+// battery (e.g. V2 vs V3 sharing Supabase) never hijack or interrupt each other.
 if(!PAUSE_QUEUE){
   db.exec("BEGIN IMMEDIATE");
   try{
-    db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL WHERE status='running'").run();
-    db.prepare("UPDATE results SET status='queued',error=NULL,started=NULL WHERE id IN (SELECT result_id FROM job_items WHERE status='queued')").run();
-    db.prepare("UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE status IN ('running','queued','cancelling') AND EXISTS (SELECT 1 FROM job_items WHERE job_items.job_id=jobs.id AND job_items.status='queued')").run();
-    db.prepare("UPDATE results SET status='interrupted',error=COALESCE(error,'Run has no durable queue record') WHERE status IN ('queued','running') AND id NOT IN (SELECT result_id FROM job_items)").run();
+    const owned=ownedJobIdsWithStatuses(["running","queued","cancelling"]);
+    requeueOwnedJobs(owned);
+    const orphans=db.prepare(`SELECT id,batch_id,benchmark_version,rubric_json,test_id,created
+      FROM results
+      WHERE status IN ('queued','running') AND id NOT IN (SELECT result_id FROM job_items)`).all();
+    const hasLocalJob=db.prepare("SELECT 1 FROM jobs WHERE id=?");
+    const markInterrupted=db.prepare("UPDATE results SET status='interrupted',error=COALESCE(error,'Run has no durable queue record') WHERE id=?");
+    for(const row of orphans){
+      const ver=classifyResultVersion(row);
+      if(!QUEUE_BATTERIES.has(isValidVersion(ver)?ver:BENCHMARK_VERSION)) continue;
+      // Synced results from another machine have no local jobs row; leave them alone.
+      if(row.batch_id && !hasLocalJob.get(row.batch_id)) continue;
+      markInterrupted.run(row.id);
+    }
     db.exec("COMMIT");
   }catch(error){ db.exec("ROLLBACK");throw error; }
 }
@@ -1146,6 +1207,7 @@ function createPersistedJob(models,tests,reasoningOverride=undefined,version=BEN
 }
 
 if(!PAUSE_QUEUE)for(const row of db.prepare("SELECT id FROM jobs WHERE status='queued' ORDER BY created,id").all()){
+  if(!jobBelongsToQueueBatteries(row.id)) continue;
   const job=loadPersistedJob(row.id);
   if(job){jobs.set(job.id,job);jobQueue.push(job);}
 }
@@ -1685,6 +1747,8 @@ async function handleApi(req,res,url){
         activeJobs:activeJobCount,
         jobConcurrency:JOB_CONCURRENCY,testConcurrency:TEST_CONCURRENCY,
         queuedJobs:jobQueue.length,
+        queuePaused:PAUSE_QUEUE,
+        queueBatteries:[...QUEUE_BATTERIES],
         version:BENCHMARK_VERSION,
         activeVersion:BENCHMARK_VERSION,
         availableVersions:[V3_VERSION,V2_VERSION],
@@ -2320,6 +2384,8 @@ server.listen(PORT,"127.0.0.1",()=>{
   console.log(`  Results DB: ${DB_PATH}`);
   console.log(`  OpenRouter: ${OPENROUTER_KEY ? "ready" : "key missing"}`);
   console.log(`  LM Studio:  ${LM_STUDIO_API}`);
+  console.log(`  Queue:      ${PAUSE_QUEUE ? "paused" : [...QUEUE_BATTERIES].join(", ")}`);
+  console.log(`  Sync:       ${sync.enabled ? `${(sync.status().stores||[]).join(", ")}${sync.status().syncJobs ? "" : " (jobs local-only)"}` : "disabled"}`);
   console.log("  (close this window to stop the server)\n");
   if(jobQueue.length)console.log(`  Resuming ${jobQueue.length} durable benchmark job(s).\n`);
   if(CATALOG_SYNC_ENABLED) console.log(`  Catalog:    auto-adding new OpenRouter releases every ${CATALOG_SYNC_MINUTES}m`);
@@ -2342,9 +2408,7 @@ function shutdown(){
   abortAllJobResources();
   if(!PAUSE_QUEUE)try{
     db.exec("BEGIN IMMEDIATE");
-    db.prepare("UPDATE job_items SET status='queued',error='Resuming after server restart',started=NULL,completed=NULL WHERE status='running'").run();
-    db.prepare("UPDATE results SET status='queued',error=NULL,started=NULL,completed=NULL WHERE id IN (SELECT result_id FROM job_items WHERE status='queued')").run();
-    db.prepare("UPDATE jobs SET status='queued',started=NULL,current_json=NULL,error=NULL WHERE status IN ('running','cancelling')").run();
+    requeueOwnedJobs(ownedJobIdsWithStatuses(["running","cancelling"]),{resetCompleted:true});
     db.exec("COMMIT");
   }catch{try{db.exec("ROLLBACK");}catch{}}
   // Fold WAL into results.db and push the final shared state to Supabase.
