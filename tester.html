@@ -39,7 +39,8 @@
   --bronze:#d98245;
   --radius:18px;
   --radius-sm:11px;
-  --sidebar:344px;
+  --sidebar-default:376px;
+  --sidebar:var(--sidebar-default);
   --shadow:0 26px 68px rgba(0,0,0,.58);
   --shadow-sm:0 10px 28px rgba(0,0,0,.36);
   --glass-edge:inset 0 1px 0 rgba(255,255,255,.07);
@@ -79,6 +80,14 @@ body.sidebar-collapsed .sidebar{opacity:0;visibility:hidden;pointer-events:none;
 
 /* Sidebar */
 .sidebar{position:sticky;top:0;height:100vh;border-right:1px solid var(--line);background:rgba(10,13,20,.84);backdrop-filter:blur(22px);display:flex;flex-direction:column;z-index:20;visibility:visible;transition:opacity 200ms var(--ease),transform 240ms var(--ease),visibility 0s linear 0s}
+.sidebar-resizer{position:absolute;top:0;right:-5px;width:10px;height:100%;cursor:col-resize;z-index:25;touch-action:none;user-select:none;background:transparent}
+.sidebar-resizer::before{content:"";position:absolute;top:0;bottom:0;left:4px;width:2px;background:transparent;transition:background-color 140ms var(--ease),box-shadow 140ms var(--ease)}
+.sidebar-resizer:hover::before,.sidebar-resizer:focus-visible::before,body.sidebar-resizing .sidebar-resizer::before{background:var(--acid);box-shadow:0 0 12px color-mix(in srgb,var(--acid) 65%,transparent)}
+.sidebar-resizer:focus-visible{outline:none}
+body.sidebar-resizing{cursor:col-resize!important;user-select:none!important}
+body.sidebar-resizing *{cursor:col-resize!important}
+body.sidebar-resizing .app-shell{transition:none!important}
+body.sidebar-collapsed .sidebar-resizer{display:none}
 .brand{height:70px;padding:0 16px 0 18px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);flex:none}
 .brand-mark{width:38px;height:38px;flex:none;border-radius:11px;background:linear-gradient(145deg,#192030,#0d1018);border:1px solid rgba(217,255,77,.42);color:var(--acid);display:grid;place-items:center;box-shadow:0 4px 20px rgba(217,255,77,.18)}
 .brand-mark svg{width:21px;height:21px;display:block}
@@ -161,8 +170,8 @@ body.sidebar-collapsed .sidebar{opacity:0;visibility:hidden;pointer-events:none;
 .model-swatch{width:4px;height:36px;border-radius:99px;background:var(--model-color);opacity:.76;transition:opacity 160ms var(--ease),height 160ms var(--ease)}
 .model-card.active .model-swatch,.model-card:hover .model-swatch{opacity:1;height:42px;box-shadow:0 0 14px color-mix(in srgb,var(--model-color),transparent 42%)}
 .model-main{min-width:0}
-.model-name{font-size:15px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-0.015em;display:flex;align-items:center;gap:6px}
-.model-name-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.model-name{font-size:14.5px;font-weight:600;color:var(--ink);line-height:1.26;letter-spacing:-0.015em;display:flex;align-items:flex-start;gap:6px}
+.model-name-text{min-width:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .model-rank-pill{flex:none;display:inline-grid;place-items:center;min-width:24px;height:20px;padding:0 5px;border-radius:6px;font-family:var(--display);font-size:11.5px;font-weight:700;color:var(--muted);background:rgba(255,255,255,.06)}
 .model-rank-pill.r1{background:rgba(245,197,66,.2);color:var(--gold);border:1px solid rgba(245,197,66,.4)}
 .model-rank-pill.r2{background:rgba(203,213,225,.16);color:var(--silver);border:1px solid rgba(203,213,225,.32)}
@@ -933,7 +942,7 @@ body.presenting .studio-v3-zone{display:none!important}
   .sidebar,body.sidebar-collapsed .sidebar{position:fixed;left:0;width:var(--sidebar);opacity:1;visibility:hidden;pointer-events:none;border-right-color:var(--line);overflow:visible;transform:translateX(-104%);transition:transform 220ms var(--ease),visibility 0s linear 220ms;box-shadow:var(--shadow)}
   body.sidebar-open .sidebar{transform:none!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important;transition:transform 220ms var(--ease),visibility 0s linear 0s}
   body.sidebar-open .sidebar-scrim{display:block}
-  .sidebar-collapse-btn{display:none}
+  .sidebar-collapse-btn,.sidebar-resizer{display:none}
   .topbar{padding:0 16px}
   .studio-v3-zone{padding:14px 16px 0}
   .view{padding:20px 16px 44px}
@@ -1045,6 +1054,7 @@ body.presenting .studio-v3-zone{display:none!important}
     </div>
     <div class="model-list" id="modelList"></div>
     <div class="sidebar-foot"><div class="key-state"><i class="key-dot" id="keyDot"></i><span id="keyState">Checking OpenRouter</span></div></div>
+    <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="Resize model roster sidebar" title="Drag to resize sidebar (double-click to reset)" tabindex="0"></div>
   </aside>
   <main class="main">
     <header class="topbar">
@@ -1185,6 +1195,7 @@ const state={
   rosterSort:["rank","default","alpha","company","out-cost"].includes(localStorage.getItem("pg_roster_sort"))?localStorage.getItem("pg_roster_sort"):"default",
   rosterSearch:"",
   sidebarCollapsed:localStorage.getItem("pg_sidebar_collapsed")==="1",
+  sidebarWidth:(()=>{try{const n=Number(localStorage.getItem("pg_sidebar_width"));return Number.isFinite(n)&&n>=260?n:376}catch{return 376}})(),
   compareLayout:["focus","pair","grid"].includes(localStorage.getItem("pg_compare_layout"))?localStorage.getItem("pg_compare_layout"):"pair",
   compareFocusId:null,comparePairIds:[],
   leaderSort:localStorage.getItem("pg_leader_sort")||"rank",
@@ -1691,6 +1702,69 @@ function syncStageAccent(){
   const model=activeModel();
   const accent=model?.color||"#d9ff4d";
   document.documentElement.style.setProperty("--stage-accent",accent);
+}
+const SIDEBAR_DEFAULT_WIDTH=376;
+const SIDEBAR_MIN_WIDTH=260;
+function readSavedSidebarWidth(){
+  try{
+    const saved=Number(localStorage.getItem("pg_sidebar_width"));
+    return Number.isFinite(saved)&&saved>=SIDEBAR_MIN_WIDTH?saved:SIDEBAR_DEFAULT_WIDTH;
+  }catch{return SIDEBAR_DEFAULT_WIDTH}
+}
+function sidebarMaxWidth(){
+  return Math.min(640,Math.max(420,Math.floor(window.innerWidth*0.48)));
+}
+function clampSidebarWidth(width){
+  const n=Number.isFinite(Number(width))?Number(width):SIDEBAR_DEFAULT_WIDTH;
+  return Math.round(Math.max(SIDEBAR_MIN_WIDTH,Math.min(sidebarMaxWidth(),n)));
+}
+function applySidebarWidth(width,{persist=true}={}){
+  const next=clampSidebarWidth(width);
+  state.sidebarWidth=next;
+  document.documentElement.style.setProperty("--sidebar",`${next}px`);
+  const resizer=$("sidebarResizer");
+  if(resizer){
+    resizer.setAttribute("aria-valuemin",String(SIDEBAR_MIN_WIDTH));
+    resizer.setAttribute("aria-valuemax",String(sidebarMaxWidth()));
+    resizer.setAttribute("aria-valuenow",String(next));
+  }
+  if(persist){try{localStorage.setItem("pg_sidebar_width",String(next))}catch{}}
+}
+function bindSidebarResizer(){
+  const resizer=$("sidebarResizer");
+  if(!resizer) return;
+  let dragging=false,pointerId=null,startX=0,startWidth=SIDEBAR_DEFAULT_WIDTH;
+  const finish=()=>{
+    if(!dragging) return;
+    dragging=false;
+    document.body.classList.remove("sidebar-resizing");
+    if(pointerId!=null){try{resizer.releasePointerCapture(pointerId)}catch{}pointerId=null}
+    applySidebarWidth(state.sidebarWidth,{persist:true});
+  };
+  resizer.addEventListener("pointerdown",event=>{
+    if(event.button!==0||window.innerWidth<=960||state.sidebarCollapsed) return;
+    event.preventDefault();
+    dragging=true;pointerId=event.pointerId;startX=event.clientX;startWidth=state.sidebarWidth||SIDEBAR_DEFAULT_WIDTH;
+    document.body.classList.add("sidebar-resizing");
+    try{resizer.setPointerCapture(event.pointerId)}catch{}
+  });
+  resizer.addEventListener("pointermove",event=>{
+    if(!dragging||event.pointerId!==pointerId) return;
+    applySidebarWidth(startWidth+(event.clientX-startX),{persist:false});
+  });
+  resizer.addEventListener("pointerup",finish);
+  resizer.addEventListener("pointercancel",finish);
+  resizer.addEventListener("dblclick",()=>applySidebarWidth(SIDEBAR_DEFAULT_WIDTH,{persist:true}));
+  resizer.addEventListener("keydown",event=>{
+    if(window.innerWidth<=960||state.sidebarCollapsed) return;
+    if(event.key==="ArrowRight"){event.preventDefault();applySidebarWidth((state.sidebarWidth||SIDEBAR_DEFAULT_WIDTH)+16)}
+    else if(event.key==="ArrowLeft"){event.preventDefault();applySidebarWidth((state.sidebarWidth||SIDEBAR_DEFAULT_WIDTH)-16)}
+    else if(event.key==="Home"){event.preventDefault();applySidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+  });
+  window.addEventListener("resize",()=>{
+    if(window.innerWidth<=960) document.documentElement.style.removeProperty("--sidebar");
+    else applySidebarWidth(state.sidebarWidth||readSavedSidebarWidth(),{persist:false});
+  });
 }
 function applySidebarCollapsed(collapsed){
   state.sidebarCollapsed=Boolean(collapsed);
@@ -2293,7 +2367,7 @@ function renderRoster(){
     const openEditor=Number(state.tagEditorModelId)===Number(model.id);
     return `${groupHeader}<div class="model-card ${active?"active":""}" style="--model-color:${escapeHtml(model.color)}" data-model-id="${model.id}" draggable="${state.rosterSort==="default"}" tabindex="0" role="button" aria-label="Select ${escapeHtml(model.display_name)}, ${showScore?`score ${avgLabel}`:`coverage ${coverageLabel}`}, thinking ${reasoningShort(think)}">
       <i class="model-swatch"></i>
-      <div class="model-main"><div class="model-name">${rankBadge}<span class="model-name-text">${escapeHtml(model.display_name)}</span>${model.source==="lm-studio"?` <span class="source-badge">Local</span>`:model.source==="manual"?` <span class="source-badge manual">Manual</span>`:""}</div><div class="model-meta-line">${pricingRef(model,{compact:true})}<span>·</span>${thinkingBadge(think,{compact:true})}</div>${modelTagMarkup(model)}</div>
+      <div class="model-main"><div class="model-name">${rankBadge}<span class="model-name-text" title="${escapeHtml(model.display_name)}">${escapeHtml(model.display_name)}</span>${model.source==="lm-studio"?` <span class="source-badge">Local</span>`:model.source==="manual"?` <span class="source-badge manual">Manual</span>`:""}</div><div class="model-meta-line">${pricingRef(model,{compact:true})}<span>·</span>${thinkingBadge(think,{compact:true})}</div>${modelTagMarkup(model)}</div>
       <div class="model-side">
         <div class="model-score ${showScore?"":"pending"}" title="${escapeHtml(scoreTitle)}">${avgLabel}<small>${coverageLabel}</small></div>
         <div class="model-actions">
@@ -3992,6 +4066,7 @@ async function init(){
     }
     if(!state.activeModelId&&state.models.length)state.activeModelId=state.models[0].id;
     applySidebarCollapsed(state.sidebarCollapsed);
+    if(window.innerWidth>960) applySidebarWidth(state.sidebarWidth,{persist:false});
     enrichAutoSyncedModels();
     $("keyDot").classList.toggle("ready",state.config.keyConfigured);$("keyState").textContent=state.config.keyConfigured?"OpenRouter secured · LM Studio on demand":"LM Studio local ready · OpenRouter key missing";
     if($("tickerTrack")){const phrases=state.config.tests.map(test=>`<b>${String(test.order).padStart(2,"0")}</b>${escapeHtml(test.name)} · ${escapeHtml(test.measures)}`).join(" &nbsp;&nbsp; ");$("tickerTrack").innerHTML=phrases+" &nbsp;&nbsp; "+phrases;}
@@ -4015,6 +4090,7 @@ $("mobileMenu").addEventListener("click",()=>{
   else applySidebarCollapsed(!state.sidebarCollapsed);
 });
 $("sidebarCollapseBtn")?.addEventListener("click",()=>applySidebarCollapsed(true));
+bindSidebarResizer();
 $("autoTagManageBtn")?.addEventListener("click",autoTagUntaggedModels);
 // Roster search + sort controls
 $("rosterSearch")?.addEventListener("input",event=>{state.rosterSearch=event.target.value;renderRoster()});
