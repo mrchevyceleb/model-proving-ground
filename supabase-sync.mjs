@@ -378,6 +378,14 @@ export async function initSupabaseSync({
     return out;
   }
 
+  function toSqliteValue(col, value){
+    if(value === undefined) return null;
+    if(value !== null && typeof value === "object" && col.endsWith("_json")){
+      return JSON.stringify(value);
+    }
+    return value;
+  }
+
   // True upsert (ON CONFLICT DO UPDATE), NOT INSERT OR REPLACE. REPLACE deletes
   // the existing row first, which would fire ON DELETE CASCADE on FK children
   // (job_items -> jobs/results) and destroy newer child rows.
@@ -391,7 +399,7 @@ export async function initSupabaseSync({
       ? ` ON CONFLICT(id) DO UPDATE SET ${nonId.map(c => `${quoteIdent(c)}=excluded.${quoteIdent(c)}`).join(",")}`
       : ` ON CONFLICT(id) DO NOTHING`;
     const sql = `INSERT INTO ${quoteIdent(store)} (${cols.map(quoteIdent).join(",")}) VALUES (${cols.map(() => "?").join(",")})${conflict}`;
-    db.prepare(sql).run(...cols.map(c => data[c]));
+    db.prepare(sql).run(...cols.map(c => toSqliteValue(c, data[c])));
   }
 
   // Apply a remote data row under LWW. Returns true if it changed local state.

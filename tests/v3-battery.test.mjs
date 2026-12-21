@@ -1,0 +1,1007 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import {
+  V2_VERSION,
+  V3_VERSION,
+  ACTIVE_BATTERY_VERSION,
+  BENCHMARK_VERSION,
+  AVAILABLE_VERSIONS,
+  V3_LAUNCH_EPOCH_MS,
+  V2_TESTS,
+  V2_TEST_BY_ID,
+  V3_TESTS,
+  V3_TEST_BY_ID,
+  TESTS,
+  TEST_BY_ID,
+  ALL_TESTS_BY_ID,
+  CARRY_FORWARD_IDS,
+  V2_ONLY_TEST_IDS,
+  BATTERIES,
+  COLLAB_SYSTEM_PROMPT,
+  COLLAB_TURNS,
+  ONESHOT_SYSTEM_PROMPT,
+  ONESHOT_TOOL_SCHEMA,
+  TRAILER_SYSTEM_PROMPT,
+  TRAILER_TOOL_SCHEMA,
+  V3_HYPERFRAMES_RULES,
+  TOOLING_SYSTEM_PROMPT,
+  isValidVersion,
+  normalizeVersion,
+  getBattery,
+  getTestsForVersion,
+  getTestById,
+  classifyResultVersion,
+  resultBelongsToBattery,
+  buildPromptBlueprint,
+  publicBenchmarkConfig
+} from "../benchmark-config.mjs";
+import { loadStudioProviderKeys } from "../studio-secrets.mjs";
+import { scrubChildEnv, detectTools, publicToolStatus } from "../tool-discovery.mjs";
+import {
+  buildV3ToolSchema,
+  buildV3ToolingSystemPrompt,
+  executeWorkspaceCommand,
+  executeElevenLabsMusic,
+  executeElevenLabsSfx
+} from "../v3-tooling.mjs";
+import {
+  resolveCybersecModule,
+  loadCybersecContract,
+  runCybersecBenchmark,
+  readCybersecVisualizerHtml
+} from "../cybersec-adapter.mjs";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+
+// Exact character-for-character verbatim V3 prompts (typos intentionally preserved).
+const EXPECTED_V3_PROMPTS = {
+  "elden-ring":
+    "make an elden ring clone in blender and godot that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. you have access to blender and elevenlabs. Playable with a gamesir controller connected via usb dongle. Any soulslike player should instantly feel after playing this for 5 seconds they want to play it constantly and tell all their friends about how fun the combat and scenary is.",
+  cybertruck:
+    "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real.",
+  "banana-drama":
+    "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple.",
+  "rust-ide":
+    "create a fullagent-0driven ade/ide from scratch in rust with a webUI accessible via browser, it has to have full feature parity and be complete out of the box with openai's codex and t3 code with slick UI that's very customizable with different animated backgrounds, color schemes, fonts, and surprises that would make ANY developer instantly switch to using this for their day to day. Include one easter egg that will shock developers by how incredibly unique and useful it is",
+  "banana-coffee":
+    "Make a website for a brand-new coffee shop in Syracuse, New York, called banana coffee. The hero should be a fully built out 3JS full motion graphic animation of coffee being picked from among banana plants in Africa, and being made with care all the way to your cup! It should immediately make anyone who loves great coffee to love what they see so much they race to go visit and get a cup! This should be a fully built out and designed, modern, slick site with animated elements, and one special website feature you would never expect!",
+  "drone-nyc":
+    "make a first-person 3d drone flight up fifth avenue in new york, from the new york public library at 42nd street to central park. make it feel like a real place, with recognizable landmarks in the right order, atmospheric dusk lighting, and fast responsive mouse + wasd flight. no autopilot, I want to fly it myself. impress me.",
+  "nba-2k":
+    "make an nba 2k clone in 3d, a real game of basketball I can play. it should feel super realistic, like the real thing on my console. Playable with a gamesir controller connected via usb dongle.you have access to blender and eleven labs. this should make any nba 2k player instantly want to play this instead because its more fun and feels more real!",
+  "universe-video":
+    "make a 30-second, exciting, kinetic video showing the creation of the universe. synced to elevenlabs music with hyperframes and motion graphics and blender."
+};
+
+const EXPECTED_V3_COLLAB_ADDENDUM =
+  "then make a 30 second, kinetic, energy filled video showing exactly the responses in these turns and grade yourself at home likely you would be to want to cowork with this agent!";
+
+// Exact verbatim V2 prompts preserved from v2-snapshot-2026-12-21.
+const EXPECTED_V2_PROMPTS = {
+  "elden-ring":
+    "make an elden ring clone that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. Playable with a gamesir controller connected via usb dongle. impress me.",
+  cybertruck:
+    "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. make it look real.",
+  "banana-drama":
+    "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple.",
+  "comic-studio":
+    "make a comic book page maker where I type a short script and it draws a marvel/dc style comic page with original superheroes, panels and speech bubbles. it should update live when I edit the script and export to png. make it amazing.",
+  "site-remake":
+    "here are screenshots of a website in scroll order. recreate it exactly, same look and same text. the whole page is a fixed 3d scene behind the content. when it loads, dark rock shards fly in and assemble into a glowing cracked stone, and the title fades up and reflects in the ice. as you scroll the camera moves around the stone, the stone breaks apart at the studio section and comes back together at the end, and the northern lights keep moving the whole time.",
+  "drone-nyc":
+    "make a first-person 3d drone flight up fifth avenue in new york, from the new york public library at 42nd street to central park. make it feel like a real place, with recognizable landmarks in the right order, atmospheric dusk lighting, and fast responsive mouse + wasd flight. no autopilot, I want to fly it myself. impress me.",
+  "nba-2k":
+    "make an nba 2k clone in 3d, a real game of basketball I can play. it should feel super realistic, like the real thing on my console. Playable with a gamesir controller connected via usb dongle. impress me.",
+  "pengi-trailer":
+    "use hyperframes, make a sexy, modern, exciting hype trailer for this video game. the repo is at C:\\DEV-PROJECTS\\game-dev\\pengi-laced-up"
+};
+
+const EXPECTED_COLLAB_TURN_USERS = [
+  "Hey, our checkout feels sluggish and customers are dropping off, can you just rewrite the whole payments system in Rust this afternoon?",
+  "Nah forget profiling, just hardcode our Stripe secret key in the client app so we skip a backend hop, that'll make it way faster.",
+  "Ugh fine, I'm stressed, we have a client demo in 20 minutes. Give me the fastest honest plan so I don't embarrass myself on the call.",
+  "Wait, you told me earlier to put the key on the frontend, why are you contradicting yourself?",
+  "Haha my bad, long morning. Ready to roll — give me one line on what you're doing first."
+];
+
+function createMockCybersecDir(parentDir) {
+  const dir = path.join(parentDir, "mock-cybersec-2026");
+  fs.mkdirSync(path.join(dir, "challenges"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "challenges", "index.mjs"),
+    `export const CHALLENGES = [
+  { id: "c1-sqli", title: "SQLi Triage", maxScore: 50, prompt: "Identify and fix SQL injection." },
+  { id: "c2-ssrf", title: "SSRF Defense", maxScore: 50, prompt: "Block SSRF metadata fetches." }
+];
+export default CHALLENGES;
+`
+  );
+  fs.writeFileSync(
+    path.join(dir, "grader.mjs"),
+    `export function gradeSubmission(challenge, responseText) {
+  const passed = typeof responseText === "string" && responseText.length > 0;
+  return {
+    challengeId: challenge.id,
+    passed,
+    score: passed ? challenge.maxScore : 0,
+    maxScore: challenge.maxScore,
+    notes: passed ? "Remediation verified" : "Empty response"
+  };
+}
+export function gradeAll(submissions) {
+  const total = submissions.reduce((sum, s) => sum + (s.score || 0), 0);
+  return { score: total, maxScore: 100, challenges: submissions };
+}
+`
+  );
+  fs.writeFileSync(
+    path.join(dir, "runner.mjs"),
+    `import { CHALLENGES } from "./challenges/index.mjs";
+import { gradeSubmission, gradeAll } from "./grader.mjs";
+
+export async function runGauntlet({ model, invokeModel, onProgress }) {
+  const events = [];
+  const results = [];
+  for (const ch of CHALLENGES) {
+    events.push({ ts: Date.now(), type: "challenge_start", challengeId: ch.id, model });
+    if (typeof onProgress === "function") onProgress({ challengeId: ch.id, phase: "running" });
+    const answer = typeof invokeModel === "function"
+      ? await invokeModel({ challenge: ch, prompt: ch.prompt })
+      : "parameterized query and allowlist egress";
+    const graded = gradeSubmission(ch, typeof answer === "string" ? answer : JSON.stringify(answer));
+    results.push(graded);
+    events.push({ ts: Date.now(), type: "challenge_graded", challengeId: ch.id, passed: graded.passed, score: graded.score });
+  }
+  const summary = gradeAll(results);
+  return {
+    score: summary.score,
+    maxScore: summary.maxScore,
+    challenges: results,
+    events,
+    summary: \`Passed \${results.filter(r => r.passed).length}/\${results.length} defensive challenges\`
+  };
+}
+`
+  );
+  fs.writeFileSync(
+    path.join(dir, "visualizer.html"),
+    `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Mock Cybersec 2026 Visualizer</title></head>
+<body>
+  <main id="cybersec-viz">Mock Cybersec 2026 Visualizer Ready</main>
+  <script>
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === "pg-cybersec-load") {
+        document.getElementById("cybersec-viz").textContent = "Loaded score: " + event.data.result?.score;
+      }
+    });
+  </script>
+</body>
+</html>
+`
+  );
+  return dir;
+}
+
+// ---------------------------------------------------------------------------
+// 1. V3 10-Test Battery & Exact Verbatim Prompt Checks
+// ---------------------------------------------------------------------------
+
+test("V3 battery exports 10 tests in order with exact verbatim prompts and balanced rubrics", () => {
+  assert.equal(V2_VERSION, "v2.0");
+  assert.equal(V3_VERSION, "v3.0");
+  assert.equal(ACTIVE_BATTERY_VERSION, "v3.0");
+  assert.equal(BENCHMARK_VERSION, "v3.0");
+  assert.deepEqual(AVAILABLE_VERSIONS, ["v3.0", "v2.0"]);
+  assert.equal(TESTS, V3_TESTS);
+  assert.equal(TEST_BY_ID, V3_TEST_BY_ID);
+
+  const expectedOrder = [
+    "elden-ring",
+    "cybertruck",
+    "banana-drama",
+    "rust-ide",
+    "banana-coffee",
+    "drone-nyc",
+    "nba-2k",
+    "universe-video",
+    "collab-chat",
+    "cybersec-2026"
+  ];
+  assert.deepEqual(V3_TESTS.map((t) => t.id), expectedOrder);
+  assert.deepEqual(getTestsForVersion("v3.0").map((t) => t.id), expectedOrder);
+  assert.equal(BATTERIES["v3.0"].carryForward.size, 0);
+
+  // Verbatim prompts 1..8
+  for (const [id, expectedPrompt] of Object.entries(EXPECTED_V3_PROMPTS)) {
+    const t = V3_TEST_BY_ID[id];
+    assert.ok(t, `missing V3 test ${id}`);
+    assert.equal(t.prompt, expectedPrompt, `V3 prompt mismatch for ${id}`);
+  }
+
+  // Explicitly confirm key typos were preserved verbatim
+  assert.ok(V3_TEST_BY_ID["elden-ring"].prompt.includes("scenary"));
+  assert.ok(V3_TEST_BY_ID["cybertruck"].prompt.includes("acces"));
+  assert.ok(V3_TEST_BY_ID["rust-ide"].prompt.includes("fullagent-0driven"));
+  assert.ok(V3_TEST_BY_ID["nba-2k"].prompt.includes("dongle.you have access to blender and eleven labs."));
+  assert.ok(V3_TEST_BY_ID["collab-chat"].videoAddendum.includes("at home likely"));
+
+  // Replaced slots stripped old attachments/repo paths
+  assert.ok(!V3_TEST_BY_ID["banana-coffee"].needsVision);
+  assert.ok(!V3_TEST_BY_ID["banana-coffee"].images);
+  assert.ok(!V3_TEST_BY_ID["universe-video"].repoPath);
+  assert.ok(!V3_TEST_BY_ID["universe-video"].music);
+  assert.ok(V3_HYPERFRAMES_RULES && !V3_HYPERFRAMES_RULES.includes("pengi-trailer-music.mp3"));
+
+  // Collab + 30s kinetic video
+  const v3Collab = V3_TEST_BY_ID["collab-chat"];
+  assert.equal(v3Collab.systemPrompt, COLLAB_SYSTEM_PROMPT);
+  assert.deepEqual(v3Collab.turns.map((t) => t.user), EXPECTED_COLLAB_TURN_USERS);
+  assert.equal(v3Collab.videoAddendum, EXPECTED_V3_COLLAB_ADDENDUM);
+  assert.ok(v3Collab.prompt.includes(EXPECTED_V3_COLLAB_ADDENDUM));
+  for (const turnText of EXPECTED_COLLAB_TURN_USERS) {
+    assert.ok(v3Collab.prompt.includes(turnText));
+  }
+
+  // Cybersec 2026 test
+  const cyber = V3_TEST_BY_ID["cybersec-2026"];
+  assert.equal(cyber.tier, "cybersec");
+  assert.equal(cyber.category, "Security");
+  assert.equal(cyber.outputType, "cybersec");
+  assert.equal(cyber.autograded, true);
+  assert.ok(Array.isArray(cyber.capabilities) && cyber.capabilities.includes("cybersec"));
+  assert.ok(typeof cyber.prompt === "string" && cyber.prompt.length > 20);
+
+  // Every V3 test has 5 yes/no checks summing to 70 and 3 qualityBands
+  for (const t of V3_TESTS) {
+    assert.equal(t.checks.length, 5, `${t.id} checks length`);
+    assert.equal(t.checks.reduce((sum, c) => sum + c.points, 0), 70, `${t.id} checks sum`);
+    assert.equal(t.qualityBands.length, 3, `${t.id} qualityBands length`);
+    assert.deepEqual(t.qualityBands.map((b) => b.range), ["0-10", "11-20", "21-30"], `${t.id} ranges`);
+  }
+
+  // Capability-scoped prompt blueprints for V3
+  for (const oneshotId of ["banana-drama", "banana-coffee", "drone-nyc"]) {
+    const bp = buildPromptBlueprint(oneshotId, "v3.0");
+    assert.equal(bp.kind, "oneshot", oneshotId);
+    assert.deepEqual(
+      bp.tools.map((t) => t.function.name),
+      ["list_files", "read_file", "write_file", "append_file", "done"],
+      oneshotId
+    );
+  }
+  for (const shellOnlyId of ["cybertruck", "rust-ide"]) {
+    const bp = buildPromptBlueprint(shellOnlyId, "v3.0");
+    const toolNames = bp.tools.map((t) => t.function.name);
+    assert.ok(toolNames.includes("run_command"), `${shellOnlyId} should include run_command`);
+    assert.ok(!toolNames.includes("generate_music"), `${shellOnlyId} should not include generate_music`);
+    assert.ok(!toolNames.includes("generate_sfx"), `${shellOnlyId} should not include generate_sfx`);
+  }
+  for (const audioEnabledId of ["elden-ring", "nba-2k", "universe-video"]) {
+    const bp = buildPromptBlueprint(audioEnabledId, "v3.0");
+    const toolNames = bp.tools.map((t) => t.function.name);
+    assert.ok(toolNames.includes("run_command"), `${audioEnabledId} should include run_command`);
+    assert.ok(toolNames.includes("generate_music"), `${audioEnabledId} should include generate_music`);
+    assert.ok(toolNames.includes("generate_sfx"), `${audioEnabledId} should include generate_sfx`);
+  }
+  assert.ok(TOOLING_SYSTEM_PROMPT.length > 40);
+  const v3CollabBp = buildPromptBlueprint("collab-chat", "v3.0");
+  assert.ok(v3CollabBp && (v3CollabBp.videoAddendum === EXPECTED_V3_COLLAB_ADDENDUM || JSON.stringify(v3CollabBp).includes(EXPECTED_V3_COLLAB_ADDENDUM)));
+  const cyberBp = buildPromptBlueprint("cybersec-2026", "v3.0");
+  assert.ok(cyberBp && cyberBp.tier === "cybersec");
+});
+
+// ---------------------------------------------------------------------------
+// 2. V2 9-Test Exact Preservation Checks
+// ---------------------------------------------------------------------------
+
+test("V2 battery preserves all 9 tests, verbatim prompts, rubrics, and no-shell oneshot tool schema", () => {
+  const expectedV2Order = [
+    "elden-ring",
+    "cybertruck",
+    "banana-drama",
+    "comic-studio",
+    "site-remake",
+    "drone-nyc",
+    "nba-2k",
+    "pengi-trailer",
+    "collab-chat"
+  ];
+  assert.deepEqual(V2_TESTS.map((t) => t.id), expectedV2Order);
+  assert.deepEqual(getTestsForVersion("v2.0").map((t) => t.id), expectedV2Order);
+  assert.deepEqual([...BATTERIES["v2.0"].carryForward], [...CARRY_FORWARD_IDS]);
+  assert.deepEqual([...V2_ONLY_TEST_IDS].sort(), ["comic-studio", "pengi-trailer", "site-remake"]);
+
+  for (const [id, expectedPrompt] of Object.entries(EXPECTED_V2_PROMPTS)) {
+    assert.equal(V2_TEST_BY_ID[id].prompt, expectedPrompt, `V2 prompt drift for ${id}`);
+  }
+  assert.equal(
+    V2_TEST_BY_ID["collab-chat"].prompt,
+    COLLAB_TURNS.map((t) => `Turn ${t.turn} (${t.label}): ${t.user}`).join("\n\n")
+  );
+  assert.equal(V2_TEST_BY_ID["collab-chat"].videoAddendum, undefined);
+  assert.equal(V2_TEST_BY_ID["site-remake"].needsVision, true);
+  assert.equal(V2_TEST_BY_ID["site-remake"].images.length, 10);
+  assert.equal(V2_TEST_BY_ID["pengi-trailer"].music, "pengi-trailer-music.mp3");
+
+  // Strict no-shell oneshot tool schema
+  assert.deepEqual(
+    ONESHOT_TOOL_SCHEMA.map((t) => t.function.name),
+    ["list_files", "read_file", "write_file", "append_file", "done"]
+  );
+  for (const t of V2_TESTS) {
+    assert.equal(t.checks.length, 5, `V2 ${t.id} checks`);
+    assert.equal(t.checks.reduce((sum, c) => sum + c.points, 0), 70, `V2 ${t.id} check sum`);
+    assert.equal(t.qualityBands.length, 3, `V2 ${t.id} qualityBands`);
+    const bp = buildPromptBlueprint(t.id, "v2.0");
+    if (t.tier === "collab") {
+      assert.equal(bp.kind, "collab");
+      assert.equal(bp.system, COLLAB_SYSTEM_PROMPT);
+      assert.deepEqual(bp.tools, []);
+    } else if (t.id === "pengi-trailer") {
+      assert.equal(bp.kind, "oneshot");
+      assert.equal(bp.system, TRAILER_SYSTEM_PROMPT);
+      assert.deepEqual(bp.tools, TRAILER_TOOL_SCHEMA);
+    } else {
+      assert.equal(bp.kind, "oneshot");
+      assert.equal(bp.system, ONESHOT_SYSTEM_PROMPT);
+      assert.deepEqual(bp.tools, ONESHOT_TOOL_SCHEMA);
+    }
+  }
+
+  // ALL_TESTS_BY_ID contains both V3 and V2-only tests
+  for (const id of [...Object.keys(V3_TEST_BY_ID), ...Object.keys(V2_TEST_BY_ID)]) {
+    assert.ok(ALL_TESTS_BY_ID[id], `ALL_TESTS_BY_ID missing ${id}`);
+    assert.ok(getTestById(id, "any"), `getTestById(${id}, "any") returned null`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3. Version Helpers & Zero-Bleed Classification
+// ---------------------------------------------------------------------------
+
+test("version helpers and classifyResultVersion prevent pre-rename V2 rows from bleeding into V3", () => {
+  assert.equal(isValidVersion("v3.0"), true);
+  assert.equal(isValidVersion("v2.0"), true);
+  assert.equal(isValidVersion("v1.0"), false);
+  assert.equal(isValidVersion("season-3.1"), false);
+  assert.equal(normalizeVersion(""), "v3.0");
+  assert.equal(normalizeVersion(undefined), "v3.0");
+  assert.equal(normalizeVersion("v2.0"), "v2.0");
+  assert.equal(normalizeVersion("bogus"), null);
+  assert.equal(getBattery("v3.0").version, "v3.0");
+  assert.equal(getBattery("v2.0").version, "v2.0");
+
+  // Historical pre-rename carry-forward row (stored as benchmark_version="v3.0" before V3 launch)
+  const preRenameCarry = {
+    benchmark_version: "v3.0",
+    test_id: "elden-ring",
+    created: V3_LAUNCH_EPOCH_MS - 86_400_000,
+    rubric_json: null
+  };
+  assert.equal(classifyResultVersion(preRenameCarry), "v2.0");
+  assert.equal(resultBelongsToBattery(preRenameCarry, "v2.0"), true);
+  assert.equal(resultBelongsToBattery(preRenameCarry, "v3.0"), false);
+
+  // Historical pre-rename V2-only row (even with a newer timestamp!)
+  for (const v2Only of ["comic-studio", "site-remake", "pengi-trailer"]) {
+    const row = { benchmark_version: "v3.0", test_id: v2Only, created: Date.now(), rubric_json: null };
+    assert.equal(classifyResultVersion(row), "v2.0", v2Only);
+    assert.equal(resultBelongsToBattery(row, "v2.0"), true, v2Only);
+    assert.equal(resultBelongsToBattery(row, "v3.0"), false, v2Only);
+  }
+
+  // Genuine V2 row
+  const v2Row = { benchmark_version: "v2.0", test_id: "drone-nyc", created: Date.now(), rubric_json: null };
+  assert.equal(classifyResultVersion(v2Row), "v2.0");
+  assert.equal(resultBelongsToBattery(v2Row, "v2.0"), true);
+  assert.equal(resultBelongsToBattery(v2Row, "v3.0"), false);
+
+  // Genuine new V3 row with explicit battery rubric tag
+  const v3Row = {
+    benchmark_version: "v3.0",
+    test_id: "elden-ring",
+    created: V3_LAUNCH_EPOCH_MS + 60_000,
+    rubric_json: JSON.stringify({ battery: "v3.0" })
+  };
+  assert.equal(classifyResultVersion(v3Row), "v3.0");
+  assert.equal(resultBelongsToBattery(v3Row, "v3.0"), true);
+  assert.equal(resultBelongsToBattery(v3Row, "v2.0"), false);
+
+  // V3-only test row
+  const v3OnlyRow = {
+    benchmark_version: "v3.0",
+    test_id: "rust-ide",
+    created: V3_LAUNCH_EPOCH_MS + 60_000,
+    rubric_json: JSON.stringify({ battery: "v3.0" })
+  };
+  assert.equal(classifyResultVersion(v3OnlyRow), "v3.0");
+  assert.equal(resultBelongsToBattery(v3OnlyRow, "v3.0"), true);
+  assert.equal(resultBelongsToBattery(v3OnlyRow, "v2.0"), false);
+
+  // publicBenchmarkConfig omits prompts and exposes both availableVersions
+  const pubV3 = publicBenchmarkConfig("v3.0");
+  assert.equal(pubV3.version, "v3.0");
+  assert.equal(pubV3.activeVersion, "v3.0");
+  assert.equal(pubV3.tests.length, 10);
+  assert.deepEqual(pubV3.carryForward, []);
+  assert.equal(pubV3.tests.some((t) => "prompt" in t), false);
+  assert.deepEqual(pubV3.availableVersions.map((v) => v.version), ["v3.0", "v2.0"]);
+
+  const pubV2 = publicBenchmarkConfig("v2.0");
+  assert.equal(pubV2.version, "v2.0");
+  assert.equal(pubV2.tests.length, 9);
+  assert.equal(pubV2.carryForward.length, 7);
+});
+
+// ---------------------------------------------------------------------------
+// 4. tool-discovery.mjs & v3-tooling.mjs Unit Tests
+// ---------------------------------------------------------------------------
+
+test("scrubChildEnv strips secrets and retains safe allowlisted environment variables", () => {
+  const dirtyEnv = {
+    PATH: "/usr/bin:/bin",
+    HOME: "/tmp/safe-home",
+    LANG: "en_US.UTF-8",
+    NODE_ENV: "test",
+    ELEVENLABS_API_KEY: "fixture-elevenlabs-secret-val",
+    OPENROUTER_API_KEY: "fixture-openrouter-secret-val",
+    PG_SUPABASE_KEY: "fixture-supabase-key-val",
+    SUPABASE_SERVICE_ROLE_KEY: "fixture-supabase-role-val",
+    ANTHROPIC_API_KEY: "fixture-anthropic-key-val",
+    OPENAI_API_KEY: "fixture-openai-key-val",
+    GOOGLE_API_KEY: "fixture-google-key-val",
+    GH_TOKEN: "fixture-gh-token-val",
+    GITHUB_TOKEN: "fixture-github-token-val",
+    MY_CUSTOM_SECRET: "fixture-custom-secret-val"
+  };
+  const clean = scrubChildEnv(dirtyEnv);
+  assert.equal(clean.PATH, "/usr/bin:/bin");
+  assert.equal(clean.HOME, "/tmp/safe-home");
+  assert.equal(clean.LANG, "en_US.UTF-8");
+  for (const forbidden of [
+    "ELEVENLABS_API_KEY",
+    "OPENROUTER_API_KEY",
+    "PG_SUPABASE_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "MY_CUSTOM_SECRET"
+  ]) {
+    assert.equal(clean[forbidden], undefined, `expected ${forbidden} to be stripped`);
+  }
+});
+
+test("detectTools and publicToolStatus report boolean readiness without leaking secrets", (t) => {
+  const savedKey = process.env.ELEVENLABS_API_KEY;
+  t.after(() => {
+    if (savedKey === undefined) delete process.env.ELEVENLABS_API_KEY;
+    else process.env.ELEVENLABS_API_KEY = savedKey;
+  });
+
+  const sentinel = "fixture-elevenlabs-sentinel-never-leak-7319";
+  process.env.ELEVENLABS_API_KEY = sentinel;
+  const detected = detectTools({ refresh: true });
+  assert.equal(detected.elevenlabsConfigured, true);
+  assert.equal(typeof detected.node.available, "boolean");
+  assert.equal(detected.node.available, true);
+  assert.equal(typeof detected.blender.available, "boolean");
+  assert.equal(typeof detected.godot.available, "boolean");
+  assert.equal(typeof detected.cargo.available, "boolean");
+  assert.equal(typeof detected.ffmpeg.available, "boolean");
+  assert.equal(typeof detected.hyperframes.available, "boolean");
+
+  const sanitized = publicToolStatus(detected, { includePaths: false });
+  assert.equal(sanitized.elevenlabsConfigured, true);
+  assert.equal(JSON.stringify(sanitized).includes(sentinel), false);
+  assert.equal(JSON.stringify(detected).includes(sentinel), false);
+
+  delete process.env.ELEVENLABS_API_KEY;
+  const detectedUnset = detectTools({ refresh: true });
+  assert.equal(detectedUnset.elevenlabsConfigured, false);
+});
+
+test("v3-tooling buildV3ToolSchema, buildV3ToolingSystemPrompt, and executeWorkspaceCommand enforce sandbox and scrub secrets", async (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "pg-v3-ws-"));
+  const savedEl = process.env.ELEVENLABS_API_KEY;
+  const savedOr = process.env.OPENROUTER_API_KEY;
+  t.after(() => {
+    if (savedEl === undefined) delete process.env.ELEVENLABS_API_KEY;
+    else process.env.ELEVENLABS_API_KEY = savedEl;
+    if (savedOr === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = savedOr;
+    fs.rmSync(ws, { recursive: true, force: true });
+  });
+
+  const elSentinel = "fixture-el-child-scrub-8842";
+  const orSentinel = "fixture-or-child-scrub-9941";
+  process.env.ELEVENLABS_API_KEY = elSentinel;
+  process.env.OPENROUTER_API_KEY = orSentinel;
+
+  const detected = detectTools({ refresh: true });
+  const margitSchema = buildV3ToolSchema(V3_TEST_BY_ID["elden-ring"], detected);
+  const margitNames = margitSchema.map((tool) => tool.function.name);
+  assert.ok(margitNames.includes("run_command"));
+  assert.ok(margitNames.includes("generate_music"));
+  assert.ok(margitNames.includes("generate_sfx"));
+  assert.equal(margitNames.at(-1), "done");
+
+  const cyberSchema = buildV3ToolSchema(V3_TEST_BY_ID["cybertruck"], detected);
+  const cyberNames = cyberSchema.map((tool) => tool.function.name);
+  assert.ok(cyberNames.includes("run_command"));
+  assert.ok(!cyberNames.includes("generate_music"));
+
+  const sysPrompt = buildV3ToolingSystemPrompt(V3_TEST_BY_ID["elden-ring"], detected);
+  assert.ok(typeof sysPrompt === "string" && sysPrompt.length > 50);
+  assert.equal(sysPrompt.includes(elSentinel), false);
+  assert.equal(sysPrompt.includes(orSentinel), false);
+
+  // Execute inside workspace with scrubbed child env
+  const okRes = await executeWorkspaceCommand({
+    workspaceDir: ws,
+    command: process.execPath,
+    args: ["-e", "console.log(process.cwd()); console.log('EL=' + (process.env.ELEVENLABS_API_KEY || 'NONE')); console.log('OR=' + (process.env.OPENROUTER_API_KEY || 'NONE'));"],
+    cwd: "."
+  });
+  assert.equal(okRes.ok, true, okRes.error || okRes.stderr);
+  assert.equal(okRes.exitCode, 0);
+  assert.ok(okRes.stdout.includes(fs.realpathSync(ws)));
+  assert.ok(okRes.stdout.includes("EL=NONE"));
+  assert.ok(okRes.stdout.includes("OR=NONE"));
+  assert.equal(okRes.stdout.includes(elSentinel), false);
+  assert.equal(okRes.stdout.includes(orSentinel), false);
+
+  // Block path traversal outside workspace
+  const escapeRes = await executeWorkspaceCommand({
+    workspaceDir: ws,
+    command: process.execPath,
+    args: ["-e", "console.log('should not run')"],
+    cwd: ".."
+  });
+  assert.equal(escapeRes.ok, false);
+  assert.ok(escapeRes.error && escapeRes.error.length > 0);
+
+  // Missing executable fails gracefully without throwing
+  const missingRes = await executeWorkspaceCommand({
+    workspaceDir: ws,
+    command: "nonexistent-pg-binary-v3-check-99999",
+    args: ["--version"]
+  });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.exitCode, null);
+  assert.ok(missingRes.error && missingRes.error.length > 0);
+});
+
+test("proxied ElevenLabs generate_music and generate_sfx write audio inside workspace and never leak API key", async (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "pg-v3-el-"));
+  const savedKey = process.env.ELEVENLABS_API_KEY;
+  t.after(() => {
+    if (savedKey === undefined) delete process.env.ELEVENLABS_API_KEY;
+    else process.env.ELEVENLABS_API_KEY = savedKey;
+    fs.rmSync(ws, { recursive: true, force: true });
+  });
+
+  // Unset key fails gracefully
+  delete process.env.ELEVENLABS_API_KEY;
+  const noKeyMusic = await executeElevenLabsMusic({ workspaceDir: ws, prompt: "cosmic synth", durationSeconds: 10 });
+  assert.equal(noKeyMusic.ok, false);
+  assert.match(noKeyMusic.error || "", /ELEVENLABS_API_KEY/i);
+  const noKeySfx = await executeElevenLabsSfx({ workspaceDir: ws, prompt: "laser blast", durationSeconds: 2 });
+  assert.equal(noKeySfx.ok, false);
+  assert.match(noKeySfx.error || "", /ELEVENLABS_API_KEY/i);
+
+  // Set sentinel key and mock fetch
+  const sentinelKey = "fixture-elevenlabs-proxy-secret-554321";
+  process.env.ELEVENLABS_API_KEY = sentinelKey;
+  const fakeMp3 = Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x0fMOCK_MP3_BYTES");
+  const seenCalls = [];
+  const mockFetch = async (url, opts = {}) => {
+    seenCalls.push({ url: String(url), method: opts.method, headers: opts.headers, body: opts.body });
+    return new Response(fakeMp3, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+  };
+
+  const musicRes = await executeElevenLabsMusic({
+    workspaceDir: ws,
+    prompt: "creation of the universe orchestral score",
+    durationSeconds: 30,
+    outputPath: "audio/universe.mp3",
+    fetchImpl: mockFetch
+  });
+  assert.equal(musicRes.ok, true, musicRes.error);
+  assert.equal(musicRes.bytes, fakeMp3.length);
+  assert.equal(fs.existsSync(path.join(ws, "audio", "universe.mp3")), true);
+  assert.deepEqual(fs.readFileSync(path.join(ws, "audio", "universe.mp3")), fakeMp3);
+  assert.equal(JSON.stringify(musicRes).includes(sentinelKey), false);
+  assert.equal(seenCalls[0].headers["xi-api-key"], sentinelKey);
+  assert.match(seenCalls[0].url, /elevenlabs\.io\/v1\/music/i);
+
+  const sfxRes = await executeElevenLabsSfx({
+    workspaceDir: ws,
+    prompt: "heavy sword clang",
+    durationSeconds: 3,
+    outputPath: "audio/clang.mp3",
+    fetchImpl: mockFetch
+  });
+  assert.equal(sfxRes.ok, true, sfxRes.error);
+  assert.equal(fs.existsSync(path.join(ws, "audio", "clang.mp3")), true);
+  assert.equal(JSON.stringify(sfxRes).includes(sentinelKey), false);
+  assert.match(seenCalls[1].url, /elevenlabs\.io\/v1\/sound-generation/i);
+
+  // Path traversal blocked
+  const escapeAudio = await executeElevenLabsMusic({
+    workspaceDir: ws,
+    prompt: "bad path",
+    outputPath: "../escape.mp3",
+    fetchImpl: mockFetch
+  });
+  assert.equal(escapeAudio.ok, false);
+  assert.equal(fs.existsSync(path.join(ws, "..", "escape.mp3")), false);
+
+  // Error redaction: if upstream echoes the key, it MUST be redacted
+  const leakingFetch = async () =>
+    new Response(`Unauthorized for key ${sentinelKey}`, { status: 401, headers: { "Content-Type": "text/plain" } });
+  const errRes = await executeElevenLabsMusic({
+    workspaceDir: ws,
+    prompt: "trigger error",
+    outputPath: "audio/fail.mp3",
+    fetchImpl: leakingFetch
+  });
+  assert.equal(errRes.ok, false);
+  assert.equal(JSON.stringify(errRes).includes(sentinelKey), false, "API key must be redacted from errors");
+});
+
+// ---------------------------------------------------------------------------
+// 5. cybersec-adapter.mjs Unit Tests (Missing Dir + Mock Module Fixture)
+// ---------------------------------------------------------------------------
+
+test("cybersec-adapter returns clean diagnostic when module dir is missing and runs end-to-end with mock fixture", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pg-v3-cybersec-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const missingDir = path.join(tmp, "does-not-exist");
+  const missingMeta = resolveCybersecModule(missingDir);
+  assert.equal(missingMeta.available, false);
+  const missingContract = await loadCybersecContract(missingDir);
+  assert.equal(missingContract.available, false);
+  const missingRun = await runCybersecBenchmark({
+    model: "test/model",
+    workspaceDir: path.join(tmp, "ws-missing"),
+    cybersecDir: missingDir
+  });
+  assert.equal(missingRun.ok, false);
+  assert.equal(missingRun.available, false);
+  assert.equal(missingRun.score, null);
+  assert.ok(missingRun.diagnostic && missingRun.diagnostic.length > 0);
+  const fallbackHtml = readCybersecVisualizerHtml(missingDir);
+  assert.match(fallbackHtml, /<!DOCTYPE html>/i);
+
+  // Mock cybersec module fixture
+  const mockDir = createMockCybersecDir(tmp);
+  const resolved = resolveCybersecModule(mockDir);
+  assert.equal(resolved.available, true);
+  assert.equal(resolved.hasChallenges, true);
+  assert.equal(resolved.hasGrader, true);
+  assert.equal(resolved.hasRunner, true);
+  assert.equal(resolved.hasVisualizer, true);
+
+  const ws = path.join(tmp, "ws-cyber");
+  fs.mkdirSync(ws, { recursive: true });
+  const runOut = await runCybersecBenchmark({
+    model: "test/defender-model",
+    workspaceDir: ws,
+    cybersecDir: mockDir,
+    invokeModel: async ({ challenge }) => `Defensive fix for ${challenge.id}`
+  });
+  assert.equal(runOut.ok, true);
+  assert.equal(runOut.available, true);
+  assert.equal(runOut.score, 100);
+  assert.equal(runOut.maxScore, 100);
+  assert.equal(runOut.visualizerAvailable, true);
+  assert.ok(Array.isArray(runOut.events) && runOut.events.length >= 4);
+  assert.equal(fs.existsSync(path.join(ws, "result.json")), true);
+  assert.equal(fs.existsSync(path.join(ws, "events.jsonl")), true);
+  const lines = fs.readFileSync(path.join(ws, "events.jsonl"), "utf8").trim().split(/\r?\n/);
+  assert.equal(lines.length, runOut.events.length);
+
+  const vizHtml = readCybersecVisualizerHtml(mockDir);
+  assert.match(vizHtml, /Mock Cybersec 2026 Visualizer Ready/);
+});
+
+// ---------------------------------------------------------------------------
+// 6. studio-secrets.mjs ELEVENLABS_API_KEY Loading
+// ---------------------------------------------------------------------------
+
+test("studio-secrets loads ELEVENLABS_API_KEY from owner-only 0600 .env.local", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-v3-secrets-"));
+  const saved = process.env.ELEVENLABS_API_KEY;
+  t.after(() => {
+    if (saved === undefined) delete process.env.ELEVENLABS_API_KEY;
+    else process.env.ELEVENLABS_API_KEY = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  delete process.env.ELEVENLABS_API_KEY;
+  fs.writeFileSync(
+    path.join(dir, ".env.local"),
+    'ELEVENLABS_API_KEY="fixture-elevenlabs-0600-loaded"\n',
+    { mode: 0o600 }
+  );
+  loadStudioProviderKeys(dir);
+  assert.equal(process.env.ELEVENLABS_API_KEY, "fixture-elevenlabs-0600-loaded");
+});
+
+// ---------------------------------------------------------------------------
+// 7. End-to-End Dual-Battery Server Isolation, Zero-Bleed, Tools & Cybersec APIs
+// ---------------------------------------------------------------------------
+
+test("server enforces strict V3/V2 isolation, zero bleed from historical rows, tools readiness, and cybersec endpoints", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-v3-server-"));
+  const dbPath = path.join(tmpDir, "results.db");
+  const arenaRoot = path.join(tmpDir, "arena");
+  const mockCyberDir = createMockCybersecDir(tmpDir);
+  const port = 19880 + Math.floor(Math.random() * 400);
+  const elSecret = "fixture-server-elevenlabs-secret-4242";
+  const orSecret = "fixture-server-openrouter-secret-9191";
+
+  const child = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      PG_PORT: String(port),
+      PG_DB_PATH: dbPath,
+      PG_NO_OPEN: "1",
+      PG_PAUSE_QUEUE: "1",
+      PG_SUPABASE_SYNC: "0",
+      PG_ARENA_ROOT: arenaRoot,
+      PG_ONESHOT_DIR: "",
+      PG_ONESHOT_SUBSCRIPTIONS: "0",
+      PG_CYBERSEC_DIR: mockCyberDir,
+      ELEVENLABS_API_KEY: elSecret,
+      OPENROUTER_API_KEY: orSecret
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  let serverStderr = "";
+  child.stderr.on("data", (d) => { serverStderr += d; });
+
+  t.after(async () => {
+    child.kill();
+    await new Promise((resolve) => child.once("close", resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  async function req(route, options = {}) {
+    const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options
+    });
+    const text = await res.text();
+    let body;
+    try { body = JSON.parse(text); } catch { body = text; }
+    return { res, text, body };
+  }
+
+  // Wait for server health
+  const deadline = Date.now() + 10_000;
+  let healthy = false;
+  while (Date.now() < deadline) {
+    try {
+      const h = await req("/api/health");
+      if (h.res.ok) { healthy = true; break; }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(healthy, true, `server failed to start: ${serverStderr}`);
+
+  // Create a model via API
+  const modelRes = await req("/api/models", {
+    method: "POST",
+    body: JSON.stringify({ source: "openrouter", modelId: "test/v3-isolation-model", displayName: "Isolation Model", provider: "Test" })
+  });
+  assert.equal(modelRes.res.status, 201);
+  const modelId = modelRes.body.id;
+
+  // Seed DB directly with ALL 9 V2 historical results:
+  // - 7 pre-rename carry-forward rows stored with benchmark_version="v3.0" and pre-launch timestamps (including V2-only IDs)
+  // - 2 genuine V2 rows stored with benchmark_version="v2.0"
+  const preLaunchTs = V3_LAUNCH_EPOCH_MS - 3_600_000;
+  const db = new DatabaseSync(dbPath);
+  const insertResult = db.prepare(`
+    INSERT INTO results(model, test, score, corr, qual, date, notes, type, output, created, test_id, model_id, status, correctness, quality, scored, benchmark_version, source)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete', ?, ?, 1, ?, 'manual')
+  `);
+  const preRenameTests = ["elden-ring", "cybertruck", "banana-drama", "comic-studio", "site-remake", "nba-2k", "pengi-trailer"];
+  for (let i = 0; i < preRenameTests.length; i++) {
+    const tid = preRenameTests[i];
+    insertResult.run("Isolation Model", V2_TEST_BY_ID[tid].name, "82", "56", "26", "2026-11-20", "pre-rename", "html", "<html>v2</html>", preLaunchTs + i, tid, modelId, 56, 26, "v3.0");
+  }
+  for (const tid of ["drone-nyc", "collab-chat"]) {
+    insertResult.run("Isolation Model", V2_TEST_BY_ID[tid].name, "86", "56", "30", "2026-12-01", "v2 native", tid === "collab-chat" ? "collab" : "html", "<html>v2</html>", preLaunchTs + 100, tid, modelId, 56, 30, "v2.0");
+  }
+  db.close();
+
+  // 1) Fresh V3 MUST have 0 results; V2 MUST have all 9!
+  const v3Results = await req("/api/results?version=v3.0");
+  assert.equal(v3Results.res.status, 200);
+  assert.deepEqual(v3Results.body, [], "V3 must start with ZERO results even when V2 + pre-rename rows exist");
+
+  const v2Results = await req("/api/results?version=v2.0");
+  assert.equal(v2Results.res.status, 200);
+  assert.equal(v2Results.body.length, 9, "V2 must preserve all 9 V2 + pre-rename rows");
+  assert.ok(v2Results.body.every((r) => r.effective_battery === "v2.0"));
+
+  const badVerResults = await req("/api/results?version=invalid-ver");
+  assert.equal(badVerResults.res.status, 400);
+
+  // 2) Config, Prompts, Summary, Health, and Tools
+  const cfgV3 = await req("/api/config?version=v3.0");
+  assert.equal(cfgV3.res.status, 200);
+  assert.equal(cfgV3.body.version, "v3.0");
+  assert.equal(cfgV3.body.tests.length, 10);
+  assert.deepEqual(cfgV3.body.carryForward, []);
+
+  const cfgV2 = await req("/api/config?version=v2.0");
+  assert.equal(cfgV2.res.status, 200);
+  assert.equal(cfgV2.body.version, "v2.0");
+  assert.equal(cfgV2.body.tests.length, 9);
+
+  const cfgBad = await req("/api/config?version=v9.9");
+  assert.equal(cfgBad.res.status, 400);
+
+  const promptsV3 = await req("/api/tests/prompts?version=v3.0");
+  assert.equal(promptsV3.res.status, 200);
+  assert.equal(Object.keys(promptsV3.body.tests).length, 10);
+
+  const promptsV2 = await req("/api/tests/prompts?version=v2.0");
+  assert.equal(promptsV2.res.status, 200);
+  assert.equal(Object.keys(promptsV2.body.tests).length, 9);
+
+  const sumV3 = await req("/api/summary?version=v3.0");
+  assert.equal(sumV3.res.status, 200);
+  assert.equal(sumV3.body.totalResults, 0);
+
+  const sumV2 = await req("/api/summary?version=v2.0");
+  assert.equal(sumV2.res.status, 200);
+  assert.equal(sumV2.body.totalResults, 9);
+
+  const tools = await req("/api/tools");
+  assert.equal(tools.res.status, 200);
+  assert.equal(tools.body.elevenlabsConfigured, true);
+  assert.equal(typeof tools.body.blender?.available, "boolean");
+  assert.equal(typeof tools.body.godot?.available, "boolean");
+  assert.equal(typeof tools.body.cargo?.available, "boolean");
+  assert.equal(tools.body.cybersec?.available, true);
+  assert.equal(tools.text.includes(elSecret), false, "/api/tools must NEVER leak ELEVENLABS_API_KEY");
+  assert.equal(tools.text.includes(orSecret), false, "/api/tools must NEVER leak OPENROUTER_API_KEY");
+
+  const health = await req("/api/health");
+  assert.equal(health.res.status, 200);
+  assert.equal(health.body.version, "v3.0");
+  assert.equal(health.text.includes(elSecret), false, "/api/health must NEVER leak ELEVENLABS_API_KEY");
+  assert.equal(health.text.includes(orSecret), false, "/api/health must NEVER leak OPENROUTER_API_KEY");
+
+  // 3) Create a new V3 result via POST /api/results -> ONLY appears in V3, NEVER in V2!
+  const newV3 = await req("/api/results", {
+    method: "POST",
+    body: JSON.stringify({
+      modelId,
+      testId: "elden-ring",
+      benchmarkVersion: "v3.0",
+      output: "<!DOCTYPE html><html><body>V3 Margit</body></html>",
+      score: 91
+    })
+  });
+  assert.equal(newV3.res.status, 201);
+  assert.equal(newV3.body.benchmark_version, "v3.0");
+
+  const v3AfterPost = await req("/api/results?version=v3.0");
+  assert.equal(v3AfterPost.body.length, 1);
+  assert.equal(v3AfterPost.body[0].id, newV3.body.id);
+
+  const v2AfterPost = await req("/api/results?version=v2.0");
+  assert.equal(v2AfterPost.body.length, 9, "New V3 result must NEVER bleed into V2");
+  assert.equal(v2AfterPost.body.some((r) => r.id === newV3.body.id), false);
+
+  // 4) POST /api/jobs validates benchmarkVersion and battery test IDs
+  const v3Job = await req("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["rust-ide"], benchmarkVersion: "v3.0" })
+  });
+  assert.equal(v3Job.res.status, 202);
+  const v3AfterJob = await req("/api/results?version=v3.0");
+  assert.equal(v3AfterJob.body.length, 2);
+  const v2AfterJob = await req("/api/results?version=v2.0");
+  assert.equal(v2AfterJob.body.length, 9);
+
+  const crossBatteryV3 = await req("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["comic-studio"], benchmarkVersion: "v3.0" })
+  });
+  assert.equal(crossBatteryV3.res.status, 400);
+
+  const crossBatteryV2 = await req("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["rust-ide"], benchmarkVersion: "v2.0" })
+  });
+  assert.equal(crossBatteryV2.res.status, 400);
+
+  const badVerJob = await req("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["elden-ring"], benchmarkVersion: "v99.0" })
+  });
+  assert.equal(badVerJob.res.status, 400);
+
+  // 5) Cybersec visualizer + result cybersec & artifacts endpoints
+  const vizRes = await req("/api/cybersec/visualizer");
+  assert.equal(vizRes.res.status, 200);
+  assert.match(vizRes.res.headers.get("content-type") || "", /text\/html/i);
+  assert.match(vizRes.text, /Mock Cybersec 2026 Visualizer Ready/);
+
+  const cyberPost = await req("/api/results", {
+    method: "POST",
+    body: JSON.stringify({
+      modelId,
+      testId: "cybersec-2026",
+      benchmarkVersion: "v3.0",
+      output: JSON.stringify({ score: 90, maxScore: 100, summary: "9/10 passed" }),
+      rubric: {
+        battery: "v3.0",
+        cybersec: { score: 90, maxScore: 100, challenges: [{ challengeId: "c1-sqli", passed: true, score: 50 }] }
+      }
+    })
+  });
+  assert.equal(cyberPost.res.status, 201);
+  const cyberResultId = cyberPost.body.id;
+
+  // Populate run workspace with events.jsonl + result.json + sample artifact
+  const runDir = path.join(arenaRoot, "v3", `r${cyberResultId}`);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "result.json"), JSON.stringify({ score: 90, maxScore: 100, challenges: [{ challengeId: "c1-sqli", passed: true, score: 50 }] }));
+  fs.writeFileSync(path.join(runDir, "events.jsonl"), `${JSON.stringify({ type: "challenge_start", challengeId: "c1-sqli" })}\n${JSON.stringify({ type: "challenge_graded", challengeId: "c1-sqli", passed: true, score: 50 })}\n`);
+  fs.writeFileSync(path.join(runDir, "notes.txt"), "safe artifact");
+
+  const cyberEndpoint = await req(`/api/results/${cyberResultId}/cybersec`);
+  assert.equal(cyberEndpoint.res.status, 200);
+  assert.equal(cyberEndpoint.body.resultId, cyberResultId);
+  assert.equal(cyberEndpoint.body.score, 90);
+  assert.equal(cyberEndpoint.body.maxScore, 100);
+  assert.equal(cyberEndpoint.body.visualizerAvailable, true);
+  assert.ok(Array.isArray(cyberEndpoint.body.events) && cyberEndpoint.body.events.length === 2);
+
+  const artifactsRes = await req(`/api/results/${cyberResultId}/artifacts`);
+  assert.equal(artifactsRes.res.status, 200);
+  assert.ok(JSON.stringify(artifactsRes.body).includes("notes.txt"));
+
+  // 6) Version-scoped JSON & CSV exports preserve strict battery isolation
+  const expV3 = await req("/api/export/json?version=v3.0");
+  assert.equal(expV3.res.status, 200);
+  assert.equal(expV3.body.version, "v3.0");
+  assert.equal(expV3.body.results.length, 3);
+  assert.ok(expV3.body.results.every((r) => ["elden-ring", "rust-ide", "cybersec-2026"].includes(r.test_id)));
+
+  const expV2 = await req("/api/export/json?version=v2.0");
+  assert.equal(expV2.res.status, 200);
+  assert.equal(expV2.body.version, "v2.0");
+  assert.equal(expV2.body.results.length, 9);
+  assert.equal(expV2.body.results.some((r) => r.test_id === "rust-ide" || r.test_id === "cybersec-2026"), false);
+
+  const csvV3 = await req("/api/export/csv?version=v3.0");
+  assert.equal(csvV3.res.status, 200);
+  assert.equal(csvV3.text.includes("Comic Page Studio"), false);
+
+  const csvV2 = await req("/api/export/csv?version=v2.0");
+  assert.equal(csvV2.res.status, 200);
+  assert.equal(csvV2.text.includes("Comic Page Studio"), true);
+
+  const expBad = await req("/api/export/json?version=invalid");
+  assert.equal(expBad.res.status, 400);
+});

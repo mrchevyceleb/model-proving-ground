@@ -10,12 +10,19 @@ import { fileURLToPath } from "url";
 import { exec, execFileSync, spawn } from "child_process";
 import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, TESTS, TEST_BY_ID, publicBenchmarkConfig, buildPromptBlueprint, defaultRuns } from "./benchmark-config.mjs";
+import {
+  BENCHMARK_VERSION, V2_VERSION, V3_VERSION, BATTERIES, TESTS, TEST_BY_ID, ALL_TESTS_BY_ID,
+  isValidVersion, normalizeVersion, getBattery, getTestsForVersion, getTestById,
+  classifyResultVersion, resultBelongsToBattery, publicBenchmarkConfig,
+  buildPromptBlueprint, defaultRuns, testWeight
+} from "./benchmark-config.mjs";
 import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 import { createTrailerStore } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
+import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
+import { readCybersecVisualizerHtml, resolveCybersecModule } from "./cybersec-adapter.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
@@ -24,7 +31,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -60,8 +67,8 @@ function envClampedInt(name, fallback, {min, max}){
 const JOB_CONCURRENCY = envClampedInt("PG_JOB_CONCURRENCY", 3, {min:1, max:6});
 // Launch-day speed: tests inside ONE job also run in parallel. Default fires the whole
 // battery at once; the per-request provider retry layer absorbs rate limits and drops.
-// Override with PG_TEST_CONCURRENCY (floor 1, cap 9 = battery size).
-const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 9, {min:1, max:9});
+// Override with PG_TEST_CONCURRENCY (floor 1, cap 10 = V3 battery size).
+const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 10, {min:1, max:10});
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
@@ -306,7 +313,10 @@ function legacySlug(value){
   return `${slug}-${hash.toString(36)}`;
 }
 function migrateLegacyResults(){
-  const aliases=new Map(Object.values(TEST_BY_ID).flatMap(test=>[[test.name,test.id],[test.shortName,test.id]]));
+  const aliases=new Map(
+    [...Object.values(ALL_TESTS_BY_ID), ...(BATTERIES[V2_VERSION]?.tests||[]), ...(BATTERIES[V3_VERSION]?.tests||[])]
+      .flatMap(test=>[[test.name,test.id],[test.shortName,test.id]])
+  );
   for(const[name,id]of Object.entries({
     "Halo clone":"halo","XCOM clone":"xcom","3D-printable model":"print3d",
     "Fake-bug triage":"fake-bug"
@@ -490,6 +500,7 @@ function publicResult(row, includeOutput=false){
   if(!row) return null;
   const result = {
     ...row,
+    effective_battery: classifyResultVersion(row),
     has_output: Boolean(row.output),
     usage: parseJson(row.usage_json, {}),
     rubric: parseJson(row.rubric_json, null)
@@ -498,6 +509,218 @@ function publicResult(row, includeOutput=false){
   delete result.rubric_json;
   if(!includeOutput) delete result.output;
   return result;
+}
+function resolveQueryVersion(raw, { allowAll = false } = {}){
+  const trimmed = String(raw ?? "").trim();
+  if(!trimmed) return { ok:true, version: allowAll ? "all" : BENCHMARK_VERSION, explicit:false };
+  if(allowAll && trimmed.toLowerCase() === "all") return { ok:true, version:"all", explicit:true };
+  const normalized = normalizeVersion(trimmed);
+  if(normalized && isValidVersion(normalized)) return { ok:true, version:normalized, explicit:true };
+  return {
+    ok:false,
+    error:`Unknown benchmark version "${trimmed}". Use ${V3_VERSION} or ${V2_VERSION}${allowAll ? " or all" : ""}.`
+  };
+}
+function isScoredRow(row){
+  if(!row) return false;
+  if(row.scored === true || Number(row.scored) === 1) return true;
+  return row.score != null && String(row.score).trim() !== "" && Number.isFinite(Number(row.score));
+}
+function rankResultRow(row){
+  if(!row) return -1;
+  const hasOutput = Boolean(row.output && String(row.output).trim());
+  if(row.status === "complete") return 300 + (isScoredRow(row) ? 20 : 0) + (hasOutput ? 10 : 0);
+  if(row.status === "running" || row.status === "queued") return 200;
+  if(isScoredRow(row)) return 320 + (hasOutput ? 10 : 0);
+  if(row.status === "error" || row.status === "interrupted") return hasOutput ? 120 : 40;
+  if(row.status === "cancelled") return hasOutput ? 80 : 0;
+  return hasOutput ? 60 : 10;
+}
+function buildBatterySummary(version){
+  const battery = getBattery(version);
+  const batteryTests = getTestsForVersion(version);
+  const allModels = db.prepare("SELECT * FROM models WHERE archived=0 ORDER BY sort_order, created, id").all();
+  const allResults = db.prepare("SELECT * FROM results ORDER BY created DESC, id DESC").all();
+  const filteredResults = allResults.filter(row => resultBelongsToBattery(row, version));
+  const byModelTest = new Map();
+  for(const row of filteredResults){
+    const key = `${Number(row.model_id)}:${row.test_id}`;
+    if(!byModelTest.has(key)) byModelTest.set(key, []);
+    byModelTest.get(key).push(row);
+  }
+  const summaryModels = allModels.map(model => {
+    let completedTests = 0;
+    let scoredTests = 0;
+    let naTests = 0;
+    let weightSum = 0;
+    let weightedSum = 0;
+    const scoresByTest = {};
+    for(const test of batteryTests){
+      const rows = byModelTest.get(`${Number(model.id)}:${test.id}`) || [];
+      if(!rows.length) continue;
+      const best = rows.slice().sort((a, b) => {
+        const diff = rankResultRow(b) - rankResultRow(a);
+        if(diff) return diff;
+        return (Number(b.created || 0) - Number(a.created || 0)) || (Number(b.id || 0) - Number(a.id || 0));
+      })[0];
+      const newest = rows[0];
+      const scored = isScoredRow(best);
+      if(best.status === "complete" || best.status === "override" || scored) completedTests++;
+      if(scored){
+        const numeric = Number(best.score);
+        if(Number.isFinite(numeric)){
+          const weight = Number(testWeight(test.id)) || 1;
+          scoredTests++;
+          weightSum += weight;
+          weightedSum += numeric * weight;
+          scoresByTest[test.id] = numeric;
+        }
+      }else if(String(newest?.error || "").startsWith("N/A")){
+        naTests++;
+      }
+    }
+    const applicableTests = Math.max(0, batteryTests.length - naTests);
+    const weightedScore = weightSum > 0 ? Math.round((weightedSum / weightSum) * 100) / 100 : null;
+    const official = applicableTests > 0 && scoredTests >= applicableTests;
+    return {
+      modelId: Number(model.id),
+      openrouterId: model.openrouter_id,
+      displayName: model.display_name,
+      provider: model.provider || "",
+      source: model.source || "openrouter",
+      color: model.color,
+      tags: parseTagList(model.tags_json),
+      completedTests,
+      scoredTests,
+      totalTests: batteryTests.length,
+      weightedScore,
+      official,
+      scoresByTest
+    };
+  });
+  summaryModels.sort((a, b) => {
+    if(a.official !== b.official) return a.official ? -1 : 1;
+    const sa = a.weightedScore ?? -1;
+    const sb = b.weightedScore ?? -1;
+    if(sa !== sb) return sb - sa;
+    if(a.scoredTests !== b.scoredTests) return b.scoredTests - a.scoredTests;
+    if(a.completedTests !== b.completedTests) return b.completedTests - a.completedTests;
+    return a.displayName.localeCompare(b.displayName);
+  });
+  return {
+    version,
+    battery: {
+      version: battery.version,
+      label: battery.label,
+      fullLabel: battery.fullLabel,
+      status: battery.status,
+      testCount: batteryTests.length
+    },
+    totalTests: batteryTests.length,
+    totalResults: filteredResults.length,
+    models: summaryModels
+  };
+}
+function csvCell(value){
+  const text = value == null ? "" : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+function resultsToCsv(rows){
+  const headers = ["id","effective_battery","benchmark_version","model_id","model","test_id","test","status","score","correctness","quality","scored","source","duration_ms","date","notes"];
+  const lines = [headers.join(",")];
+  for(const row of rows){
+    lines.push([
+      row.id,
+      classifyResultVersion(row),
+      row.benchmark_version || "",
+      row.model_id ?? "",
+      row.model || "",
+      row.test_id || "",
+      row.test || "",
+      row.status || "",
+      row.score ?? "",
+      row.correctness ?? "",
+      row.quality ?? "",
+      row.scored ?? 0,
+      row.source || "",
+      row.duration_ms ?? "",
+      row.date || "",
+      row.notes || ""
+    ].map(csvCell).join(","));
+  }
+  return lines.join("\n") + "\n";
+}
+function isPathInside(rootDir, targetPath){
+  const root = path.resolve(rootDir);
+  const resolved = path.resolve(targetPath);
+  const rel = path.relative(root, resolved);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+function readJailedTextFile(rootDir, relCandidates, maxBytes = 5_000_000){
+  if(!fs.existsSync(rootDir)) return null;
+  let realRoot;
+  try{ realRoot = fs.realpathSync(rootDir); }catch{ return null; }
+  for(const rel of relCandidates){
+    const candidate = path.resolve(realRoot, rel);
+    if(!isPathInside(realRoot, candidate)) continue;
+    try{
+      if(!fs.existsSync(candidate)) continue;
+      const realTarget = fs.realpathSync(candidate);
+      if(!isPathInside(realRoot, realTarget)) continue;
+      const stat = fs.statSync(realTarget);
+      if(!stat.isFile() || stat.size > maxBytes) continue;
+      return fs.readFileSync(realTarget, "utf8");
+    }catch{}
+  }
+  return null;
+}
+const ARTIFACT_SKIP_DIRS = new Set([".git", "node_modules", ".next", "__pycache__"]);
+const ARTIFACT_SECRET_NAME_RE = /^(?:\.env(?:\..+)?|key\.local\.js|id_(?:rsa|ed25519|ecdsa).*|.*\.(?:pem|key|p12|pfx)|.*(?:secret|token|apikey|api_key|credential).*)$/i;
+function listSafeArtifacts(runDir, { maxFiles = 500, maxDepth = 8 } = {}){
+  if(!fs.existsSync(runDir)) return { exists:false, files:[], truncated:false };
+  let realRoot;
+  try{ realRoot = fs.realpathSync(runDir); }catch{ return { exists:false, files:[], truncated:false }; }
+  const files = [];
+  let truncated = false;
+  function walk(dir, depth){
+    if(depth > maxDepth || truncated) return;
+    let entries;
+    try{ entries = fs.readdirSync(dir, { withFileTypes:true }); }catch{ return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for(const entry of entries){
+      if(truncated) return;
+      if(ARTIFACT_SECRET_NAME_RE.test(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      let realFull;
+      try{ realFull = fs.realpathSync(full); }catch{ continue; }
+      if(!isPathInside(realRoot, realFull)) continue;
+      let stat;
+      try{ stat = fs.statSync(realFull); }catch{ continue; }
+      if(stat.isDirectory()){
+        if(ARTIFACT_SKIP_DIRS.has(entry.name)) continue;
+        walk(realFull, depth + 1);
+      }else if(stat.isFile()){
+        if(files.length >= maxFiles){ truncated = true; return; }
+        const rel = path.relative(realRoot, realFull).split(path.sep).join("/");
+        files.push({ path: rel, size: stat.size, mtimeMs: Math.round(stat.mtimeMs) });
+      }
+    }
+  }
+  walk(realRoot, 0);
+  return { exists:true, files, truncated };
+}
+function parseJsonlEvents(raw, maxEvents = 5000){
+  if(!raw || typeof raw !== "string") return [];
+  const events = [];
+  for(const line of raw.split(/\r?\n/)){
+    const trimmed = line.trim();
+    if(!trimmed) continue;
+    try{
+      events.push(JSON.parse(trimmed));
+      if(events.length >= maxEvents) break;
+    }catch{}
+  }
+  return events;
 }
 function getModel(id){ return db.prepare("SELECT * FROM models WHERE id=? AND archived=0").get(Number(id)); }
 
@@ -808,12 +1031,13 @@ function abortAllJobResources(){
 }
 
 function publicJob(job){
+  const jobVersion = job.benchmarkVersion || job.items[0]?.benchmarkVersion || BENCHMARK_VERSION;
   return{
-    id:job.id,status:job.status,created:job.created,started:job.started||null,completed:job.completed||null,
+    id:job.id,status:job.status,benchmarkVersion:jobVersion,created:job.created,started:job.started||null,completed:job.completed||null,
     total:job.items.length,done:job.done,failed:job.failed,current:job.current,error:job.error||null,
     items:job.items.map(item=>({
       resultId:item.resultId,modelId:item.model.id,model:item.model.display_name,testId:item.test.id,
-      test:item.test.name,status:item.status,error:item.error||null
+      test:item.test.name,benchmarkVersion:item.benchmarkVersion||jobVersion,status:item.status,error:item.error||null
     }))
   };
 }
@@ -834,25 +1058,35 @@ function persistItem(job,item){
 function loadPersistedJob(id){
   const row=db.prepare("SELECT * FROM jobs WHERE id=?").get(id);
   if(!row)return null;
-  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.source,m.color,m.created AS model_created,m.sort_order,m.archived,m.reasoning_level AS model_reasoning_level,r.reasoning_level AS result_reasoning_level
+  const itemRows=db.prepare(`SELECT ji.*,m.openrouter_id,m.display_name,m.provider,m.source,m.color,m.created AS model_created,m.sort_order,m.archived,m.reasoning_level AS model_reasoning_level,r.reasoning_level AS result_reasoning_level,r.benchmark_version AS result_benchmark_version,r.rubric_json AS result_rubric_json,r.created AS result_created
     FROM job_items ji
     JOIN models m ON m.id=ji.model_id
     JOIN results r ON r.id=ji.result_id
     WHERE ji.job_id=? ORDER BY ji.position`).all(id);
   const items=[];
   for(const itemRow of itemRows){
-    const test=TEST_BY_ID[itemRow.test_id];
+    const classified=classifyResultVersion({
+      benchmark_version:itemRow.result_benchmark_version,
+      rubric_json:itemRow.result_rubric_json,
+      test_id:itemRow.test_id,
+      created:itemRow.result_created
+    });
+    const itemVersion=isValidVersion(classified)
+      ? classified
+      : (isValidVersion(itemRow.result_benchmark_version)?itemRow.result_benchmark_version:BENCHMARK_VERSION);
+    const test=getTestById(itemRow.test_id,itemVersion)||ALL_TESTS_BY_ID[itemRow.test_id];
     if(!test)continue;
     // Prefer the snapshotted result effort so a one-off "rerun at high" survives restarts.
     const reasoningLevel=itemRow.result_reasoning_level||itemRow.model_reasoning_level||null;
     items.push({
       resultId:Number(itemRow.result_id),
+      benchmarkVersion:itemVersion,
       model:{ id:Number(itemRow.model_id),openrouter_id:itemRow.openrouter_id,display_name:itemRow.display_name,provider:itemRow.provider,source:itemRow.source||"openrouter",color:itemRow.color,created:itemRow.model_created,sort_order:itemRow.sort_order,archived:itemRow.archived,reasoning_level:reasoningLevel },
       test,status:itemRow.status,error:itemRow.error||null,started:itemRow.started||null,completed:itemRow.completed||null
     });
   }
   return{
-    id:row.id,status:row.status,created:Number(row.created),started:row.started||null,completed:row.completed||null,
+    id:row.id,status:row.status,benchmarkVersion:items[0]?.benchmarkVersion||BENCHMARK_VERSION,created:Number(row.created),started:row.started||null,completed:row.completed||null,
     done:Number(row.done||0),failed:Number(row.failed||0),current:parseJson(row.current_json,null),error:row.error||null,
     cancelRequested:row.status==="cancelling",items
   };
@@ -863,37 +1097,52 @@ function normalizeReasoningLevel(level){
   const value=String(level).trim().toLowerCase();
   return VALID_REASONING_LEVELS.has(value)?value:null;
 }
-function createPersistedJob(models,tests,reasoningOverride=undefined){
+function hasCompletedBatteryResult(modelId, testId, version){
+  const rows=db.prepare("SELECT * FROM results WHERE model_id=? AND test_id=?").all(Number(modelId), testId);
+  return rows.some(row=>resultBelongsToBattery(row, version) && (row.status==="complete" || row.status==="override" || isScoredRow(row)));
+}
+function createPersistedJob(models,tests,reasoningOverride=undefined,version=BENCHMARK_VERSION,{onlyMissing=false}={}){
   const id=randomUUID(),created=Date.now(),items=[];
   // undefined = use each model's current setting. null/valid string = pin this job to that effort.
   const forcedReasoning=reasoningOverride===undefined?undefined:normalizeReasoningLevel(reasoningOverride);
+  const pairs=[];
+  for(const model of models){
+    const reasoningLevel=forcedReasoning!==undefined?forcedReasoning:(model.reasoning_level||null);
+    const runModel={ ...model, reasoning_level:reasoningLevel };
+    for(const test of tests){
+      if(onlyMissing && hasCompletedBatteryResult(model.id, test.id, version)) continue;
+      pairs.push({ model:runModel, test });
+    }
+  }
+  if(!pairs.length){
+    const error=new Error(`All selected tests are already complete for ${version}`);
+    error.status=400;
+    throw error;
+  }
+  const initialRubric=JSON.stringify({ battery: version });
   db.exec("BEGIN IMMEDIATE");
   try{
-    const total=models.length*tests.length;
+    const total=pairs.length;
     db.prepare("INSERT INTO jobs(id,status,created,total,done,failed) VALUES(?,?,?,?,0,0)").run(id,"queued",created,total);
     const nextResultId=syncedIdAllocator("results","results");
     const nextJobItemId=syncedIdAllocator("job_items","job_items");
     let position=0;
-    for(const model of models){
-      const reasoningLevel=forcedReasoning!==undefined?forcedReasoning:(model.reasoning_level||null);
-      const runModel={ ...model, reasoning_level:reasoningLevel };
-      for(const test of tests){
-        const info=db.prepare(`INSERT INTO results(
-          id,model,test,score,corr,qual,date,notes,type,output,created,
-          test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total,reasoning_level
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-          nextResultId(),model.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
-          test.id,model.id,"queued",null,null,0,id,BENCHMARK_VERSION,1,1,reasoningLevel
-        );
-        const resultId=Number(info.lastInsertRowid);
-        db.prepare("INSERT INTO job_items(id,job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,?,'queued')")
-          .run(nextJobItemId(),id,resultId,model.id,test.id,position++);
-        items.push({ model:runModel,test,resultId,runIndex:1,runTotal:1,status:"queued",error:null,started:null,completed:null });
-      }
+    for(const { model:runModel, test } of pairs){
+      const info=db.prepare(`INSERT INTO results(
+        id,model,test,score,corr,qual,date,notes,type,output,created,
+        test_id,model_id,status,correctness,quality,scored,batch_id,benchmark_version,run_index,run_total,reasoning_level,rubric_json
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        nextResultId(),runModel.display_name,test.name,"","","",dateStamp(created),"",test.outputType,"",created,
+        test.id,runModel.id,"queued",null,null,0,id,version,1,1,runModel.reasoning_level,initialRubric
+      );
+      const resultId=Number(info.lastInsertRowid);
+      db.prepare("INSERT INTO job_items(id,job_id,result_id,model_id,test_id,position,status) VALUES(?,?,?,?,?,?,'queued')")
+        .run(nextJobItemId(),id,resultId,runModel.id,test.id,position++);
+      items.push({ model:runModel,test,benchmarkVersion:version,resultId,runIndex:1,runTotal:1,status:"queued",error:null,started:null,completed:null });
     }
     db.exec("COMMIT");
   }catch(error){db.exec("ROLLBACK");throw error;}
-  return{id,status:"queued",created,started:null,completed:null,done:0,failed:0,current:null,error:null,cancelRequested:false,items};
+  return{id,status:"queued",benchmarkVersion:version,created,started:null,completed:null,done:0,failed:0,current:null,error:null,cancelRequested:false,items};
 }
 
 if(!PAUSE_QUEUE)for(const row of db.prepare("SELECT id FROM jobs WHERE status='queued' ORDER BY created,id").all()){
@@ -901,12 +1150,13 @@ if(!PAUSE_QUEUE)for(const row of db.prepare("SELECT id FROM jobs WHERE status='q
   if(job){jobs.set(job.id,job);jobQueue.push(job);}
 }
 
-function agentChildEnv(...sources){
+function agentChildEnv(sources, { benchmarkVersion = BENCHMARK_VERSION, test = null } = {}){
   const env={};
-  for(const key of ["PATH","Path","PATHEXT","SystemRoot","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","HOME","USERPROFILE","LANG","LC_ALL","NODE_NO_WARNINGS"]){
+  for(const key of ["PATH","Path","PATHEXT","SystemRoot","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","TMPDIR","HOME","USERPROFILE","HOMEDRIVE","HOMEPATH","LANG","LC_ALL","NODE_NO_WARNINGS"]){
     if(process.env[key]!=null)env[key]=process.env[key];
   }
-  for(const source of sources){
+  const sourceList=Array.isArray(sources)?sources:[sources];
+  for(const source of sourceList){
     const prov=providerFor(source);
     // Only expose the credential the selected provider needs, so an LM Studio child
     // never receives the Qwen or OpenRouter key.
@@ -916,17 +1166,37 @@ function agentChildEnv(...sources){
     else if(prov.id==="xai"){ env.GROK_API_KEY=XAI_KEY; env.XAI_BASE_URL=XAI_API_BASE; }
     else if(prov.id==="google"){ env.GOOGLE_API_KEY=GOOGLE_KEY; env.GOOGLE_API_BASE=GOOGLE_API_BASE; }
   }
+  const isV3ToolOrSpecial = benchmarkVersion === V3_VERSION && (
+    test?.tier === "tooling" ||
+    test?.tier === "cybersec" ||
+    Boolean(test?.videoAddendum) ||
+    (Array.isArray(test?.capabilities) && test.capabilities.length > 0)
+  );
+  if(isV3ToolOrSpecial){
+    for(const key of [
+      "CARGO_HOME","RUSTUP_HOME","APPDATA","LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)",
+      "XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_DATA_HOME",
+      "PG_BLENDER_BIN","PG_GODOT_BIN","PG_CARGO_BIN","PG_FFMPEG_BIN","PG_HYPERFRAMES_BIN","PG_CYBERSEC_DIR"
+    ]){
+      if(process.env[key]!=null) env[key]=process.env[key];
+    }
+    // Host runner proxy reads ELEVENLABS_API_KEY inside Node and scrubs child shells via scrubChildEnv.
+    // Never pass ELEVENLABS_API_KEY for V2 tests or tests without elevenlabs capability.
+    if(Array.isArray(test?.capabilities) && test.capabilities.includes("elevenlabs") && process.env.ELEVENLABS_API_KEY){
+      env.ELEVENLABS_API_KEY = process.env.ELEVENLABS_API_KEY;
+    }
+  }
   return env;
 }
-function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extraSources=[], timeoutMs=AGENT_TEST_TIMEOUT_MS, idleMs=0 }={}){
+function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extraSources=[], timeoutMs=AGENT_TEST_TIMEOUT_MS, idleMs=0, benchmarkVersion=BENCHMARK_VERSION }={}){
   return new Promise((resolve, reject)=>{
     const started=Date.now();
     const prov=providerFor(model.source);
     const endpoint=`${prov.base}/chat/completions`;
-    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--model", providerModelId(model, prov), "--endpoint", endpoint, "--source", prov.id, ...(test.maxSteps?["--max-steps", String(test.maxSteps)]:[]), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[]), ...extraArgs];
+    const args=[path.join(__dirname,"agent-runner.mjs"), test.id, "--version", benchmarkVersion, "--model", providerModelId(model, prov), "--endpoint", endpoint, "--source", prov.id, ...(test.maxSteps?["--max-steps", String(test.maxSteps)]:[]), ...(model.reasoning_level?["--reasoning",model.reasoning_level]:[]), ...extraArgs];
     const child=spawn(process.execPath,args,{
       cwd:__dirname,
-      env:agentChildEnv(model.source,...extraSources),
+      env:agentChildEnv([model.source,...extraSources],{ benchmarkVersion, test }),
       windowsHide:true,
       stdio:["ignore","pipe","pipe"]
     });
@@ -973,7 +1243,8 @@ function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extra
       settled=true; clearTimeout(timeout);
       const match=[...output.matchAll(/PG_RESULT_JSON:(\{.*\})\s*$/gm)].at(-1);
       if(code!==0 || !match){
-        const reason=extraArgs.length&&match?JSON.parse(match[1]).error:null;
+        let reason=null;
+        if(extraArgs.length&&match){ try{ reason=JSON.parse(match[1]).error||null; }catch{} }
         reject(new Error(reason||`Agent runner exited ${code}. ${(stderr || output).slice(-1000)}`));
         return;
       }
@@ -984,7 +1255,7 @@ function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extra
         finishReason:result.finished ? "done" : "step_limit",
         usage:result.usage || {},
         durationMs:Date.now()-started,
-        correctness:Number(result.correctness || 0),
+        correctness:result.correctness!=null && Number.isFinite(Number(result.correctness)) ? Number(result.correctness) : null,
         metadata:result
       });
     });
@@ -1042,19 +1313,28 @@ async function oneShotLimits(model){
   const wantsTop=level==="xhigh"||level==="max";
   return {reasoning:wantsTop?(top||"xhigh"):level,maxTokens:entry?.top_provider?.max_completion_tokens||null};
 }
-async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStopping){
+async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStopping,benchmarkVersion=BENCHMARK_VERSION){
   const started=Date.now();
   const runDir=oneShotDir(resultId);
   const runKey=String(db.prepare("SELECT created FROM results WHERE id=?").get(resultId)?.created??"");
   const limits=await oneShotLimits(baseModel);
   const model={...baseModel,reasoning_level:limits.reasoning};
   updateResultStatus(resultId,{reasoning_level:limits.reasoning});
-  // Repo-backed tests need copy_file + vision image reads, which bare CLI presets don't expose uniformly.
-  const route=(test.repoPath||test.tier==="collab")?null:subscriptionRoute(baseModel);
+  // V2 no-shell one-shot tests keep subscription CLI routing intact (except repo-backed/collab).
+  // V3 tooling, cybersec, and collab+video always run via agent-runner.mjs --version v3.0.
+  const needsAgentRunner=Boolean(
+    test.repoPath ||
+    test.tier==="collab" ||
+    test.tier==="tooling" ||
+    test.tier==="cybersec" ||
+    test.videoAddendum ||
+    (Array.isArray(test.capabilities) && test.capabilities.length>0)
+  );
+  const route=needsAgentRunner?null:subscriptionRoute(baseModel);
   let viaPlan=null,planError=null;
   if(route){
     try{
-      viaPlan=await runSubscriptionTest({route,test,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,runDir,runKey,onProgress,isStopping,
+      viaPlan=await runSubscriptionTest({route,test,version:benchmarkVersion,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,runDir,runKey,onProgress,isStopping,
         trackChild:child=>{if(jobId) trackAgentChild(jobId,child);return()=>{if(jobId) untrackAgentChild(jobId,child)}}});
     }catch(error){
       if(error.modelFailure||isStopping()) throw error;
@@ -1063,7 +1343,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
       for(const name of ["work","session","cli.json"]) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
     }
   }
-  if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started,resultId);
+  if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started,resultId,benchmarkVersion);
   const fallback=oneShotFallback(model,providerFor(model.source));
   let readDirArg=[];
   if(test.repoPath){
@@ -1076,6 +1356,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
     result=await runAgentTest(model,test,onProgress,jobId,{
       // No clock on one-shot runs: the runner only ends when it goes completely silent.
       timeoutMs:0, idleMs:ONESHOT_SILENT_MS,
+      benchmarkVersion,
       extraSources:fallback?[fallback.id]:[],
       extraArgs:["--run-dir",runDir,"--run-key",runKey,...readDirArg,...(limits.maxTokens?["--max-tokens",String(limits.maxTokens)]:[]),...(fallback?["--fallback-endpoint",`${fallback.base}/chat/completions`,"--fallback-source",fallback.id,"--fallback-model",providerModelId(model,fallback)]:[])]
     });
@@ -1087,14 +1368,20 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
     }
     throw error;
   }
-  const output=fs.readFileSync(result.metadata.outputPath,"utf8");
-  return finishOneShot({...result,output,correctness:null,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started,resultId);
+  const output=(result.metadata?.outputPath && fs.existsSync(result.metadata.outputPath))
+    ? fs.readFileSync(result.metadata.outputPath,"utf8")
+    : (result.output||"");
+  const autoCorrectness=(test.autograded || result.metadata?.autograded) && Number.isFinite(Number(result.metadata?.correctness))
+    ? Number(result.metadata.correctness)
+    : null;
+  return finishOneShot({...result,output,correctness:autoCorrectness,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started,resultId,benchmarkVersion);
 }
-async function finishOneShot(result,test,runDir,jobId,onProgress,started,resultId){
+async function finishOneShot(result,test,runDir,jobId,onProgress,started,resultId,benchmarkVersion=BENCHMARK_VERSION){
   let metadata=result.metadata;
   if(test.render==="hyperframes"){
+    const renderSource=metadata?.videoDir||path.join(runDir,"work");
     onProgress({phase:"rendering",elapsedMs:Date.now()-started});
-    metadata={...metadata,...await queueRender(()=>renderTrailer(runDir,test,jobId))};
+    metadata={...metadata,...await queueRender(()=>renderTrailer(runDir,test,jobId,{ benchmarkVersion, sourceDir:renderSource }))};
     if(metadata.video&&trailerStore.enabled){
       onProgress({phase:"sharing video",elapsedMs:Date.now()-started});
       try{metadata.video.storage=await trailerStore.publish(resultId,path.join(runDir,"trailer.mp4"))}
@@ -1108,7 +1395,7 @@ async function syncTrailerVideos(){
   if(!trailerStore.enabled||trailerSyncBusy||shuttingDown)return;
   trailerSyncBusy=true;
   try{
-    const rows=db.prepare("SELECT id,rubric_json FROM results WHERE test_id='pengi-trailer' AND status='complete'").all();
+    const rows=db.prepare("SELECT id,rubric_json FROM results WHERE test_id IN ('pengi-trailer','universe-video','collab-chat') AND status='complete'").all();
     for(const row of rows){
       if(shuttingDown)break;
       const video=parseJson(row.rubric_json,{})?.agent?.video;
@@ -1160,9 +1447,12 @@ function renderedHasAudio(file){
   }
 }
 // A failed render is the model's result, not a harness error: it keeps its source and the
-// error shows in the viewer. Default music goes in whenever the trailer has no real audio file.
-function renderTrailer(runDir,test,jobId){
-  const source=path.join(runDir,"work"),dest=path.join(runDir,"render"),out=path.join(runDir,"trailer.mp4");
+// error shows in the viewer. Only V2 pengi-trailer auto-injects its default soundtrack.
+function renderTrailer(runDir,test,jobId,{ benchmarkVersion=BENCHMARK_VERSION, sourceDir=null }={}){
+  const source=sourceDir?path.resolve(sourceDir):path.join(runDir,"work"),dest=path.join(runDir,"render"),out=path.join(runDir,"trailer.mp4");
+  if(!fs.existsSync(source)||!fs.existsSync(path.join(source,"index.html"))){
+    return Promise.resolve({renderError:"index.html was not created in the HyperFrames workspace"});
+  }
   fs.rmSync(dest,{recursive:true,force:true});fs.rmSync(out,{force:true});
   fs.cpSync(source,dest,{recursive:true});
   const entry=path.join(dest,"index.html");
@@ -1171,6 +1461,7 @@ function renderTrailer(runDir,test,jobId){
   if(!rootMatch) return Promise.resolve({renderError:"index.html has no composition root"});
   const csp=`<meta http-equiv="Content-Security-Policy" content="${ONESHOT_RENDER_CSP}">`;
   const withCsp=doc=>/<head[^>]*>/i.test(doc)?doc.replace(/<head[^>]*>/i,match=>match+csp):csp+doc;
+  const allowPengiMusic=benchmarkVersion===V2_VERSION && test.id==="pengi-trailer" && Boolean(test.music);
   const injectMusic=doc=>{
     fs.copyFileSync(path.join(__dirname,"fixtures","v2",test.id,test.music),path.join(dest,"pg-music.mp3"));
     const rm=doc.match(/<[a-z]+\b[^>]*\bdata-composition-id\b[^>]*>/i);
@@ -1180,7 +1471,7 @@ function renderTrailer(runDir,test,jobId){
     return rm?doc.replace(rm[0],rm[0]+audio):doc;
   };
   let rooted=html, musicInjected=false;
-  if(test.music && !hasStaticLocalAudio(dest)){
+  if(allowPengiMusic && !hasStaticLocalAudio(dest)){
     rooted=injectMusic(html);
     musicInjected=true;
   }
@@ -1210,7 +1501,7 @@ function renderTrailer(runDir,test,jobId){
   });
   return execRender().then(res=>{
     if(res.renderError) return res;
-    if(test.music && !musicInjected){
+    if(allowPengiMusic && !musicInjected){
       const probe=renderedHasAudio(out);
       if(probe.probed && !probe.hasAudio){
         fs.writeFileSync(entry,withCsp(injectMusic(rooted)));
@@ -1260,27 +1551,49 @@ async function runJobItem(job,item){
     job.current={...baseCurrent,...progress};
     if(Date.now()-lastProgressWrite>1000){persistJob(job);lastProgressWrite=Date.now();}
   };
+  const itemVersion=item.benchmarkVersion||job.benchmarkVersion||BENCHMARK_VERSION;
   try{
-    // One-shot runs handle their own retries and resume inside the runner; a
+    // One-shot / V3 tooling runs handle their own retries and resume inside the runner; a
     // failure here is the result, never re-queued by the job layer.
-    const result=await runOneShotTest(item.model,item.test,onProgress,job.id,item.resultId,()=>job.cancelRequested||shuttingDown);
+    const result=await runOneShotTest(item.model,item.test,onProgress,job.id,item.resultId,()=>job.cancelRequested||shuttingDown,itemVersion);
     const correctness=Number.isFinite(result.correctness)?result.correctness:null;
     item.status="complete";item.completed=Date.now();
-    const runRubric=result.metadata?{agent:{...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})}}:{};
+    const runRubric={ battery:itemVersion };
+    if(result.metadata){
+      runRubric.agent={...result.metadata, ...(Number.isFinite(correctness)?{correctness}:{})};
+      if(Array.isArray(result.metadata.toolsUsed)) runRubric.toolsUsed=result.metadata.toolsUsed;
+      if(result.metadata.cybersec && typeof result.metadata.cybersec==="object") runRubric.cybersec=result.metadata.cybersec;
+    }
     if(result.reasoningChars) runRubric.reasoningChars=result.reasoningChars;
     if(result.attempts>1) runRubric.attempts=result.attempts;
     if(result.maxTokens) runRubric.maxTokens=result.maxTokens;
     if(result.providerRetries) runRubric.providerRetries=result.providerRetries;
     if(result.providerErrors?.length) runRubric.providerErrors=result.providerErrors;
+    const isAutograded=Boolean(item.test.autograded || result.metadata?.autograded);
+    const rawAutoScore=isAutograded ? (result.metadata?.score ?? result.metadata?.cybersec?.score ?? null) : null;
+    const autoScore=rawAutoScore!=null && Number.isFinite(Number(rawAutoScore)) ? clampInt(Number(rawAutoScore),0,100) : null;
+    let finalCorrectness=correctness;
+    let finalQuality=null;
+    let finalScore="";
+    let finalScored=0;
+    if(autoScore!=null){
+      finalScored=1;
+      finalScore=String(autoScore);
+      finalCorrectness=result.metadata?.correctness!=null && Number.isFinite(Number(result.metadata.correctness))
+        ? clampInt(result.metadata.correctness,0,70)
+        : clampInt(Math.round(autoScore*0.7),0,70);
+      finalQuality=result.metadata?.quality!=null && Number.isFinite(Number(result.metadata.quality))
+        ? clampInt(result.metadata.quality,0,30)
+        : clampInt(autoScore-finalCorrectness,0,30);
+    }
     updateResultStatus(item.resultId,{
-      status:"complete",output:result.output,correctness,corr:correctness==null?"":String(correctness),
-      quality:null,
-      qual:"",
-      score:"",
-      scored:0,
+      status:"complete",output:result.output,
+      correctness:finalCorrectness,corr:finalCorrectness==null?"":String(finalCorrectness),
+      quality:finalQuality,qual:finalQuality==null?"":String(finalQuality),
+      score:finalScore,scored:finalScored,
       duration_ms:result.durationMs,
       finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
-      rubric_json:Object.keys(runRubric).length?JSON.stringify(runRubric):null,completed:item.completed,error:null
+      rubric_json:JSON.stringify(runRubric),completed:item.completed,error:null
     });
   }catch(error){
     item.completed=Date.now();
@@ -1291,7 +1604,7 @@ async function runJobItem(job,item){
       item.error=job.cancelRequested?"Cancelled by user":error.message;
       item.status=job.cancelRequested?"cancelled":"error";
       const runMeta=error.runMeta||{};
-      const errRubric={};
+      const errRubric={ battery:itemVersion };
       if(runMeta.reasoningChars) errRubric.reasoningChars=runMeta.reasoningChars;
       if(runMeta.attempts) errRubric.attempts=runMeta.attempts;
       if(runMeta.maxTokens) errRubric.maxTokens=runMeta.maxTokens;
@@ -1299,7 +1612,7 @@ async function runJobItem(job,item){
       updateResultStatus(item.resultId,{
         status:item.status,error:item.error,duration_ms:runMeta.durationMs||Date.now()-item.started,
         finish_reason:runMeta.finishReason||null,usage_json:runMeta.usage?JSON.stringify(runMeta.usage):null,
-        rubric_json:Object.keys(errRubric).length?JSON.stringify(errRubric):null,completed:item.completed
+        rubric_json:JSON.stringify(errRubric),completed:item.completed
       });
     }
   }
@@ -1358,35 +1671,65 @@ async function handleApi(req,res,url){
   const pathname=url.pathname;
   try{
     if(req.method==="GET" && pathname==="/api/health"){
+      const tools=publicToolStatus(await detectTools({ rootDir:__dirname }));
       return sendJson(res,200,{
         ok:true,
         app:"model-proving-ground",projectRoot:__dirname,processId:process.pid,bootedAt:BOOTED_AT,
         keyConfigured:Boolean(OPENROUTER_KEY),
+        lmStudioUrl:LM_STUDIO_API,
         queueRunning:activeJobCount>0,
         activeJobs:activeJobCount,
         jobConcurrency:JOB_CONCURRENCY,testConcurrency:TEST_CONCURRENCY,
         queuedJobs:jobQueue.length,
         version:BENCHMARK_VERSION,
+        activeVersion:BENCHMARK_VERSION,
+        availableVersions:[V3_VERSION,V2_VERSION],
+        tools,
         staleSources:staleSources(),
         dbPath:DB_PATH,
         dbShared: path.resolve(DB_PATH) !== path.resolve(LOCAL_DB_PATH),
         sync: sync.enabled ? sync.status() : { enabled:false }
       });
     }
+    if(req.method==="GET" && pathname==="/api/tools"){
+      const refresh=url.searchParams.get("refresh")==="1"||url.searchParams.get("refresh")==="true";
+      const detected=await detectTools({ refresh, rootDir:__dirname });
+      return sendJson(res,200,{ ok:true, ...publicToolStatus(detected) });
+    }
     if(req.method==="GET" && pathname==="/api/config"){
-      return sendJson(res,200,{ ...publicBenchmarkConfig(), keyConfigured:Boolean(OPENROUTER_KEY), providers:providerReadiness(), autoSync:catalogSyncSnapshot(), staleSources:staleSources() });
+      const ver=resolveQueryVersion(url.searchParams.get("version"));
+      if(!ver.ok) return sendJson(res,400,{ error:ver.error });
+      return sendJson(res,200,{ ...publicBenchmarkConfig(ver.version), keyConfigured:Boolean(OPENROUTER_KEY), providers:providerReadiness(), autoSync:catalogSyncSnapshot(), staleSources:staleSources() });
     }
     if(req.method==="GET" && pathname==="/api/tests/prompts"){
+      const ver=resolveQueryVersion(url.searchParams.get("version"));
+      if(!ver.ok) return sendJson(res,400,{ error:ver.error });
       // Operator-only (loopback server). Returns the EXACT messages + params the
       // LLM receives for each test, rebuilt from the same source of truth the
-      // one-shot runners (agent-runner.mjs and oneshot-cli.mjs) use.
+      // runners (agent-runner.mjs and oneshot-cli.mjs) use.
       const blueprints = {};
-      for(const test of Object.values(TEST_BY_ID)){
-        const bp = buildPromptBlueprint(test.id);
-
-        blueprints[test.id] = bp;
+      for(const test of getTestsForVersion(ver.version)){
+        blueprints[test.id] = buildPromptBlueprint(test.id, ver.version);
       }
-      return sendJson(res,200,{ version:BENCHMARK_VERSION, tests:blueprints });
+      return sendJson(res,200,{ version:ver.version, tests:blueprints });
+    }
+    if(req.method==="GET" && pathname==="/api/summary"){
+      const ver=resolveQueryVersion(url.searchParams.get("version"));
+      if(!ver.ok) return sendJson(res,400,{ error:ver.error });
+      return sendJson(res,200,buildBatterySummary(ver.version));
+    }
+    if(req.method==="GET" && pathname==="/api/cybersec/visualizer"){
+      const html=String(readCybersecVisualizerHtml()||"");
+      const body=Buffer.from(html,"utf8");
+      res.writeHead(200,{
+        "Content-Type":"text/html; charset=utf-8",
+        "Content-Length":body.length,
+        "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'",
+        "Cache-Control":"no-store",
+        "X-Content-Type-Options":"nosniff",
+        "Referrer-Policy":"no-referrer"
+      });
+      return res.end(body);
     }
     if(req.method==="GET" && pathname==="/api/catalog/status"){
       // Tiny payload the studio polls so a long-open tab notices a roster top-up.
@@ -1406,10 +1749,28 @@ async function handleApi(req,res,url){
       const models=await fetchLocalCatalog();
       return sendJson(res,200,{ models, fetchedAt:localCatalogCache.at, source:"lm-studio", endpoint:LM_STUDIO_API });
     }
-    if(req.method==="GET" && pathname==="/api/export"){
+    if(req.method==="GET" && (pathname==="/api/export/csv" || (pathname==="/api/exports" && url.searchParams.get("format")==="csv"))){
+      const ver=resolveQueryVersion(url.searchParams.get("version"),{ allowAll:true });
+      if(!ver.ok) return sendJson(res,400,{ error:ver.error });
+      let results=db.prepare("SELECT * FROM results ORDER BY created, id").all();
+      if(ver.version!=="all") results=results.filter(row=>resultBelongsToBattery(row,ver.version));
+      const csv=resultsToCsv(results);
+      const body=Buffer.from(csv,"utf8");
+      res.writeHead(200,{
+        "Content-Type":"text/csv; charset=utf-8",
+        "Content-Length":body.length,
+        "Content-Disposition":`attachment; filename="proving-ground-${safeDownloadPart(ver.version,"all")}-${dateStamp()}.csv"`,
+        "Cache-Control":"no-store"
+      });
+      return res.end(body);
+    }
+    if(req.method==="GET" && (pathname==="/api/export" || pathname==="/api/export/json" || pathname==="/api/exports")){
+      const ver=resolveQueryVersion(url.searchParams.get("version"),{ allowAll:true });
+      if(!ver.ok) return sendJson(res,400,{ error:ver.error });
       const models=db.prepare("SELECT * FROM models ORDER BY sort_order, created, id").all();
-      const results=db.prepare("SELECT * FROM results ORDER BY created, id").all();
-      return sendJson(res,200,{ version:BENCHMARK_VERSION, exportedAt:Date.now(), models, results });
+      let results=db.prepare("SELECT * FROM results ORDER BY created, id").all();
+      if(ver.version!=="all") results=results.filter(row=>resultBelongsToBattery(row,ver.version));
+      return sendJson(res,200,{ version:ver.version!=="all"?ver.version:BENCHMARK_VERSION, exportedAt:Date.now(), models, results });
     }
     if(req.method==="POST" && pathname==="/api/import"){
       const body=await readBody(req,50_000_000);
@@ -1473,8 +1834,10 @@ async function handleApi(req,res,url){
           // Nullable integers must stay null on the way through: Number(null) is 0,
           // which would give a single-score run a fake 0/0 grader split on import.
           const nullableInt=(value)=>{ if(value==null||String(value).trim()==="") return null; const number=Number(value); return Number.isFinite(number)?Math.round(number):null; };
+          const nullableText=(value)=>value==null?null:String(value);
+          const nullableJson=(value)=>value==null?null:(typeof value==="string"?value:JSON.stringify(value));
           const values=[
-            String(displayName||r.model||""), String(r.test||""), String(r.score||""), String(r.corr||""), String(r.qual||""), String(r.date||""), String(r.notes||""), String(r.type||""), String(r.output||""), Number(r.created||Date.now()), String(r.test_id||""), modelId, String(r.status||"complete"), nullableInt(r.correctness), nullableInt(r.quality), Number(r.scored??0), nullableInt(r.duration_ms), String(r.error||null), String(r.finish_reason||null), String(r.usage_json||null), String(r.rubric_json||null), String(r.batch_id||null), nullableInt(r.started), nullableInt(r.completed), String(r.benchmark_version||BENCHMARK_VERSION), String(r.source||"auto"), Number(r.run_index??1), Number(r.run_total??1), String(r.reasoning_level||null)
+            String(displayName||r.model||""), String(r.test||""), String(r.score||""), String(r.corr||""), String(r.qual||""), String(r.date||""), String(r.notes||""), String(r.type||""), String(r.output||""), Number(r.created||Date.now()), String(r.test_id||""), modelId, String(r.status||"complete"), nullableInt(r.correctness), nullableInt(r.quality), Number(r.scored??0), nullableInt(r.duration_ms), nullableText(r.error), nullableText(r.finish_reason), nullableJson(r.usage_json), nullableJson(r.rubric_json), nullableText(r.batch_id), nullableInt(r.started), nullableInt(r.completed), String(r.benchmark_version||BENCHMARK_VERSION), String(r.source||"auto"), Number(r.run_index??1), Number(r.run_total??1), nullableText(r.reasoning_level)
           ];
           if(mode==="replace"){
             db.prepare(`INSERT INTO results(${resultColumns.join(",")}) VALUES(${new Array(resultColumns.length).fill("?").join(",")})`)
@@ -1544,7 +1907,7 @@ async function handleApi(req,res,url){
       const tagsJson=JSON.stringify(tags);
       if(source==="manual"){
         const displayName=String(body.displayName||"").trim();
-        if(!displayName || displayName.length>100 || /[ -]/.test(displayName)) return sendJson(res,400,{ error:"Enter a model name" });
+        if(!displayName || displayName.length>100 || /[\x00-\x1f\x7f]/.test(displayName)) return sendJson(res,400,{ error:"Enter a model name" });
         const modelId=`manual/${legacySlug(displayName)}`;
         const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=?").get(modelId);
         if(existing&&existing.source!==source) return sendJson(res,409,{ error:"That model name is already in use from another source" });
@@ -1628,7 +1991,21 @@ async function handleApi(req,res,url){
     if(req.method==="POST" && pathname==="/api/results"){
       const body=await readBody(req,5_000_000);
       const modelId=clampInt(body.modelId,1,Number.MAX_SAFE_INTEGER);
-      const test=TEST_BY_ID[String(body.testId||"").trim()];
+      const testId=String(body.testId||"").trim();
+      const rawVersion=body.benchmarkVersion ?? body.version;
+      let version;
+      if(rawVersion!=null && String(rawVersion).trim()!==""){
+        const v=String(rawVersion).trim();
+        if(!isValidVersion(v)) return sendJson(res,400,{ error:`Unknown benchmark version "${v}". Use ${V3_VERSION} or ${V2_VERSION}.` });
+        version=v;
+      }else{
+        const v3ById=getBattery(V3_VERSION).testById;
+        const v2ById=getBattery(V2_VERSION).testById;
+        if(v3ById[testId]) version=BENCHMARK_VERSION;
+        else if(v2ById[testId]) version=V2_VERSION;
+        else version=BENCHMARK_VERSION;
+      }
+      const test=getTestById(testId,version);
       if(!modelId||!test) return sendJson(res,400,{ error:"Select a model and a test" });
       const model=getModel(modelId);
       if(!model) return sendJson(res,404,{ error:"Model not found" });
@@ -1666,8 +2043,10 @@ async function handleApi(req,res,url){
         return out;
       })();
       const notes=String(body.notes||"").slice(0,4000);
-      const rubric={};
+      const rubric=(body.rubric && typeof body.rubric==="object" && !Array.isArray(body.rubric)) ? { ...body.rubric } : {};
       if(body.agentMeta && typeof body.agentMeta==="object") rubric.agent=body.agentMeta;
+      if(body.cybersec && typeof body.cybersec==="object") rubric.cybersec=body.cybersec;
+      rubric.battery=version;
       // If caller provided both scores explicitly, honor them for overrides.
       if(body.correctness!=null && body.quality!=null && body.autoScore===false){
         correctness=clampInt(body.correctness,0,70);
@@ -1679,25 +2058,78 @@ async function handleApi(req,res,url){
       const info=db.prepare(`INSERT INTO results(model,test,test_id,type,output,date,created,model_id,status,duration_ms,usage_json,notes,benchmark_version,source,started,completed,reasoning_level,correctness,quality,corr,qual,score,scored,rubric_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           model.display_name,test.name,test.id,test.outputType,output,dateStamp(now),now,model.id,scoreOnly?"override":"complete",durationMs,
-          JSON.stringify(usage),notes,BENCHMARK_VERSION,scoreOnly?"override":"manual",now,now,model.reasoning_level||null,
+          JSON.stringify(usage),notes,version,scoreOnly?"override":"manual",now,now,model.reasoning_level||null,
           correctness,quality,correctness!=null?String(correctness):"",quality!=null?String(quality):"",score,scored,
-          Object.keys(rubric).length?JSON.stringify(rubric):null
+          JSON.stringify(rubric)
         );
       return sendJson(res,201,publicResult(db.prepare("SELECT * FROM results WHERE id=?").get(Number(info.lastInsertRowid)),true));
     }
     if(req.method==="GET" && pathname==="/api/results"){
+      const ver=resolveQueryVersion(url.searchParams.get("version"),{ allowAll:true });
+      if(!ver.ok) return sendJson(res,400,{ error:ver.error });
       const filters=[]; const values=[];
       if(url.searchParams.get("modelId")){ filters.push("model_id=?"); values.push(Number(url.searchParams.get("modelId"))); }
       if(url.searchParams.get("testId")){ filters.push("test_id=?"); values.push(url.searchParams.get("testId")); }
       const limit=clampInt(url.searchParams.get("limit") || 1000,1,5000);
-      const rows=db.prepare(`SELECT * FROM results ${filters.length?"WHERE "+filters.join(" AND "):""} ORDER BY created DESC,id DESC LIMIT ?`).all(...values,limit);
+      const whereClause=filters.length?"WHERE "+filters.join(" AND "):"";
+      let rows;
+      if(ver.version==="all"){
+        rows=db.prepare(`SELECT * FROM results ${whereClause} ORDER BY created DESC,id DESC LIMIT ?`).all(...values,limit);
+      }else{
+        rows=db.prepare(`SELECT * FROM results ${whereClause} ORDER BY created DESC,id DESC`).all(...values)
+          .filter(row=>resultBelongsToBattery(row,ver.version))
+          .slice(0,limit);
+      }
       return sendJson(res,200,rows.map(row=>publicResult(row)));
+    }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec$/);
+    if(match && req.method==="GET"){
+      const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
+      if(!row) return sendJson(res,404,{ error:"result not found" });
+      const rubric=parseJson(row.rubric_json,{})||{};
+      const runDir=oneShotDir(row.id);
+      const diskResultRaw=readJailedTextFile(runDir,["result.json","work/result.json"]);
+      const diskEventsRaw=readJailedTextFile(runDir,["events.jsonl","work/events.jsonl"]);
+      const diskResult=diskResultRaw?parseJson(diskResultRaw,null):null;
+      const diskEvents=diskEventsRaw?parseJsonlEvents(diskEventsRaw):null;
+      const outputJson=row.type==="cybersec"?parseJson(row.output,null):null;
+      const rubricCybersec=rubric.cybersec || rubric.agent?.cybersec || null;
+      const mergedRubricCybersec=rubricCybersec && typeof rubricCybersec==="object"
+        ? { ...rubricCybersec, ...(rubricCybersec.result && typeof rubricCybersec.result==="object" ? rubricCybersec.result : {}) }
+        : null;
+      const cybersecResult=diskResult || mergedRubricCybersec || outputJson || null;
+      const events=diskEvents || (Array.isArray(rubricCybersec?.events)?rubricCybersec.events:(Array.isArray(cybersecResult?.events)?cybersecResult.events:[]));
+      const rawScore=cybersecResult?.score ?? rubricCybersec?.score ?? rubric.agent?.score ?? (row.score!=="" && Number.isFinite(Number(row.score)) ? Number(row.score) : null);
+      const score=rawScore!=null && Number.isFinite(Number(rawScore)) ? Number(rawScore) : null;
+      const maxScore=Number(cybersecResult?.maxScore ?? rubricCybersec?.maxScore ?? 100) || 100;
+      const mod=resolveCybersecModule();
+      return sendJson(res,200,{
+        resultId:Number(row.id),
+        score,
+        maxScore,
+        result:cybersecResult,
+        events,
+        visualizerAvailable:Boolean(mod?.hasVisualizer),
+        diagnostic:cybersecResult?.diagnostic || rubricCybersec?.diagnostic || (!mod?.available ? mod?.reason : null) || null
+      });
+    }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/artifacts$/);
+    if(match && req.method==="GET"){
+      const row=db.prepare("SELECT id,benchmark_version FROM results WHERE id=?").get(Number(match[1]));
+      if(!row) return sendJson(res,404,{ error:"result not found" });
+      const listing=listSafeArtifacts(oneShotDir(row.id));
+      return sendJson(res,200,{ resultId:Number(row.id), ...listing });
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
     if(match && req.method==="GET"){
-      const row=db.prepare("SELECT test_id,rubric_json FROM results WHERE id=?").get(Number(match[1]));
-      if(!row||row.test_id!=="pengi-trailer")return sendJson(res,404,{error:"Trailer result not found"});
-      const video=parseJson(row.rubric_json,{})?.agent?.video;
+      const row=db.prepare("SELECT id,test_id,benchmark_version,created,rubric_json FROM results WHERE id=?").get(Number(match[1]));
+      if(!row) return sendJson(res,404,{error:"Trailer result not found"});
+      const effectiveVersion=classifyResultVersion(row);
+      const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
+      const rubric=parseJson(row.rubric_json,{})||{};
+      const video=rubric?.agent?.video || rubric?.video;
+      const isVideoResult=Boolean(row.test_id==="pengi-trailer" || test?.render==="hyperframes" || test?.outputType==="video" || video);
+      if(!isVideoResult) return sendJson(res,404,{error:"Trailer result not found"});
       const file=path.join(oneShotDir(match[1]),"trailer.mp4");
       let available;
       try{available=await trailerStore.materialize(Number(match[1]),video,file)}
@@ -1718,10 +2150,10 @@ async function handleApi(req,res,url){
       // localStorage/cookies or execute as the studio origin.
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
-      const test=TEST_BY_ID[row.test_id];
+      const effectiveVersion=classifyResultVersion(row);
+      const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
-      const rubric=parseJson(row.rubric_json,{})||{};
       const artifact=playableHtmlDocument(row.output,row.test_id);
       const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,{allowDownloads:Boolean(test.allowDownloads)});
       const body=Buffer.from(html,"utf8");
@@ -1762,6 +2194,7 @@ async function handleApi(req,res,url){
       const existingRubric=parseJson(row.rubric_json,{}) || {};
       const submittedRubric=body.rubric && typeof body.rubric==="object" ? body.rubric : {};
       const rubric={ ...existingRubric, ...submittedRubric };
+      if(existingRubric.battery && !rubric.battery) rubric.battery=existingRubric.battery;
       db.prepare(`UPDATE results SET score=?,scored=1,correctness=COALESCE(?,correctness),quality=COALESCE(?,quality),corr=COALESCE(?,corr),qual=COALESCE(?,qual),notes=?,rubric_json=? WHERE id=?`)
         .run(String(finalScore),correctness,quality,correctness!=null?String(correctness):null,quality!=null?String(quality):null,notes,JSON.stringify(rubric),Number(match[1]));
       return sendJson(res,200,publicResult(db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]))));
@@ -1772,21 +2205,28 @@ async function handleApi(req,res,url){
     }
     if(req.method==="POST" && pathname==="/api/jobs"){
       const body=await readBody(req);
+      const rawVersion=body.benchmarkVersion ?? body.version;
+      const version=(rawVersion==null || String(rawVersion).trim()==="") ? BENCHMARK_VERSION : String(rawVersion).trim();
+      if(!isValidVersion(version)){
+        return sendJson(res,400,{ error:`Unknown benchmark version "${version}". Use ${V3_VERSION} or ${V2_VERSION}.` });
+      }
+      const battery=getBattery(version);
       const modelIds=Array.isArray(body.modelIds) ? [...new Set(body.modelIds.map(Number))] : [Number(body.modelId)];
       const models=modelIds.map(getModel).filter(Boolean);
       if(!models.length || models.length!==modelIds.length) return sendJson(res,400,{ error:"Select a valid model" });
       if(models.some(model=>model.source==="manual")) return sendJson(res,400,{ error:"Manual models can't be auto-run. Use Document result instead." });
       const missingProviders=[...new Map(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&!prov.key).map(prov=>[prov.id,prov])).values()];
       if(missingProviders.length) return sendJson(res,503,{ error:missingKeyMessage(missingProviders) });
-      const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : TESTS.map(test=>test.id);
-      const tests=requested.map(id=>TEST_BY_ID[id]).filter(Boolean);
+      const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : battery.tests.map(test=>test.id);
+      const tests=requested.map(id=>battery.testById[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
       // One run per test, always. buildRuns in the request body is ignored.
       const reasoningOverride=body.reasoningLevel===undefined?undefined:body.reasoningLevel;
       if(reasoningOverride!==undefined && reasoningOverride!==null && reasoningOverride!=="" && !normalizeReasoningLevel(reasoningOverride)){
         return sendJson(res,400,{ error:"Invalid reasoningLevel. Use none|minimal|low|medium|high|xhigh|max or empty for default." });
       }
-      const job=createPersistedJob(models,tests,reasoningOverride);
+      const onlyMissing=body.onlyMissing===true || body.catchup===true;
+      const job=createPersistedJob(models,tests,reasoningOverride,version,{ onlyMissing });
       jobs.set(job.id,job);jobQueue.push(job);processQueue();
       return sendJson(res,202,publicJob(job));
     }

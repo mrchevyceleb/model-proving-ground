@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { BENCHMARK_VERSION, COLLAB_SYSTEM_PROMPT, ONESHOT_SYSTEM_PROMPT, ONESHOT_TOOL_SCHEMA, TRAILER_SYSTEM_PROMPT, TRAILER_TOOL_SCHEMA, TEST_BY_ID, buildPromptBlueprint } from "../benchmark-config.mjs";
+import { BENCHMARK_VERSION, V2_VERSION, COLLAB_SYSTEM_PROMPT, ONESHOT_SYSTEM_PROMPT, ONESHOT_TOOL_SCHEMA, TRAILER_SYSTEM_PROMPT, TRAILER_TOOL_SCHEMA, V2_TEST_BY_ID, buildPromptBlueprint } from "../benchmark-config.mjs";
 import { bundleWorkspace } from "../oneshot-bundle.mjs";
 
 const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),"model-proving-ground-"));
@@ -121,12 +121,13 @@ test("health and public config expose the nine-test V2 battery",async()=>{
   assert.equal(health.response.status,200);
   assert.equal(health.body.keyConfigured,true);
   assert.equal(health.body.version,BENCHMARK_VERSION);
-  const config=await request("/api/config");
+  const config=await request("/api/config?version=v2.0");
   assert.deepEqual(config.body.tests.map(item=>item.id),["elden-ring","cybertruck","banana-drama","comic-studio","site-remake","drone-nyc","nba-2k","pengi-trailer","collab-chat"]);
   assert.ok(config.body.tests.every(item=>(item.tier==="oneshot"||item.tier==="collab")&&item.weight===1));
   assert.equal(config.body.tests.find(item=>item.id==="collab-chat")?.carriesForward,false);
   assert.deepEqual(config.body.carryForward,["elden-ring","cybertruck","banana-drama","comic-studio","site-remake","nba-2k","pengi-trailer"]);
-  assert.equal(BENCHMARK_VERSION,"v2.0");
+  assert.equal(config.body.version,"v2.0");
+  assert.equal(V2_VERSION,"v2.0");
   assert.equal(config.body.tests.find(item=>item.id==="drone-nyc")?.carriesForward,false);
   // Every test keeps the 0-70 correctness skeleton.
   for(const item of config.body.tests) assert.equal(item.checks.reduce((sum,check)=>sum+check.points,0),70,item.id);
@@ -141,10 +142,10 @@ test("catalog status reports roster auto-add off by default, 1-minute interval w
 });
 
 test("/api/tests/prompts returns the exact bytes each model receives",async()=>{
-  const {response,body}=await request("/api/tests/prompts");
+  const {response,body}=await request("/api/tests/prompts?version=v2.0");
   assert.equal(response.status,200);
   // Every current test has a blueprint; retired batteries have none.
-  assert.deepEqual(Object.keys(body.tests).sort(),Object.keys(TEST_BY_ID).sort());
+  assert.deepEqual(Object.keys(body.tests).sort(),Object.keys(V2_TEST_BY_ID).sort());
   assert.equal(body.tests["halo"],undefined);
   assert.equal(body.tests["fake-bug"],undefined);
   // One-shot tests: replaced system prompt, file tools only, prompt first.
@@ -154,21 +155,21 @@ test("/api/tests/prompts returns the exact bytes each model receives",async()=>{
   assert.deepEqual(elden.tools,ONESHOT_TOOL_SCHEMA);
   assert.deepEqual(elden.tools.map(tool=>tool.function.name),["list_files","read_file","write_file","append_file","done"]);
   assert.deepEqual(elden.messages[0],{role:"system",content:ONESHOT_SYSTEM_PROMPT});
-  assert.ok(elden.messages[1].content.startsWith(TEST_BY_ID["elden-ring"].prompt));
+  assert.ok(elden.messages[1].content.startsWith(V2_TEST_BY_ID["elden-ring"].prompt));
   assert.equal(elden.params.tool_choice,"auto");
   assert.equal(elden.params.temperature,0);
   const drone=body.tests["drone-nyc"];
   assert.equal(drone.kind,"oneshot");
-  assert.equal(drone.messages[1].content,TEST_BY_ID["drone-nyc"].prompt);
+  assert.equal(drone.messages[1].content,V2_TEST_BY_ID["drone-nyc"].prompt);
   assert.deepEqual(drone.attachments,[]);
 });
 
 test("buildPromptBlueprint is the single source of truth shared with the runner",()=>{
   // The server endpoint and agent-runner.mjs both derive from this function /
   // these constants, so the studio can never drift from what the model receives.
-  for(const id of Object.keys(TEST_BY_ID)){
-    const blueprint=buildPromptBlueprint(id);
-    const test=TEST_BY_ID[id];
+  for(const id of Object.keys(V2_TEST_BY_ID)){
+    const blueprint=buildPromptBlueprint(id,"v2.0");
+    const test=V2_TEST_BY_ID[id];
     if(test.tier==="collab"){
       assert.equal(blueprint.kind,"collab",id);
       assert.equal(blueprint.system,COLLAB_SYSTEM_PROMPT,id);
@@ -185,7 +186,7 @@ test("buildPromptBlueprint is the single source of truth shared with the runner"
     assert.deepEqual(blueprint.messages[0],{role:"system",content:expectedSys},id);
     assert.ok(blueprint.messages[1].content.startsWith(test.prompt),id);
   }
-  assert.ok(buildPromptBlueprint("pengi-trailer").tools.some(t=>t.function.name==="copy_file"));
+  assert.ok(buildPromptBlueprint("pengi-trailer","v2.0").tools.some(t=>t.function.name==="copy_file"));
   // Retired test ids no longer resolve.
   assert.equal(buildPromptBlueprint("fake-bug"),null);
   assert.equal(buildPromptBlueprint("halo"),null);
@@ -468,7 +469,7 @@ test("local benchmark jobs route to the LM Studio-compatible endpoint",async()=>
   const model=(await request("/api/models")).body.find(item=>item.source==="lm-studio"&&item.openrouter_id==="local/qwen-test");
   await stopServer();
   await startServer({pauseQueue:false});
-  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["drone-nyc"]})});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["drone-nyc"],benchmarkVersion:"v2.0"})});
   assert.equal(created.response.status,202);
   let job=created.body;
   const deadline=Date.now()+20000;
@@ -764,7 +765,7 @@ test("collaboration test runs five raw chat turns with zero tools and stores col
   await stopServer();
   await startServer({pauseQueue:false});
   try{
-    const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["collab-chat"]})});
+    const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["collab-chat"],benchmarkVersion:"v2.0"})});
     assert.equal(created.response.status,202);
     let job=created.body;
     const deadline=Date.now()+20000;

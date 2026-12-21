@@ -9,6 +9,7 @@ const LEGACY_PROVIDERS = {
   GROK_API_KEY: /(xai-[A-Za-z0-9_.-]+)/,
   STEPFUN_API_KEY: /STEPFUN_API_KEY\s*=\s*"([^"]+)"/,
   GOOGLE_API_KEY: /GOOGLE_API_KEY\s*=\s*"([^"]+)"/,
+  ELEVENLABS_API_KEY: /ELEVENLABS_API_KEY\s*=\s*["']([^"']+)["']/,
 };
 
 export function readStudioKeyFile(rootDir) {
