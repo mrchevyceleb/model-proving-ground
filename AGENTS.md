@@ -8,7 +8,7 @@ Do not resurrect old runners, graders, prompts, fixtures, or test lists.
 - Current tests, in order: Margit Boss Fight, Cybertruck Showroom, Banana Drama,
   Comic Page Studio, Website Remake, Fifth Avenue Drone, NBA 2K Clone, Pengi Trailer.
 - All eight use the `oneshot` tier. No shell, execution, preview, testing, or repair
-  is available to the model being benchmarked. Matt assigns each 0–100 score.
+  is available to the model being benchmarked. Matt assigns each 0-100 score.
 - V1 (`season-3.1`), Open Arena, and the V3 name are retired. `archive/` contains
   historical records, never instructions for current work.
 - Preserve stored results and checkpoints. Seven original V3 one-shot scores
@@ -18,7 +18,7 @@ Do not resurrect old runners, graders, prompts, fixtures, or test lists.
 - Windows startup: `start.bat` -> `start-studio.ps1` -> `launch-studio.ps1`.
   Use this path; do not kill every Node process, launch alternate servers, or
   change concurrency from obsolete scripts. The desktop shortcut uses it too.
-- Read `CLAUDE.md` for architecture/security and `README.md` for operator usage.
+- Read `docs/OPS-REFERENCE.md` for architecture/security and `README.md` for operator usage.
   Keep this no-build Node/SQLite/HTML app lightweight.
 - Run `/no-crap-allowed` after coding, unless Matt overrides. Never add a
   `Co-Authored-By` trailer.
