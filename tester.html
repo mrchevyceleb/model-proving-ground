@@ -103,7 +103,13 @@ body.sidebar-collapsed .sidebar{opacity:0;visibility:hidden;pointer-events:none;
 .nav-compare-clear:hover{background:var(--bad);color:#090b0f}
 
 /* Roster header & controls */
-.roster-head{padding:14px 16px 8px;display:flex;align-items:center;justify-content:space-between;flex:none}
+.roster-head{padding:14px 16px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex:none}
+.roster-head .roster-title{margin-right:auto}
+.roster-filter-toggle{height:24px;padding:0 8px;border:1px solid var(--line-bright);background:rgba(255,255,255,.04);color:var(--muted);border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;transition:color 140ms var(--ease),border-color 140ms var(--ease),background-color 140ms var(--ease)}
+.roster-filter-toggle:hover{color:var(--ink);border-color:var(--line-strong);background:var(--surface-2)}
+.roster-filter-toggle.active{color:var(--acid);border-color:rgba(217,255,77,.45);background:rgba(217,255,77,.12)}
+.roster-empty-btn{margin-top:10px;height:28px;padding:0 11px;border:1px solid rgba(217,255,77,.35);background:rgba(217,255,77,.1);color:var(--acid);border-radius:8px;font-size:11.5px;font-weight:700;cursor:pointer}
+.roster-empty-btn:hover{background:rgba(217,255,77,.18);border-color:rgba(217,255,77,.6)}
 .roster-title{font-size:13px;font-weight:600;color:var(--muted);letter-spacing:-0.01em}
 .eyebrow{display:none}
 .add-btn,.icon-btn{border:1px solid var(--line-bright);background:var(--surface-2);border-radius:9px;cursor:pointer;transition:background-color 160ms var(--ease),border-color 160ms var(--ease),color 160ms var(--ease),transform 160ms var(--ease)}
@@ -1014,7 +1020,7 @@ body.presenting .studio-v3-zone{display:none!important}
         Ranks
       </button>
     </nav>
-    <div class="roster-head"><span class="roster-title">Model roster</span><button class="add-btn" id="addModelBtn" aria-label="Add model" title="Add a model">+</button></div>
+    <div class="roster-head"><span class="roster-title">Model roster</span><button type="button" class="roster-filter-toggle" id="rosterShowAllBtn" aria-pressed="false" title="Toggle unscored models in the sidebar">All</button><button class="add-btn" id="addModelBtn" aria-label="Add model" title="Add a model">+</button></div>
     <div class="roster-controls">
       <div class="roster-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -1175,6 +1181,7 @@ const state={
   activeVersion:resolveInitialBatteryVersion(),
   config:null,models:[],results:[],catalog:[],localCatalog:[],jobs:[],activeModelId:null,compareIds:[],view:"workbench",
   inspectorId:null,inspectorResult:null,inspectorTab:"artifact",collabStep:1,compareCollabStep:1,collabSlopRadar:true,collabViewMode:"transcript",compareTestId:"elden-ring",filter:"all",catalogLoaded:false,localCatalogLoaded:false,catalogSource:"openrouter",
+  rosterShowAll:false,
   rosterSort:["rank","default","alpha","company","out-cost"].includes(localStorage.getItem("pg_roster_sort"))?localStorage.getItem("pg_roster_sort"):"default",
   rosterSearch:"",
   sidebarCollapsed:localStorage.getItem("pg_sidebar_collapsed")==="1",
@@ -2183,13 +2190,22 @@ function officialRankMap(){
   const ordered=[...state.models].sort(compareModelsForRank);
   return new Map(ordered.map((model,index)=>[Number(model.id),index+1]));
 }
+function modelHasScoreOrActiveRun(modelId){
+  if(modelStats(modelId).scored.length>0) return true;
+  if(state.results.some(r=>Number(r.model_id)===Number(modelId)&&resultMatchesActiveBattery(r)&&(r.status==="queued"||r.status==="running"))) return true;
+  if(Array.isArray(state.jobs)&&state.jobs.some(job=>(job.status==="running"||job.status==="queued"||job.status==="cancelling")&&(!job.benchmarkVersion||job.benchmarkVersion===state.activeVersion)&&Array.isArray(job.items)&&job.items.some(item=>Number(item.modelId)===Number(modelId)&&(item.status==="running"||item.status==="queued")))) return true;
+  return false;
+}
 function rosterModels(){
   let models=[...state.models];
+  const q=(state.rosterSearch||"").trim().toLowerCase();
+  if(!state.rosterShowAll&&!q){
+    models=models.filter(m=>modelHasScoreOrActiveRun(m.id));
+  }
   const tagFilter=state.rosterTagFilter||"all";
   if(tagFilter && tagFilter!=="all"){
     models=models.filter(m=>modelTags(m).includes(tagFilter));
   }
-  const q=(state.rosterSearch||"").trim().toLowerCase();
   if(q){
     models=models.filter(m=>{
       const blob=(m.display_name+" "+(m.openrouter_id||"")+" "+(m.provider||"")+" "+modelTags(m).join(" ")).toLowerCase();
@@ -2234,10 +2250,26 @@ function renderRoster(){
   document.querySelectorAll(".roster-sort button").forEach(b=>b.classList.toggle("active",b.dataset.sort===state.rosterSort));
   const searchInput=$("rosterSearch");if(searchInput&&document.activeElement!==searchInput)searchInput.value=state.rosterSearch;
   renderRosterTagControls();
+  const showAllBtn=$("rosterShowAllBtn");
+  if(showAllBtn){
+    showAllBtn.classList.toggle("active",Boolean(state.rosterShowAll));
+    showAllBtn.setAttribute("aria-pressed",state.rosterShowAll?"true":"false");
+    showAllBtn.textContent=state.rosterShowAll?"Scored":`All (${state.models.length})`;
+  }
   const list=$("modelList");
   if(!state.models.length){list.innerHTML=`<div class="empty-roster"><b>No specimens yet.</b><br>Use the + button to add an OpenRouter or LM Studio model.</div>`;return}
   const models=rosterModels();
-  if(!models.length){list.innerHTML=`<div class="empty-roster"><b>No matches.</b><br>Try a different search or tag filter.</div>`;return}
+  if(!models.length){
+    const q=(state.rosterSearch||"").trim();
+    const tagFilter=state.rosterTagFilter||"all";
+    if(!state.rosterShowAll&&!q&&tagFilter==="all"){
+      list.innerHTML=`<div class="empty-roster"><b>No scored ${escapeHtml(batteryShortLabel())} models yet.</b><br>Run a model to see it here.<br><button type="button" class="roster-empty-btn" id="rosterEmptyShowAllBtn">Pick from all ${state.models.length} models</button></div>`;
+      $("rosterEmptyShowAllBtn")?.addEventListener("click",()=>{state.rosterShowAll=true;renderRoster()});
+    }else{
+      list.innerHTML=`<div class="empty-roster"><b>No matches.</b><br>Try a different search or tag filter.</div>`;
+    }
+    return;
+  }
   const rankMap=state.rosterSort==="rank"?officialRankMap():null;
   let lastGroup="";
   list.innerHTML=models.map(model=>{
@@ -3976,6 +4008,7 @@ document.querySelectorAll(".nav-btn").forEach(button=>button.addEventListener("c
 document.querySelectorAll("#batteryToggle [data-battery-version]").forEach(button=>button.addEventListener("click",()=>switchBattery(button.dataset.batteryVersion)));
   const navCompareClear=$("navCompareClear");
   if(navCompareClear)navCompareClear.addEventListener("click",event=>{event.stopPropagation();clearCompare()});
+$("rosterShowAllBtn")?.addEventListener("click",()=>{state.rosterShowAll=!state.rosterShowAll;renderRoster()});
 $("addModelBtn").addEventListener("click",openCatalog);$("refreshBtn").addEventListener("click",refreshAll);$("exportBtn").addEventListener("click",()=>toggleExportMenu());$("exportCsv").addEventListener("click",()=>{closeExportMenu();exportCsv();});$("exportJson").addEventListener("click",()=>{closeExportMenu();exportJson();});$("exportBatteryJson")?.addEventListener("click",()=>{closeExportMenu();exportBatteryJson();});$("importBtn").addEventListener("click",()=>$("importFile").click());$("importFile").addEventListener("change",event=>{const file=event.target.files[0];if(file)importBackup(file);event.target.value="";});$("presentBtn").addEventListener("click",()=>{document.body.classList.add("presenting");window.scrollTo({top:0,behavior:"instant"});});$("presentExit").addEventListener("click",()=>document.body.classList.remove("presenting"));
 $("mobileMenu").addEventListener("click",()=>{
   if(window.innerWidth<=960) document.body.classList.toggle("sidebar-open");
