@@ -770,13 +770,13 @@ body.presenting .compare-overview{grid-template-columns:440px 1fr}
 .battery-pill.is-v2{color:var(--amber);background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.35)}
 
 /* V3 Tool Readiness Bar & Clean Empty State */
-.studio-v3-zone{padding:16px 28px 0;max-width:1680px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.studio-v3-zone{padding:10px 28px 0;max-width:1680px;margin:0 auto;display:flex;flex-direction:column;gap:8px}
 .studio-v3-zone[hidden]{display:none}
-body.sidebar-collapsed .studio-v3-zone{max-width:1840px;padding:16px 36px 0}
+body.sidebar-collapsed .studio-v3-zone{max-width:1840px;padding:10px 36px 0}
 body.presenting .studio-v3-zone{display:none!important}
 .empty-main.compact-empty{min-height:360px;padding:24px 0}
 
-.tool-readiness-bar{border:1px solid var(--line);background:var(--surface);backdrop-filter:blur(16px);border-radius:14px;padding:10px 14px;display:flex;flex-direction:column;gap:10px;box-shadow:var(--glass-edge)}
+.tool-readiness-bar{border:1px solid var(--line);background:var(--surface);backdrop-filter:blur(16px);border-radius:12px;padding:7px 12px;display:flex;flex-direction:column;gap:8px;box-shadow:var(--glass-edge)}
 .tool-readiness-bar[hidden]{display:none}
 .tool-readiness-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tool-readiness-head{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:var(--ink);white-space:nowrap;padding-right:2px}
@@ -802,17 +802,15 @@ body.presenting .studio-v3-zone{display:none!important}
 .tool-detail-state.ready{color:var(--good);background:rgba(52,211,153,.14)}
 .tool-detail-state.missing{color:var(--dim);background:rgba(255,255,255,.06)}
 
-.v3-empty-card{position:relative;overflow:hidden;border:1px solid rgba(217,255,77,.28);background:linear-gradient(135deg,rgba(217,255,77,.09) 0%,rgba(56,189,248,.05) 52%,var(--surface) 100%);backdrop-filter:blur(16px);border-radius:var(--radius);padding:20px 24px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;box-shadow:var(--glass-edge),0 10px 30px rgba(0,0,0,.28)}
+.v3-empty-card{position:relative;overflow:hidden;border:1px solid rgba(217,255,77,.28);background:linear-gradient(90deg,rgba(217,255,77,.09) 0%,rgba(56,189,248,.04) 48%,var(--surface) 100%);backdrop-filter:blur(16px);border-radius:12px;padding:8px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;box-shadow:var(--glass-edge)}
 .v3-empty-card::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--acid),var(--cyan) 55%,transparent 90%)}
 .v3-empty-card[hidden]{display:none}
-.v3-empty-copy{min-width:0;flex:1 1 460px}
-.v3-empty-eyebrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
-.v3-empty-counter{font-size:12px;font-weight:600;color:var(--muted);background:rgba(255,255,255,.06);border:1px solid var(--line-bright);padding:3px 9px;border-radius:7px}
-.v3-empty-copy h2{font-family:var(--display);font-size:clamp(1.25rem,1.8vw,1.6rem);font-weight:700;letter-spacing:-0.025em;margin:0 0 6px;color:var(--ink)}
-.v3-empty-copy p{margin:0 0 11px;color:var(--muted);font-size:13.5px;line-height:1.5;max-width:740px}
-.v3-empty-tracks{display:flex;flex-wrap:wrap;gap:6px}
-.v3-track-chip{font-size:11.5px;font-weight:600;color:var(--ink);background:rgba(14,17,25,.66);border:1px solid var(--line-bright);padding:3px 9px;border-radius:7px}
-.v3-empty-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:none}
+.v3-empty-copy{min-width:0;flex:1 1 360px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.v3-empty-counter{font-size:11.5px;font-weight:600;color:var(--muted);background:rgba(255,255,255,.06);border:1px solid var(--line-bright);padding:2px 8px;border-radius:6px;white-space:nowrap}
+.v3-empty-copy h2{font-family:var(--display);font-size:14.5px;font-weight:700;letter-spacing:-0.015em;margin:0;color:var(--ink);white-space:nowrap}
+.v3-empty-copy p{margin:0;color:var(--muted);font-size:12.5px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v3-empty-actions{display:flex;align-items:center;gap:8px;flex:none}
+.v3-switch-v2-btn{height:30px;padding:0 11px;font-size:12px}
 .ui-ico{width:14px;height:14px;flex:none;display:inline-block;vertical-align:-2px}
 .tool-action-btn .ui-ico{width:13px;height:13px;vertical-align:middle}
 .tab-btn .ui-ico,.collab-mode-btn .ui-ico{width:13px;height:13px;margin-right:5px;vertical-align:-2px}
@@ -950,8 +948,9 @@ body.presenting .studio-v3-zone{display:none!important}
   .battery-btn{height:26px;padding:0 9px;font-size:12px}
   .topbar-spacer{display:none}
   .top-action span{display:none}
-  .studio-v3-zone{padding:12px 14px 0}
-  .v3-empty-card{padding:16px}
+  .studio-v3-zone{padding:8px 14px 0}
+  .v3-empty-card{padding:8px 12px}
+  .v3-empty-copy p{white-space:normal}
   .tool-pills{flex:1 1 100%}
   .tool-readiness-actions{margin-left:0}
   .suite-bar{flex-direction:column;align-items:flex-start;gap:10px}
@@ -1838,16 +1837,10 @@ function renderV3EmptyState(){
   const testCount=(state.config?.tests||[]).length||10;
   card.hidden=false;
   card.innerHTML=`<div class="v3-empty-copy">
-    <div class="v3-empty-eyebrow">${batteryBadgeHtml("v3.0")}<span class="v3-empty-counter">0 V3 results yet</span></div>
-    <h2>Proving Ground V3 · Ready for First Runs</h2>
-    <p>${testCount} frontier &amp; tool-enabled tests: 3D / Godot / Blender / ElevenLabs, Rust Agent ADE/IDE, HyperFrames Video, Collab + 30s Kinetic Video, and the 2026 Cybersecurity Gauntlet. Zero carry-forward from V2 — every V3 run starts fresh.</p>
-    <div class="v3-empty-tracks">
-      <span class="v3-track-chip">3D · Godot · Blender · ElevenLabs</span>
-      <span class="v3-track-chip">Rust Agent ADE/IDE</span>
-      <span class="v3-track-chip">HyperFrames Video</span>
-      <span class="v3-track-chip">Collab + 30s Video</span>
-      <span class="v3-track-chip">2026 Cybersec Gauntlet</span>
-    </div>
+    ${batteryBadgeHtml("v3.0")}
+    <h2>Proving Ground V3</h2>
+    <span class="v3-empty-counter">0 V3 results</span>
+    <p>${testCount} fresh tests, zero carry-forward from V2</p>
   </div>
   <div class="v3-empty-actions">
     <button type="button" class="secondary-btn v3-switch-v2-btn" data-switch-battery="v2.0"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><span>Switch to V2 · Historical</span></button>
@@ -3139,9 +3132,10 @@ function compareArtifact(detail,test,modelLabel=""){
 }
 function renderLeaderboard(){
   const root=$("leaderboardView");
-  const ranked=[...state.models].sort((a,b)=>compareModelsByLeaderSort(a,b,state.leaderSort));
+  const scoredModels=state.models.filter(model=>modelStats(model.id).scored.length>0);
+  const ranked=[...scoredModels].sort((a,b)=>compareModelsByLeaderSort(a,b,state.leaderSort));
   // Rank numbers always follow official score order so cost-sort does not renumber the field.
-  const officialOrder=[...state.models].sort(compareModelsForRank);
+  const officialOrder=[...scoredModels].sort(compareModelsForRank);
   const officialRank=new Map(officialOrder.map((model,index)=>[Number(model.id),index+1]));
   const seasonCatchups=state.models.filter(model=>model.source!=="manual"&&canRunModel(model)&&(needsSeasonCatchup(model.id)?.length>0));
   const sortMode=state.leaderSort||"rank";
@@ -3151,7 +3145,7 @@ function renderLeaderboard(){
   const th=(key,label,title)=>`<th class="sortable ${sortMode===key?"active-sort":""}" data-leader-sort="${key}" title="${escapeHtml(title)}">${label}${sortMode===key?" ▾":""}</th>`;
   root.innerHTML=`<div class="leader-header"><div><h2>The model field ${batteryBadgeHtml()}</h2></div><p>Every test carries equal weight once the full ${escapeHtml(batteryShortLabel())} battery is scored. Exact score ties break to the cheaper latest suite.</p></div>
     <div class="leader-toolbar"><div class="leader-sort-bar" role="group" aria-label="Sort leaderboard">${sortButtons}</div>${seasonCatchups.length?`<button class="secondary-btn" data-run-missing-season title="Queue only the tests missing for this battery">Run missing ${escapeHtml(batteryShortLabel())} tests (${seasonCatchups.length})</button>`:""}</div>
-    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>Rank</th><th>Model</th><th>Test profile</th><th>Coverage</th>${th("avg","Score","Sort by average")}${th("cost","Suite cost","Sort by current suite spend")}${th("cost-task","Per task","Sort by average cost per completed test")}${th("toks","Speed","Sort by completion tokens per second")}${th("time","Runtime","Sort by suite runtime")}</tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked,officialRank)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No models ranked yet</h3></div>`}</article>
+    <div class="leader-grid"><article class="surface leader-table-card">${ranked.length?`<table class="leader-table"><thead><tr><th>Rank</th><th>Model</th><th>Test profile</th><th>Coverage</th>${th("avg","Score","Sort by average")}${th("cost","Suite cost","Sort by current suite spend")}${th("cost-task","Per task","Sort by average cost per completed test")}${th("toks","Speed","Sort by completion tokens per second")}${th("time","Runtime","Sort by suite runtime")}</tr></thead><tbody>${ranked.map((model,index)=>renderLeaderRow(model,index,ranked,officialRank)).join("")}</tbody></table>`:`<div class="compare-empty"><h3>No scored ${escapeHtml(batteryShortLabel())} models yet</h3><p style="margin:6px 0 0;color:var(--muted);font-size:13px">Models appear here automatically once they have at least one scored test.</p></div>`}</article>
     <aside class="surface method-strip"><div class="method-strip-copy"><h3>Fixed battery methodology · ${escapeHtml(seasonLabel())}</h3><p>Every model runs the exact same ${state.config.tests.length} tests on a 0 to 100 scale. Click any row to jump straight into its workbench.</p></div><ul class="method-list"><li><span>Battery</span><b>${escapeHtml(batteryShortLabel())} · ${state.config.tests.length} tests</b></li><li><span>Scale</span><b>0 to 100</b></li><li><span>Temperature</span><b>0</b></li><li><span>Cost scope</span><b>Latest suite</b></li><li><span>Tiebreak</span><b>Lower cost</b></li></ul></aside></div>`;
   root.querySelectorAll("tr[data-leader-model]").forEach(row=>row.addEventListener("click",()=>{
     state.activeModelId=Number(row.dataset.leaderModel);
