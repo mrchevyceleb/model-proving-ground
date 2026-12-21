@@ -1263,9 +1263,9 @@ function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extra
 }
 
 // V2 one-shot: the runner handles retries and resume, this adds the routes and the render.
-// Outside the repo and user profile on purpose: Claude Code walks parent folders for
-// CLAUDE.md and skills, and a subscription run must not pick those up.
-const PG_ROOT=path.resolve(process.env.PG_ARENA_ROOT||(process.platform==="win32"?"C:\\pg-arena":path.join(process.env.HOME||"/tmp","pg-arena")));
+// Outside the repo and user profile on purpose: CLI harnesses walk parent folders for
+// CLAUDE.md/AGENTS.md and skills, and benchmark runs must measure raw model capability.
+const PG_ROOT=path.resolve(process.env.PG_ARENA_ROOT||(process.platform==="win32"?"C:\\pg-arena":path.join(os.tmpdir(),"pg-arena")));
 const ONESHOT_ROOT=path.resolve(process.env.PG_ONESHOT_DIR||path.join(PG_ROOT,"v2"));
 // Renaming V3 to V2 must not strand existing checkpoints or rendered trailers.
 // An explicit test root stays fixed; normal launches keep V3 rows under v3/.
@@ -1321,8 +1321,12 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   const model={...baseModel,reasoning_level:limits.reasoning};
   updateResultStatus(resultId,{reasoning_level:limits.reasoning});
   // V2 no-shell one-shot tests keep subscription CLI routing intact (except repo-backed/collab).
-  // V3 tooling, cybersec, and collab+video always run via agent-runner.mjs --version v3.0.
+  // V3 measures raw model capability via direct API agent-runner.mjs for ALL 10 tests by default
+  // so no user CLI config/settings/hooks/plugins/memory can skew scores (opt-in: PG_V3_ALLOW_SUBSCRIPTION_CLI=1).
+  const isV3=String(benchmarkVersion||"").startsWith("v3");
+  const allowV3SubCli=process.env.PG_V3_ALLOW_SUBSCRIPTION_CLI==="1";
   const needsAgentRunner=Boolean(
+    (isV3 && !allowV3SubCli) ||
     test.repoPath ||
     test.tier==="collab" ||
     test.tier==="tooling" ||

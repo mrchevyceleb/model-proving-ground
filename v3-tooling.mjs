@@ -324,7 +324,8 @@ export async function executeWorkspaceCommand({
   cwd = ".",
   timeoutMs,
   timeout_ms,
-  detectedTools
+  detectedTools,
+  isolatedHomeDir
 } = {}) {
   const started = Date.now();
   const baseResult = {
@@ -408,7 +409,7 @@ export async function executeWorkspaceCommand({
     MAX_TIMEOUT_MS,
     Math.max(MIN_TIMEOUT_MS, Number.isFinite(Number(requestedTimeout)) ? Number(requestedTimeout) : DEFAULT_TIMEOUT_MS)
   );
-  const env = scrubChildEnv(process.env);
+  const env = scrubChildEnv(process.env, { isolatedHomeDir });
   const useShell = IS_WIN && (/\.(?:cmd|bat)$/i.test(resolvedCommand) || resolvedCommand.toLowerCase() === "npx");
 
   return new Promise((resolve) => {

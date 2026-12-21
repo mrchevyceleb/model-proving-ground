@@ -134,8 +134,10 @@ const runId = task + "-" + Date.now();
 // One-shot runs keep a stable folder per result so a retry or restart picks up where it stopped.
 const RUN_DIR = path.resolve(flag("run-dir", path.join(__dirname, ".runs", runId)));
 const SANDBOX = path.join(RUN_DIR, "work");
+const ISOLATED_HOME = path.join(RUN_DIR, "isolated-home");
 const STATE_PATH = path.join(RUN_DIR, "state.json");
 fs.mkdirSync(SANDBOX, { recursive:true });
+fs.mkdirSync(ISOLATED_HOME, { recursive:true });
 const SANDBOX_REAL = fs.realpathSync(SANDBOX);
 console.log("== sandbox: " + SANDBOX);
 
@@ -332,7 +334,8 @@ const TOOLS = {
       args: args.args,
       cwd: args.cwd,
       timeoutMs: args.timeoutMs ?? args.timeout_ms,
-      detectedTools: DETECTED_TOOLS
+      detectedTools: DETECTED_TOOLS,
+      isolatedHomeDir: ISOLATED_HOME
     });
     toolsUsed.add("run_command");
     if(toolInvocations.length < 200){

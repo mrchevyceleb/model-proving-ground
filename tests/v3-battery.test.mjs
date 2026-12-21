@@ -1005,3 +1005,83 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   const expBad = await req("/api/export/json?version=invalid");
   assert.equal(expBad.res.status, 400);
 });
+
+import { buildCommand } from "../oneshot-cli.mjs";
+
+test("raw model capability isolation: CLI harnesses strip user/project/local configs and MCPs", () => {
+  const claudeCmd = buildCommand(
+    { harness: "claude-code", model: "claude-sonnet-4-6" },
+    "Build a test app",
+    "high",
+    "Minimal system prompt",
+    "/tmp/session",
+    null,
+    64000
+  );
+  const srcIdx = claudeCmd.args.indexOf("--setting-sources");
+  assert.ok(srcIdx >= 0, "expected --setting-sources flag");
+  assert.equal(claudeCmd.args[srcIdx + 1], "", "expected empty --setting-sources to skip user, project, and local configs");
+  assert.ok(claudeCmd.args.includes("--strict-mcp-config"), "expected --strict-mcp-config");
+  const mcpIdx = claudeCmd.args.indexOf("--mcp-config");
+  assert.ok(mcpIdx >= 0, "expected --mcp-config flag");
+  assert.equal(claudeCmd.args[mcpIdx + 1], '{"mcpServers":{}}');
+  assert.ok(claudeCmd.args.includes("--disable-slash-commands"), "expected --disable-slash-commands");
+
+  const piCmd = buildCommand(
+    { harness: "pi", provider: "openai-codex", model: "gpt-5" },
+    "Build a test app",
+    "high",
+    "Minimal system prompt",
+    "/tmp/session",
+    null,
+    null
+  );
+  for (const flag of ["-ne", "-nc", "-ns", "-np", "--no-mcp"]) {
+    assert.ok(piCmd.args.includes(flag), `expected Pi isolation flag ${flag}`);
+  }
+});
+
+test("raw model capability isolation: scrubChildEnv isolates HOME/XDG/git and strips agent config dirs", () => {
+  const iso = fs.mkdtempSync(path.join(os.tmpdir(), "pg-iso-home-"));
+  try {
+    const clean = scrubChildEnv(
+      {
+        PATH: "/usr/bin:/bin",
+        HOME: "/home/real-user",
+        CLAUDE_CONFIG_DIR: "/home/real-user/.claude",
+        CODEX_HOME: "/home/real-user/.codex",
+        PI_CODING_AGENT_DIR: "/home/real-user/.pi",
+        GEMINI_CONFIG_DIR: "/home/real-user/.gemini",
+        CURSOR_CONFIG_DIR: "/home/real-user/.cursor",
+        CARGO_HOME: "/opt/cargo",
+        RUSTUP_HOME: "/opt/rustup",
+        ELEVENLABS_API_KEY: "super-secret-value"
+      },
+      { isolatedHomeDir: iso }
+    );
+
+    assert.equal(clean.HOME, path.resolve(iso));
+    assert.equal(clean.XDG_CONFIG_HOME, path.join(path.resolve(iso), ".config"));
+    assert.equal(clean.XDG_CACHE_HOME, path.join(path.resolve(iso), ".cache"));
+    assert.equal(clean.XDG_DATA_HOME, path.join(path.resolve(iso), ".local", "share"));
+    assert.equal(clean.GIT_CONFIG_NOSYSTEM, "1");
+    assert.ok(clean.GIT_CONFIG_GLOBAL === "/dev/null" || clean.GIT_CONFIG_GLOBAL === "NUL");
+    assert.equal(clean.CARGO_HOME, "/opt/cargo");
+    assert.equal(clean.RUSTUP_HOME, "/opt/rustup");
+    assert.equal(clean.CLAUDE_CONFIG_DIR, undefined);
+    assert.equal(clean.CODEX_HOME, undefined);
+    assert.equal(clean.PI_CODING_AGENT_DIR, undefined);
+    assert.equal(clean.GEMINI_CONFIG_DIR, undefined);
+    assert.equal(clean.CURSOR_CONFIG_DIR, undefined);
+    assert.equal(clean.ELEVENLABS_API_KEY, undefined);
+  } finally {
+    fs.rmSync(iso, { recursive: true, force: true });
+  }
+});
+
+test("raw model capability isolation: server defaults PG_ROOT outside HOME and routes V3 directly via agent-runner", () => {
+  const src = fs.readFileSync(path.join(import.meta.dirname, "..", "server.mjs"), "utf8");
+  assert.ok(src.includes('path.join(os.tmpdir(),"pg-arena")'), "non-Windows PG_ROOT should default outside HOME");
+  assert.ok(src.includes("PG_V3_ALLOW_SUBSCRIPTION_CLI"), "V3 should bypass subscription CLI wrappers unless explicitly opted in");
+  assert.ok(src.includes("(isV3 && !allowV3SubCli)"), "V3 runs must default needsAgentRunner to true");
+});

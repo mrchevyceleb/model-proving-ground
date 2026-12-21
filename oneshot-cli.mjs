@@ -36,7 +36,7 @@ export function subscriptionRoute(model){
 function cliEnv(){
   const env = {};
   for(const [name,value] of Object.entries(process.env)){
-    if(/^(CLAUDE|LUMEN|ANTHROPIC|PG_|AI_AGENT|CODEX_|ORCA_)/i.test(name) || /KEY|TOKEN|SECRET/i.test(name)) continue;
+    if(/^(CLAUDE|LUMEN|ANTHROPIC|PG_|AI_AGENT|CODEX_|ORCA_|PI_CODING_AGENT_DIR|GEMINI_CONFIG_DIR|CURSOR_CONFIG_DIR)/i.test(name) || /KEY|TOKEN|SECRET/i.test(name)) continue;
     env[name] = value;
   }
   return env;
@@ -55,12 +55,12 @@ function resolveReadDir(test){
   }
   return fs.realpathSync(raw);
 }
-function buildCommand(route, prompt, effort, systemPrompt, sessionDir, session, maxTokens, readDir=null){
+export function buildCommand(route, prompt, effort, systemPrompt, sessionDir, session, maxTokens, readDir=null){
   if(route.harness==="claude-code"){
     const args = ["-p",prompt,"--output-format","stream-json","--verbose","--include-partial-messages",
       "--model",route.model,"--effort",effort,"--system-prompt",systemPrompt,
       "--tools","Read,Write,Edit,Glob","--permission-mode","acceptEdits",
-      "--setting-sources","project,local","--strict-mcp-config","--disable-slash-commands"];
+      "--setting-sources","","--strict-mcp-config","--mcp-config",'{"mcpServers":{}}',"--disable-slash-commands"];
     if(session) args.push("--resume",session);
     // Claude Code's default output limit is far below the model's, and a max-effort think
     // can spend all of it before writing a word, so lift it to the model's real ceiling.
@@ -162,15 +162,15 @@ function runAttempt(command, read, trackChild, harness){
 
 // Throws { modelFailure:true } when the model simply delivered nothing. Any other throw
 // means the plan or CLI let us down and the caller should fall back to the API route.
-export async function runSubscriptionTest({ route, test, effort, maxTokens=null, runDir, runKey="", onProgress, trackChild, isStopping }){
+export async function runSubscriptionTest({ route, test, version, effort, maxTokens=null, runDir, runKey="", onProgress, trackChild, isStopping }){
   // No turn cap and no clock: only a stalled CLI (no output at all) counts as dead.
   const started = Date.now();
   const work = path.join(runDir,"work");
   const statePath = path.join(runDir,"cli.json");
-  const key = `${test.id}|${route.harness}|${route.model}|${runKey}`;
+  const key = `${test.id}|${version||""}|${route.harness}|${route.model}|${runKey}`;
   fs.mkdirSync(work,{recursive:true});
   const readDir = resolveReadDir(test);
-  const blueprint = buildPromptBlueprint(test.id);
+  const blueprint = buildPromptBlueprint(test.id, version);
   const systemPrompt = cliSystemPrompt(blueprint);
   let prompt = blueprint.messages.at(-1).content
     .replace(" Copy audio from the repo with copy_file, or omit <audio> to use the default soundtrack automatically.", " Include a local audio file in your project folder or omit <audio> to use the default soundtrack automatically.");
@@ -180,7 +180,8 @@ export async function runSubscriptionTest({ route, test, effort, maxTokens=null,
   if(blueprint.attachments?.length){
     const shots = path.join(work,"screenshots");
     fs.mkdirSync(shots,{recursive:true});
-    for(const name of blueprint.attachments) fs.copyFileSync(path.join(import.meta.dirname,"fixtures","v2",test.id,name),path.join(shots,name));
+    const fixVer = String(version || "").startsWith("v3") ? "v3" : "v2";
+    for(const name of blueprint.attachments) fs.copyFileSync(path.join(import.meta.dirname,"fixtures",fixVer,test.id,name),path.join(shots,name));
     prompt += "\n\n(The screenshots are in the screenshots folder, in scroll order by filename. That folder is deleted before the site runs, so nothing can link to it.)";
   }
   let saved = null;

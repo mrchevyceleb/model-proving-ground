@@ -42,13 +42,16 @@ const ALLOWED_CHILD_ENV_UPPER = new Set([
 ]);
 
 const FORBIDDEN_SECRET_KEY_RE =
-  /(?:_API_KEY|_KEY|_SECRET|_TOKEN|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH|^ELEVENLABS|^OPENROUTER|^PG_SUPABASE|^SUPABASE|^GOOGLE|^GROK|^QWEN|^Z_AI|^ZAI_|^STEPFUN|^ANTHROPIC|^OPENAI|^MOONSHOT|^XAI_|^GH_TOKEN$|^GITHUB_TOKEN$)/i;
+  /(?:_API_KEY|_KEY|_SECRET|_TOKEN|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH|^ELEVENLABS|^OPENROUTER|^PG_SUPABASE|^SUPABASE|^GOOGLE|^GROK|^QWEN|^Z_AI|^ZAI_|^STEPFUN|^ANTHROPIC|^OPENAI|^MOONSHOT|^XAI_|^GH_TOKEN$|^GITHUB_TOKEN$|^CLAUDE_CONFIG_DIR$|^CODEX_HOME$|^PI_CODING_AGENT_DIR$|^GEMINI_CONFIG_DIR$|^CURSOR_CONFIG_DIR$)/i;
 
 /**
  * Returns a strictly allowlisted child process environment.
- * Explicitly drops all API keys, tokens, secrets, and provider variables.
+ * Explicitly drops all API keys, tokens, secrets, provider variables, and agent config dirs.
+ * When isolatedHomeDir is provided, redirects HOME and XDG_* into that empty sandbox dir
+ * (keeping CARGO_HOME/RUSTUP_HOME accessible) and disables global/system git config so
+ * user configs or global instructions never leak into benchmark runs.
  */
-export function scrubChildEnv(baseEnv = process.env) {
+export function scrubChildEnv(baseEnv = process.env, { isolatedHomeDir } = {}) {
   const source = baseEnv && typeof baseEnv === "object" ? baseEnv : {};
   const clean = {};
   for (const [key, value] of Object.entries(source)) {
@@ -57,6 +60,40 @@ export function scrubChildEnv(baseEnv = process.env) {
     if (!ALLOWED_CHILD_ENV_UPPER.has(upper)) continue;
     if (FORBIDDEN_SECRET_KEY_RE.test(key)) continue;
     clean[key] = String(value);
+  }
+
+  clean.GIT_CONFIG_NOSYSTEM = "1";
+  clean.GIT_CONFIG_GLOBAL = IS_WIN ? "NUL" : "/dev/null";
+
+  if (isolatedHomeDir && typeof isolatedHomeDir === "string") {
+    const iso = path.resolve(isolatedHomeDir);
+    const xdgConfig = path.join(iso, ".config");
+    const xdgCache = path.join(iso, ".cache");
+    const xdgData = path.join(iso, ".local", "share");
+    for (const dir of [iso, xdgConfig, xdgCache, xdgData]) {
+      try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+    }
+
+    // Preserve host Cargo/Rustup toolchains before redirecting HOME.
+    const hostHome = source.HOME || source.USERPROFILE || os.homedir();
+    if (!clean.CARGO_HOME && hostHome) {
+      const defaultCargo = path.join(hostHome, ".cargo");
+      if (fs.existsSync(defaultCargo)) clean.CARGO_HOME = defaultCargo;
+    }
+    if (!clean.RUSTUP_HOME && hostHome) {
+      const defaultRustup = path.join(hostHome, ".rustup");
+      if (fs.existsSync(defaultRustup)) clean.RUSTUP_HOME = defaultRustup;
+    }
+
+    clean.HOME = iso;
+    clean.XDG_CONFIG_HOME = xdgConfig;
+    clean.XDG_CACHE_HOME = xdgCache;
+    clean.XDG_DATA_HOME = xdgData;
+    if (!IS_WIN) {
+      delete clean.USERPROFILE;
+      delete clean.APPDATA;
+      delete clean.LOCALAPPDATA;
+    }
   }
   return clean;
 }
