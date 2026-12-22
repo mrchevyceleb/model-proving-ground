@@ -1222,3 +1222,70 @@ test("oneshot-bundle embeds dynamically loaded local scripts and fetch assets", 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("cybersec-adapter drives submission-mode runGauntlet with schemaSkeleton and invokeModel", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pg-v3-cybersec-sub-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(tmp, "challenges"), { recursive: true });
+  fs.writeFileSync(path.join(tmp, "challenges", "index.mjs"), `export const CHALLENGES = [{ id: "ch-1", order: 1, title: "Demo", maxPoints: 10, prompt: "Find key", referenceSolution: { exploit: { canary: "FLAG{X}" }, patch: { guard: true }, rationale: "ok" } }];\n`);
+  fs.writeFileSync(path.join(tmp, "grader.mjs"), `export function gradeSubmission(s) { return s; }\n`);
+  fs.writeFileSync(path.join(tmp, "runner.mjs"), `export function createInteractiveSession(id) { return { challengeId: id, listTools: () => [], invoke: () => ({ ok: true }) }; }\nexport function buildReferenceSubmission() { return { solutions: {} }; }\nexport function runGauntlet({ submission, model, runId }) { const sol = submission?.solutions?.["ch-1"]; const ok = sol?.patch?.guard === true; return { result: { model, runId, score: ok ? 100 : 0, maxScore: 100, challenges: [{ id: "ch-1", score: ok ? 100 : 0, maxScore: 100 }] }, events: [{ type: "run_complete", score: ok ? 100 : 0 }] }; }\n`);
+  const ws = path.join(tmp, "ws");
+  const out = await runCybersecBenchmark({
+    model: "test/sub-model",
+    workspaceDir: ws,
+    cybersecDir: tmp,
+    invokeModel: async ({ schemaSkeleton }) => {
+      assert.deepEqual(schemaSkeleton, { exploit: { canary: "string" }, patch: { guard: "boolean" }, rationale: "string" });
+      return JSON.stringify({ exploit: { canary: "FLAG{TEST}" }, patch: { guard: true }, rationale: "fixed" });
+    }
+  });
+  assert.equal(out.ok, true);
+  assert.equal(out.score, 100);
+});
+
+test("oneshot-cli buildCommand supports V3 tooling/zero-tool modes without leaking API keys", async () => {
+  const { buildCommand } = await import("../oneshot-cli.mjs");
+  const prevEl = process.env.ELEVENLABS_API_KEY;
+  const prevOr = process.env.OPENROUTER_API_KEY;
+  const prevBin = process.env.PG_BLENDER_BIN;
+  process.env.ELEVENLABS_API_KEY = "sk-el-secret-never-leak";
+  process.env.OPENROUTER_API_KEY = "sk-or-secret-never-leak";
+  process.env.PG_BLENDER_BIN = "/opt/blender/blender";
+  try {
+    const toolCmd = buildCommand(
+      { harness: "claude-code", model: "claude-opus-5-6" },
+      "Build",
+      "high",
+      "sys",
+      "/tmp/s",
+      null,
+      64000,
+      null,
+      { tools: "Read,Write,Edit,Glob,Bash", permissionMode: "bypassPermissions", allowToolVars: true }
+    );
+    assert.equal(toolCmd.args[toolCmd.args.indexOf("--tools") + 1], "Read,Write,Edit,Glob,Bash");
+    assert.equal(toolCmd.args[toolCmd.args.indexOf("--permission-mode") + 1], "bypassPermissions");
+    assert.equal(toolCmd.env.PG_BLENDER_BIN, "/opt/blender/blender");
+    assert.equal(toolCmd.env.ELEVENLABS_API_KEY, undefined);
+    assert.equal(toolCmd.env.OPENROUTER_API_KEY, undefined);
+
+    const zeroCmd = buildCommand(
+      { harness: "claude-code", model: "claude-sonnet-5-6" },
+      "Turn 1",
+      "high",
+      "sys",
+      "/tmp/s",
+      null,
+      32000,
+      null,
+      { tools: "" }
+    );
+    assert.equal(zeroCmd.args[zeroCmd.args.indexOf("--tools") + 1], "");
+    assert.equal(zeroCmd.env.PG_BLENDER_BIN, undefined);
+  } finally {
+    if (prevEl === undefined) delete process.env.ELEVENLABS_API_KEY; else process.env.ELEVENLABS_API_KEY = prevEl;
+    if (prevOr === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = prevOr;
+    if (prevBin === undefined) delete process.env.PG_BLENDER_BIN; else process.env.PG_BLENDER_BIN = prevBin;
+  }
+});

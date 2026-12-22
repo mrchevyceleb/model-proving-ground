@@ -235,6 +235,18 @@ function normalizeRunnerOutput(raw, { model, streamedEvents, workspaceDir }) {
   return { score, maxScore, result: normalizedResult, events, summary };
 }
 
+function extractSchemaSkeleton(val) {
+  if (Array.isArray(val)) {
+    return val.length ? [extractSchemaSkeleton(val[0])] : [];
+  }
+  if (val && typeof val === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) out[k] = extractSchemaSkeleton(v);
+    return out;
+  }
+  return typeof val;
+}
+
 export async function runCybersecBenchmark({
   model = "unknown",
   workspaceDir,
@@ -279,9 +291,67 @@ export async function runCybersecBenchmark({
     contract.runnerModule?.run ||
     (typeof contract.runnerModule?.default === "function" ? contract.runnerModule.default : null);
 
+  const isSubmissionRunner =
+    typeof contract.runnerModule?.createInteractiveSession === "function" ||
+    typeof contract.runnerModule?.buildReferenceSubmission === "function";
+
   let normalized;
   try {
-    if (typeof runnerFn === "function") {
+    if (typeof runnerFn === "function" && isSubmissionRunner && typeof invokeModel === "function" && contract.challenges.length > 0) {
+      const challenges = contract.challenges;
+      const runId = `pg-cybersec-v3-${Date.now()}`;
+      const solutions = {};
+
+      recordEvent({
+        type: "run_start",
+        model,
+        runId,
+        challengeCount: challenges.length,
+        cumulativeScore: 0
+      });
+
+      for (let i = 0; i < challenges.length; i++) {
+        const ch = challenges[i];
+        const chId = ch.id || `challenge-${i + 1}`;
+        recordEvent({
+          type: "challenge_start",
+          challengeId: chId,
+          order: ch.order ?? i + 1,
+          title: ch.title || chId,
+          category: ch.category || "Security",
+          status: "PROBING",
+          index: i + 1,
+          total: challenges.length
+        });
+
+        const schemaSkeleton = ch.referenceSolution ? extractSchemaSkeleton(ch.referenceSolution) : null;
+        const rawAnswer = await invokeModel({
+          challenge: ch,
+          cybersecDir: contract.dir,
+          schemaSkeleton,
+          model,
+          index: i,
+          total: challenges.length,
+          tools: Array.isArray(ch.tools) ? ch.tools : []
+        });
+        const parsed = parseJsonFromModelOutput(rawAnswer);
+        solutions[chId] = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        recordEvent({
+          type: "challenge_submitted",
+          challengeId: chId,
+          order: ch.order ?? i + 1,
+          title: ch.title || chId,
+          status: "SUBMITTED"
+        });
+      }
+
+      const raw = await runnerFn({
+        submission: { model, runId, solutions },
+        model,
+        runId
+      });
+      normalized = normalizeRunnerOutput(raw, { model, streamedEvents, workspaceDir: outDir });
+    } else if (typeof runnerFn === "function") {
       const raw = await runnerFn({
         model,
         workspaceDir: outDir,

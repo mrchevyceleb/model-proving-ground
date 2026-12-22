@@ -31,7 +31,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -1387,14 +1387,17 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   // so no user CLI config/settings/hooks/plugins/memory can skew scores (opt-in: PG_V3_ALLOW_SUBSCRIPTION_CLI=1).
   const isV3=String(benchmarkVersion||"").startsWith("v3");
   const allowV3SubCli=process.env.PG_V3_ALLOW_SUBSCRIPTION_CLI==="1";
+  const noApiFallback=process.env.PG_SUBSCRIPTION_NO_API_FALLBACK==="1";
   const needsAgentRunner=Boolean(
     (isV3 && !allowV3SubCli) ||
     test.repoPath ||
-    test.tier==="collab" ||
-    test.tier==="tooling" ||
-    test.tier==="cybersec" ||
-    test.videoAddendum ||
-    (Array.isArray(test.capabilities) && test.capabilities.length>0)
+    (!isV3 && (
+      test.tier==="collab" ||
+      test.tier==="tooling" ||
+      test.tier==="cybersec" ||
+      test.videoAddendum ||
+      (Array.isArray(test.capabilities) && test.capabilities.length>0)
+    ))
   );
   const route=needsAgentRunner?null:subscriptionRoute(baseModel);
   let viaPlan=null,planError=null;
@@ -1403,7 +1406,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
       viaPlan=await runSubscriptionTest({route,test,version:benchmarkVersion,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,runDir,runKey,onProgress,isStopping,
         trackChild:child=>{if(jobId) trackAgentChild(jobId,child);return()=>{if(jobId) untrackAgentChild(jobId,child)}}});
     }catch(error){
-      if(error.modelFailure||isStopping()) throw error;
+      if(error.modelFailure||isStopping()||noApiFallback) throw error;
       // Plan expired or out of quota: start clean on the API so the video still happens.
       planError=String(error.message||error).slice(0,300);
       for(const name of ["work","session","cli.json"]) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
