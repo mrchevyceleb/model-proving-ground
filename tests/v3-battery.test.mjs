@@ -55,6 +55,7 @@ import {
   runCybersecBenchmark,
   readCybersecVisualizerHtml
 } from "../cybersec-adapter.mjs";
+import { bundleWorkspace } from "../oneshot-bundle.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -1174,5 +1175,50 @@ test("queue battery isolation: unpaused V3 server never requeues V2 jobs or inte
     child.kill("SIGTERM");
     await new Promise((resolve) => child.once("exit", resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("oneshot-cli buildCommand respects PG_CLAUDE_CONFIG_DIR override", () => {
+  const prev = process.env.PG_CLAUDE_CONFIG_DIR;
+  try {
+    process.env.PG_CLAUDE_CONFIG_DIR = "/tmp/custom-claude-pg";
+    const built = buildCommand(
+      { harness: "claude-code", model: "claude-sonnet-5-6" },
+      "hello",
+      "high",
+      "sys",
+      "/tmp/session",
+      null,
+      64000
+    );
+    assert.equal(built.env.CLAUDE_CONFIG_DIR, "/tmp/custom-claude-pg");
+  } finally {
+    if (prev == null) delete process.env.PG_CLAUDE_CONFIG_DIR;
+    else process.env.PG_CLAUDE_CONFIG_DIR = prev;
+  }
+});
+
+test("oneshot-bundle embeds dynamically loaded local scripts and fetch assets", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-dyn-bundle-"));
+  try {
+    fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "index.html"),
+      `<!doctype html><html><head><title>Dyn</title></head><body><script>
+        const s = document.createElement('script');
+        s.src = 'src/helper.js';
+        document.body.appendChild(s);
+        fetch('./src/data.json');
+      </script></body></html>`
+    );
+    fs.writeFileSync(path.join(dir, "src", "helper.js"), "window.__helperOk = '</script>ok';");
+    fs.writeFileSync(path.join(dir, "src", "data.json"), JSON.stringify({ ready: true }));
+    const bundled = bundleWorkspace(dir);
+    assert.ok(bundled.includes("__PG_LOCAL_SHIM"), "expected local dynamic loader shim");
+    assert.ok(bundled.includes('"src/helper.js"'), "expected dynamic script in map");
+    assert.ok(bundled.includes('"src/data.json"'), "expected fetched json in map");
+    assert.ok(!bundled.includes("</script>ok"), "must escape embedded </script sequences");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

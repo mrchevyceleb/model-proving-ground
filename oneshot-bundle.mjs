@@ -385,6 +385,50 @@ export function bundleWorkspace(dir, { inlineMedia = true } = {}){
     const tag = `<script type="importmap">${scriptText(JSON.stringify(importMap))}</script>`;
     html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, match => match + tag) : tag + html;
   }
+
+  // Some multi-file builds load sibling .js/.json/.glsl/.css dynamically via createElement("script")
+  // or fetch() instead of static tags/imports. Embed unreferenced local text files (capped cleanly)
+  // with a tiny srcdoc-safe loader shim so those games still boot inside the single-file viewer.
+  const DYN_EXTS = new Set([".js",".mjs",".css",".json",".txt",".glsl"]);
+  const MAX_DYN_TOTAL = 2.5 * 1024 * 1024;
+  const staticInlined = new Set(modules.keys());
+  const rawIndex = read("index.html");
+  for(const m of rawIndex.matchAll(/<script\b([^>]*)>/gi)){
+    const attrs = m[1] || "";
+    const src = attrs.match(/(?:^|\s)src\s*=\s*["']([^"']+)["']/i)?.[1];
+    const rel = src ? resolveLocal(src) : null;
+    if(rel) staticInlined.add(rel);
+  }
+  for(const m of rawIndex.matchAll(/<link\b([^>]*)>/gi)){
+    const attrs = m[1] || "";
+    const href = attrs.match(/(?:^|\s)href\s*=\s*["']([^"']+)["']/i)?.[1];
+    const rel = href ? resolveLocal(href) : null;
+    if(rel) staticInlined.add(rel);
+  }
+  const hasDynamicLoader = /\bcreateElement\s*\(\s*["'`]script["'`]\s*\)|\bfetch\s*\(|\bXMLHttpRequest\b/.test(html);
+  if(hasDynamicLoader){
+    const dynFiles = {};
+    let dynBytes = 0;
+    for(const { path: rel, bytes } of listWorkspaceFiles(root).sort((a,b)=>a.path.localeCompare(b.path))){
+      if(rel === "index.html" || staticInlined.has(rel)) continue;
+      if(/(?:^|\/)(?:\.|node_modules\/)/.test(rel)) continue;
+      const ext = path.extname(rel).toLowerCase();
+      if(!DYN_EXTS.has(ext)) continue;
+      if(dynBytes + bytes > MAX_DYN_TOTAL) continue;
+      dynFiles[rel] = { body: read(rel), mime: MIME[ext] || "text/plain" };
+      dynBytes += bytes;
+    }
+    if(Object.keys(dynFiles).length){
+      const shim = `<script>(function(){`
+        + `if(window.__PG_LOCAL_SHIM)return;window.__PG_LOCAL_SHIM=1;`
+        + `var F=${scriptText(JSON.stringify(dynFiles))};`
+        + `function norm(u){if(u==null)return null;var s=String(u).trim();if(!s||/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|#)/i.test(s))return null;s=s.split(/[?#]/)[0];try{s=decodeURIComponent(s)}catch(e){}s=s.replace(/^\\.\\//,"").replace(/^\\//,"");return Object.prototype.hasOwnProperty.call(F,s)?s:null;}`
+        + `["appendChild","insertBefore"].forEach(function(m){var orig=Node.prototype[m];Node.prototype[m]=function(node){var k=node&&node.tagName==="SCRIPT"&&!node.__pgInlined&&norm(node.getAttribute&&node.getAttribute("src"));if(k){node.__pgInlined=1;node.removeAttribute("src");node.textContent=F[k].body;var out=orig.apply(this,arguments);queueMicrotask(function(){try{node.dispatchEvent(new Event("load"))}catch(e){}});return out;}return orig.apply(this,arguments);};});`
+        + `if(typeof window.fetch==="function"){var origFetch=window.fetch.bind(window);window.fetch=function(input,init){var u=typeof input==="string"?input:(input&&input.url);var k=norm(u);if(k)return Promise.resolve(new Response(F[k].body,{status:200,headers:{"content-type":F[k].mime}}));return origFetch(input,init);};}`
+        + `})();</script>`;
+      html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, match => match + shim) : shim + html;
+    }
+  }
   return html;
 }
 

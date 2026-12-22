@@ -1552,7 +1552,8 @@ function renderTrailer(runDir,test,jobId,{ benchmarkVersion=BENCHMARK_VERSION, s
   }
   const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/KEY|TOKEN|SECRET/i.test(name)));
   const execRender=()=>new Promise(resolve=>{
-    const child=spawn("npx",["hyperframes","render",".","-o",JSON.stringify(out),"--fps","30","--quality","standard","--quiet"],{cwd:dest,env,shell:true,windowsHide:true,stdio:["ignore","pipe","pipe"]});
+    const cmd=`npx --yes hyperframes render . -o ${JSON.stringify(out)} --fps 30 --quality standard --quiet`;
+    const child=spawn(cmd,{cwd:dest,env,shell:true,windowsHide:true,stdio:["ignore","pipe","pipe"]});
     if(jobId) trackAgentChild(jobId,child);
     let log="";
     const consume=chunk=>{log=(log+chunk).slice(-4000)};

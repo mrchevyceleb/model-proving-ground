@@ -64,7 +64,7 @@ export function buildCommand(route, prompt, effort, systemPrompt, sessionDir, se
     if(session) args.push("--resume",session);
     // Claude Code's default output limit is far below the model's, and a max-effort think
     // can spend all of it before writing a word, so lift it to the model's real ceiling.
-    return { cmd:claudeExe(), args, env:{ ...cliEnv(), CLAUDE_CONFIG_DIR:path.join(os.homedir(),".claude"), CLAUDE_CODE_MAX_OUTPUT_TOKENS:String(maxTokens||128000) } };
+    return { cmd:claudeExe(), args, env:{ ...cliEnv(), CLAUDE_CONFIG_DIR:process.env.PG_CLAUDE_CONFIG_DIR||path.join(os.homedir(),".claude"), CLAUDE_CODE_MAX_OUTPUT_TOKENS:String(maxTokens||128000) } };
   }
   const pi = resolvePiCommand();
   const extensions = [...piProviderExtensions(),path.join(import.meta.dirname,"oneshot-pi-jail.ts")];
