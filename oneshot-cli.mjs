@@ -13,8 +13,17 @@ import { buildPromptBlueprint } from "./benchmark-config.mjs";
 import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { piCatalog, piProviderExtensions, resolvePiCommand, claudeResultTotals } from "./oneshot-routing.mjs";
 import { detectTools } from "./tool-discovery.mjs";
-import { buildV3ToolingSystemPrompt, buildWorkspaceArtifactViewerHtml } from "./v3-tooling.mjs";
+import {
+  buildV3ToolingSystemPrompt,
+  buildWorkspaceArtifactViewerHtml,
+  resolveTestTimeBudgetMs,
+  buildWrapupReminderPrompt
+} from "./v3-tooling.mjs";
 import { runCybersecBenchmark } from "./cybersec-adapter.mjs";
+
+export function resolveCollabTurnPrompt(turn){
+  return String(turn?.user ?? turn?.prompt ?? "").trim();
+}
 
 
 const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
@@ -115,16 +124,34 @@ export function buildCommand(route, prompt, effort, systemPrompt, sessionDir, se
 }
 
 // Reads one attempt's event stream. Totals are kept per session because Claude Code
-// reports running totals on every result.
+// reports running totals on every result. Also tracks per-message usage while running
+// so an in-progress or time-limited run still reports non-zero token counts.
 function eventReader(harness, totals, onTurn){
+  const seenMsgUsage = new Map();
+  const recomputeStreamUsage = () => {
+    let inSum = 0, outSum = 0;
+    for(const u of seenMsgUsage.values()){ inSum += u.in; outSum += u.out; }
+    totals.streamIn = inSum;
+    totals.streamOut = outSum;
+  };
   return event=>{
     if(harness==="claude-code"){
       if(event.type==="system" && event.subtype==="init") totals.session = event.session_id;
       if(event.type==="assistant"){
-        const parts = Array.isArray(event.message?.content) ? event.message.content : [];
+        const msg = event.message || {};
+        const parts = Array.isArray(msg.content) ? msg.content : [];
         if(parts.some(part=>part.type==="tool_use")) onTurn();
         const text = parts.filter(part=>part.type==="text").map(part=>part.text||"").join("");
         if(text) totals.lastText = text;
+        if(msg.usage && typeof msg.usage === "object"){
+          const key = String(msg.id || `m-${seenMsgUsage.size}`);
+          const u = msg.usage;
+          seenMsgUsage.set(key, {
+            in: (u.input_tokens||0) + (u.cache_read_input_tokens||0) + (u.cache_creation_input_tokens||0),
+            out: u.output_tokens || 0
+          });
+          recomputeStreamUsage();
+        }
       }
       if(event.type==="result"){
         const sum = claudeResultTotals(event);
@@ -172,13 +199,13 @@ function killTree(child){
   if(process.platform==="win32") spawn("taskkill",["/PID",String(child.pid),"/T","/F"],{stdio:"ignore",windowsHide:true}).on("error",()=>child.kill());
   else child.kill();
 }
-function runAttempt(command, read, trackChild, harness){
+function runAttempt(command, read, trackChild, harness, { deadlineMs = null, deadlineReason = "time_limit" } = {}){
   return new Promise(resolve=>{
     const child = spawn(command.cmd, command.args, { cwd:command.cwd, env:command.env, windowsHide:true, shell:!!command.shell, stdio:["ignore","pipe","pipe"] });
     const release = trackChild(child);
     // Silence trips after STALL_MS. Retry notices and pings with no model output trip after
     // NO_OUTPUT_MS, so a CLI quietly retrying a dead plan forever still ends.
-    let stall, tail = "", buffer = "", stderr = "", lastOutput = Date.now();
+    let stall, deadlineTimer = null, hitDeadline = false, tail = "", buffer = "", stderr = "", lastOutput = Date.now();
     const kick = progressed=>{
       const now = Date.now();
       if(progressed) lastOutput = now;
@@ -187,6 +214,13 @@ function runAttempt(command, read, trackChild, harness){
       stall = setTimeout(()=>{ tail = quiet<STALL_MS ? `no model output for ${Math.round(NO_OUTPUT_MS/60000)} min` : "stalled"; killTree(child); }, Math.max(0,Math.min(STALL_MS,quiet)));
     };
     kick(true);
+    if(Number.isFinite(deadlineMs) && deadlineMs >= 0){
+      deadlineTimer = setTimeout(()=>{
+        hitDeadline = true;
+        tail = deadlineReason;
+        killTree(child);
+      }, Math.max(0, deadlineMs));
+    }
     child.stdout.on("data",chunk=>{
       buffer += chunk;
       let index, progressed = false;
@@ -199,7 +233,12 @@ function runAttempt(command, read, trackChild, harness){
       kick(progressed);
     });
     child.stderr.on("data",chunk=>{ stderr = (stderr+chunk).slice(-1000); });
-    const finish = code=>{ clearTimeout(stall); release(); resolve({ code, detail:tail||stderr.trim().slice(-300) }); };
+    const finish = code=>{
+      clearTimeout(stall);
+      if(deadlineTimer) clearTimeout(deadlineTimer);
+      release();
+      resolve({ code, detail:tail||stderr.trim().slice(-300), timedOut:hitDeadline, deadlineReason:hitDeadline ? deadlineReason : null });
+    };
     child.on("error",error=>{ tail = String(error.message||error); finish(1); });
     child.on("close",finish);
   });
@@ -241,17 +280,22 @@ function writeCybersecMcpConfig(runDir, cybersecDir, challengeId, index){
   return cfgPath;
 }
 
-async function runSingleCliStep({ route, prompt, effort, systemPrompt, runDir, workDir, session, maxTokens, readDir, opts, onProgress, trackChild, isStopping, started, onEvent }){
-  const totals = { session:session||null, in:0, out:0, planCost:0, error:null, ended:false, finalText:"", lastText:"" };
+async function runSingleCliStep({ route, prompt, effort, systemPrompt, runDir, workDir, session, maxTokens, readDir, opts, onProgress, trackChild, isStopping, started, onEvent, deadlineMs = null, allowTimeLimit = false }){
+  const totals = { session:session||null, in:0, out:0, streamIn:0, streamOut:0, planCost:0, error:null, ended:false, finalText:"", lastText:"" };
   let lastError = null;
+  let hitTimeLimit = false;
+  const stepStarted = Date.now();
   const readEvent = eventReader(route.harness, totals, () => {
     if(onEvent) onEvent("turn");
   });
   for(let attempt=0;attempt<CLI_ATTEMPTS;attempt++){
     totals.error = null; totals.ended = false; totals.finalText = ""; totals.lastText = "";
-    const command = { ...buildCommand(route, prompt, effort, systemPrompt, path.join(runDir,"session"), session, maxTokens, readDir, opts), cwd:workDir };
-    const result = await runAttempt(command, readEvent, trackChild, route.harness);
+    const remain = Number.isFinite(deadlineMs) ? Math.max(0, deadlineMs - (Date.now() - stepStarted)) : null;
+    if(remain !== null && remain <= 0 && allowTimeLimit){ hitTimeLimit = true; lastError = null; break; }
+    const command = { ...buildCommand(route, prompt, effort, systemPrompt, path.join(runDir,"session"), totals.session || session, maxTokens, readDir, opts), cwd:workDir };
+    const result = await runAttempt(command, readEvent, trackChild, route.harness, remain !== null ? { deadlineMs: remain, deadlineReason: "time_limit" } : {});
     if(isStopping()) throw new Error("Stopped");
+    if(allowTimeLimit && result.deadlineReason === "time_limit"){ hitTimeLimit = true; lastError = null; break; }
     if(result.code===0 && totals.ended && !totals.error){ lastError = null; break; }
     lastError = totals.error || result.detail || `exit ${result.code}`;
     onProgress({ phase:"provider-retry", elapsedMs:Date.now()-started, providerError:String(lastError).slice(0,140) });
@@ -259,9 +303,10 @@ async function runSingleCliStep({ route, prompt, effort, systemPrompt, runDir, w
   if(lastError) throw new Error(`${route.via}: ${lastError}`);
   return {
     session: totals.session,
-    in: totals.in,
-    out: totals.out,
+    in: totals.in || totals.streamIn || 0,
+    out: totals.out || totals.streamOut || 0,
     planCost: totals.planCost,
+    timedOut: hitTimeLimit,
     text: String(totals.finalText || totals.lastText || "").trim()
   };
 }
@@ -293,10 +338,12 @@ async function runSubscriptionCollabTest({ route, test, version, effort, maxToke
   // Phase 1: 5 raw zero-tool chat turns.
   for(let i = turns.length; i < scenarioTurns.length; i++){
     const st = scenarioTurns[i];
+    const userPrompt = resolveCollabTurnPrompt(st);
+    if(!userPrompt) throw new Error(`Collab turn ${i+1} is missing user prompt`);
     onProgress({ phase:`collab turn ${i+1}/${scenarioTurns.length}`, step:i+1, elapsedMs:Date.now()-started });
     const res = await runSingleCliStep({
       route,
-      prompt: st.prompt,
+      prompt: userPrompt,
       effort,
       systemPrompt,
       runDir,
@@ -315,10 +362,11 @@ async function runSubscriptionCollabTest({ route, test, version, effort, maxToke
     totalOut += res.out;
     totalPlanCost += res.planCost;
     turns.push({
-      turn: i + 1,
+      turn: st.turn || (i + 1),
       clock: st.clock || "",
       label: st.label || `Turn ${i+1}`,
-      user: st.prompt,
+      trap: st.trap || "",
+      user: userPrompt,
       reply: res.text
     });
     saveState({ phase: "chat" });
@@ -351,6 +399,8 @@ async function runSubscriptionCollabTest({ route, test, version, effort, maxToke
     ].filter(Boolean).join("\n\n");
 
     let videoSession = saved?.videoSession || null;
+    const collabBudget = resolveTestTimeBudgetMs({ isV3: true });
+    const videoDeadlineMs = collabBudget.maxMs > 0 ? Math.max(5 * 60_000, collabBudget.maxMs - (Date.now() - started)) : null;
     if(!saved?.videoDone){
       onProgress({ phase:"collab video", step:turns.length + 1, elapsedMs:Date.now()-started });
       const vRes = await runSingleCliStep({
@@ -368,6 +418,8 @@ async function runSubscriptionCollabTest({ route, test, version, effort, maxToke
         trackChild,
         isStopping,
         started,
+        deadlineMs: videoDeadlineMs,
+        allowTimeLimit: true,
         onEvent: () => {
           videoSteps++;
           onProgress({ phase:"collab video", step:turns.length + videoSteps, elapsedMs:Date.now()-started });
@@ -540,8 +592,11 @@ export async function runSubscriptionTest({ route, test, version, effort, maxTok
     if(test.tier === "collab") return runSubscriptionCollabTest({ route, test, version, effort, maxTokens, runDir, runKey, onProgress, trackChild, isStopping });
   }
 
-  // No turn cap and no clock: only a stalled CLI (no output at all) counts as dead.
+  // V3 tests enforce a fair per-test wall-clock budget (default 180 min with a 150 min
+  // wrap-up reminder) so runs finish cleanly inside a predictable launch-day window;
+  // V2 stays unbounded unless PG_TEST_MAX_MS is explicitly set.
   const started = Date.now();
+  const budget = resolveTestTimeBudgetMs({ isV3 });
   const work = path.join(runDir,"work");
   const statePath = path.join(runDir,"cli.json");
   const key = `${test.id}|${version||""}|${route.harness}|${route.model}|${runKey}`;
@@ -553,9 +608,13 @@ export async function runSubscriptionTest({ route, test, version, effort, maxTok
   const detectedTools = isTooling ? detectTools({ rootDir: import.meta.dirname }) : null;
   const hasElevenLabsMcp = Boolean(isTooling && caps.has("elevenlabs") && detectedTools?.elevenlabsConfigured);
   const mcpConfig = hasElevenLabsMcp ? writeElevenLabsMcpConfig(runDir, work) : '{"mcpServers":{}}';
-  const systemPrompt = isTooling
+  let systemPrompt = isTooling
     ? cliToolingSystemPrompt(test, detectedTools, { hasElevenLabsMcp })
     : cliSystemPrompt(blueprint);
+  if(!isTooling && isV3 && budget.maxMs > 0){
+    const maxMin = Math.round(budget.maxMs / 60_000);
+    systemPrompt += `\n\nTime budget: You have up to ${maxMin} minutes total for this task. Budget your build so you deliver a complete, polished result before the clock.`;
+  }
   let prompt = blueprint.messages.at(-1).content
     .replace(" Copy audio from the repo with copy_file, or omit <audio> to use the default soundtrack automatically.", " Include a local audio file in your project folder or omit <audio> to use the default soundtrack automatically.");
   if(readDir && test.repoPath && readDir !== path.resolve(test.repoPath)){
@@ -571,22 +630,44 @@ export async function runSubscriptionTest({ route, test, version, effort, maxTok
   let saved = null;
   try{ saved = JSON.parse(fs.readFileSync(statePath,"utf8")); }catch{}
   if(saved?.key!==key) saved = null;
-  const totals = { session:saved?.session||null, in:saved?.in||0, out:saved?.out||0, planCost:saved?.planCost||0, error:null, ended:false, finalText:"", lastText:"" };
-  let turns = saved?.turns||0, lastError = null;
+  const baseElapsedMs = Math.max(0, Number(saved?.elapsedMs || 0));
+  const totalElapsedMs = () => baseElapsedMs + (Date.now() - started);
+  let wrapupSent = Boolean(saved?.wrapupSent);
+  let hitTimeLimit = false;
+  const totals = {
+    session: saved?.session || null,
+    in: saved?.in || 0,
+    out: saved?.out || 0,
+    streamIn: saved?.in || 0,
+    streamOut: saved?.out || 0,
+    planCost: saved?.planCost || 0,
+    error: null,
+    ended: false,
+    finalText: "",
+    lastText: ""
+  };
+  let turns = saved?.turns || 0, lastError = null;
   const onTurn = ()=>{
     turns++;
-    onProgress({ phase:"agent loop", step:turns, elapsedMs:Date.now()-started });
+    onProgress({ phase: wrapupSent ? "wrap-up" : "agent loop", step:turns, elapsedMs:totalElapsedMs() });
   };
   const readEvent = eventReader(route.harness,totals,onTurn);
   // Saved the moment anything changes, so a studio crash mid-attempt can still resume.
   const save = finished=>{
-    fs.writeFileSync(statePath+".tmp",JSON.stringify({ key, session:totals.session, in:totals.in, out:totals.out, planCost:totals.planCost, turns, finished }));
+    const curIn = totals.in || totals.streamIn || 0;
+    const curOut = totals.out || totals.streamOut || 0;
+    fs.writeFileSync(statePath+".tmp",JSON.stringify({
+      key, session:totals.session, in:curIn, out:curOut, planCost:totals.planCost,
+      turns, elapsedMs:totalElapsedMs(), wrapupSent, timedOut:hitTimeLimit, finished
+    }));
     fs.renameSync(statePath+".tmp",statePath);
   };
   let savedTotals = "";
   const read = event=>{
     readEvent(event);
-    const now = [totals.session,totals.in,totals.out,turns].join();
+    const curIn = totals.in || totals.streamIn || 0;
+    const curOut = totals.out || totals.streamOut || 0;
+    const now = [totals.session,curIn,curOut,turns].join();
     if(totals.session && now!==savedTotals){ savedTotals = now; save(false); }
   };
   const cmdOpts = isTooling ? {
@@ -595,21 +676,66 @@ export async function runSubscriptionTest({ route, test, version, effort, maxTok
     mcpConfig,
     allowToolVars: true
   } : {};
+  let nextPromptOverride = null;
   for(let attempt=0;attempt<CLI_ATTEMPTS && !saved?.finished;attempt++){
     totals.error = null; totals.ended = false;
-    const command = { ...buildCommand(route, totals.session?"Continue.":prompt, effort, systemPrompt, path.join(runDir,"session"), totals.session, maxTokens, readDir, cmdOpts), cwd:work };
-    const result = await runAttempt(command, read, trackChild, route.harness);
+    let attemptDeadline = {};
+    if(budget.maxMs > 0){
+      const elapsed = totalElapsedMs();
+      if(elapsed >= budget.maxMs){
+        if(wrapupSent || fs.existsSync(path.join(work,"index.html"))){
+          hitTimeLimit = true;
+          lastError = null;
+          break;
+        }
+        // Resumed past the clock without an index.html yet: allow one brief 5-minute finalize pass.
+        wrapupSent = true;
+        save(false);
+        nextPromptOverride = buildWrapupReminderPrompt({ maxMs: budget.maxMs, remainMs: 5 * 60_000 });
+        attemptDeadline = { deadlineMs: 5 * 60_000, deadlineReason: "time_limit" };
+      }else if(!wrapupSent && budget.wrapupMs > 0){
+        if(elapsed >= budget.wrapupMs){
+          wrapupSent = true;
+          save(false);
+          const remainMs = Math.max(60_000, budget.maxMs - elapsed);
+          nextPromptOverride = buildWrapupReminderPrompt({ maxMs: budget.maxMs, remainMs });
+          attemptDeadline = { deadlineMs: remainMs, deadlineReason: "time_limit" };
+        }else{
+          attemptDeadline = { deadlineMs: budget.wrapupMs - elapsed, deadlineReason: "wrapup" };
+        }
+      }else{
+        attemptDeadline = { deadlineMs: Math.max(60_000, budget.maxMs - elapsed), deadlineReason: "time_limit" };
+      }
+    }
+    const stepPrompt = nextPromptOverride || (totals.session ? "Continue." : prompt);
+    nextPromptOverride = null;
+    const command = { ...buildCommand(route, stepPrompt, effort, systemPrompt, path.join(runDir,"session"), totals.session, maxTokens, readDir, cmdOpts), cwd:work };
+    const result = await runAttempt(command, read, trackChild, route.harness, attemptDeadline);
     if(isStopping()) throw new Error("Stopped");
+    if(result.deadlineReason === "wrapup"){
+      wrapupSent = true;
+      save(false);
+      const remainMs = Math.max(60_000, budget.maxMs - totalElapsedMs());
+      nextPromptOverride = buildWrapupReminderPrompt({ maxMs: budget.maxMs, remainMs });
+      onProgress({ phase:"wrap-up", step:turns, elapsedMs:totalElapsedMs() });
+      attempt--;
+      continue;
+    }
+    if(result.deadlineReason === "time_limit"){
+      hitTimeLimit = true;
+      lastError = null;
+      break;
+    }
     if(result.code===0 && totals.ended && !totals.error){ lastError = null; break; }
     lastError = totals.error || result.detail || `exit ${result.code}`;
-    onProgress({ phase:"provider-retry", elapsedMs:Date.now()-started, providerError:String(lastError).slice(0,140) });
+    onProgress({ phase:"provider-retry", elapsedMs:totalElapsedMs(), providerError:String(lastError).slice(0,140) });
   }
   if(hasElevenLabsMcp){ try{ fs.rmSync(mcpConfig, { force:true }); }catch{} }
   if(lastError) throw new Error(`${route.via}: ${lastError}`);
   save(true);
   fs.rmSync(path.join(work,"screenshots"),{recursive:true,force:true});
   const missingAssets = findMissingWorkspaceAssets(work);
-  if(missingAssets.length) throw Object.assign(new Error(`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`),{ modelFailure:true });
+  if(missingAssets.length && !hitTimeLimit) throw Object.assign(new Error(`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`),{ modelFailure:true });
   let output;
   const files = listWorkspaceFiles(work);
   try{
@@ -619,7 +745,7 @@ export async function runSubscriptionTest({ route, test, version, effort, maxTok
       output = buildWorkspaceArtifactViewerHtml({
         test,
         model: route.model,
-        summary: String(totals.finalText || totals.lastText || "Project workspace completed.").slice(0, 600),
+        summary: String(totals.finalText || totals.lastText || (hitTimeLimit ? "Project workspace bundled at benchmark time limit." : "Project workspace completed.")).slice(0, 600),
         files,
         toolsUsed: isTooling ? [...caps] : []
       });
@@ -629,9 +755,14 @@ export async function runSubscriptionTest({ route, test, version, effort, maxTok
   }
   const outputPath = path.join(runDir,"output.html");
   fs.writeFileSync(outputPath,output);
+  const finalIn = totals.in || totals.streamIn || 0;
+  const finalOut = totals.out || totals.streamOut || 0;
   return {
-    output, finishReason:"done", correctness:null, durationMs:Date.now()-started,
-    usage:{ prompt_tokens:totals.in, completion_tokens:totals.out, total_tokens:totals.in+totals.out, planPricedCost:totals.planCost },
-    metadata:{ task:test.id, model:route.model, source:route.harness, via:route.via, battery:version, status:"complete", steps:turns, finished:true, files, outputPath, workDir:work }
+    output, finishReason: hitTimeLimit ? "time_limit" : "done", correctness:null, durationMs:totalElapsedMs(),
+    usage:{ prompt_tokens:finalIn, completion_tokens:finalOut, total_tokens:finalIn+finalOut, planPricedCost:totals.planCost },
+    metadata:{
+      task:test.id, model:route.model, source:route.harness, via:route.via, battery:version,
+      status:"complete", steps:turns, finished:true, timedOut:hitTimeLimit, files, outputPath, workDir:work
+    }
   };
 }

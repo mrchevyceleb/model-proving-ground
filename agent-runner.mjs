@@ -20,7 +20,7 @@ import { fileURLToPath } from "url";
 import https from "https";
 import http from "http";
 import { BENCHMARK_VERSION, V2_VERSION, getTestById, normalizeVersion, buildPromptBlueprint } from "./benchmark-config.mjs";
-import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles } from "./oneshot-bundle.mjs";
+import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles, isIgnoredWorkspaceDir } from "./oneshot-bundle.mjs";
 import { IMAGE_READ_LIMIT, IMAGE_MAX_INLINE_BYTES, prepareInlineImage, inlineImageBytes, pruneInlineImages, isPayloadTooLargeError, isImageInputUnsupportedError } from "./oneshot-images.mjs";
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 import { detectTools, redactSecretValues } from "./tool-discovery.mjs";
@@ -30,7 +30,9 @@ import {
   executeWorkspaceCommand,
   executeElevenLabsMusic,
   executeElevenLabsSfx,
-  buildWorkspaceArtifactViewerHtml
+  buildWorkspaceArtifactViewerHtml,
+  resolveTestTimeBudgetMs,
+  buildWrapupReminderPrompt
 } from "./v3-tooling.mjs";
 import { runCybersecBenchmark } from "./cybersec-adapter.mjs";
 
@@ -788,6 +790,15 @@ function seedMessages(){
   const messages=blueprint.messages.map(message=>({...message}));
   if(IS_TOOLING_TEST && messages[0]?.role === "system"){
     messages[0] = { role: "system", content: buildV3ToolingSystemPrompt(TEST, DETECTED_TOOLS) };
+  }else if(BENCHMARK_VER !== V2_VERSION && messages[0]?.role === "system"){
+    const budget = resolveTestTimeBudgetMs({ isV3: true });
+    if(budget.maxMs > 0){
+      const maxMin = Math.round(budget.maxMs / 60_000);
+      messages[0] = {
+        role: "system",
+        content: `${messages[0].content}\n\nTime budget: You have up to ${maxMin} minutes total for this task. Budget your build so you deliver a complete, polished result before the clock.`
+      };
+    }
   }
   if(blueprint.attachments?.length){
     const user=messages.at(-1);
@@ -806,7 +817,10 @@ const checkpointKey = BENCHMARK_VER === V2_VERSION
 function saveCheckpoint(messages, step, finished, extra = {}){
   const temp=STATE_PATH+".tmp", snapshot=`snapshot-${step}`;
   fs.rmSync(path.join(RUN_DIR,snapshot),{recursive:true,force:true});
-  fs.cpSync(SANDBOX, path.join(RUN_DIR,snapshot), { recursive:true });
+  fs.cpSync(SANDBOX, path.join(RUN_DIR,snapshot), {
+    recursive:true,
+    filter: src => src === SANDBOX || !isIgnoredWorkspaceDir(path.basename(src))
+  });
   fs.writeFileSync(temp, JSON.stringify({
     key:checkpointKey,
     version:BENCHMARK_VER,
@@ -829,9 +843,16 @@ async function runToolLoop({
   toolsSchema,
   startStep = 0,
   initialFinished = false,
+  baseElapsedMs = 0,
+  initialWrapupSent = false,
   checkpointExtra = () => ({})
 }){
   const allowedTools = new Set((toolsSchema || []).map(t => t.function?.name).filter(Boolean));
+  const budget = resolveTestTimeBudgetMs({ isV3: BENCHMARK_VER !== V2_VERSION });
+  const loopStarted = Date.now();
+  const totalElapsedMs = () => Math.max(0, Number(baseElapsedMs || 0)) + (Date.now() - loopStarted);
+  let wrapupSent = Boolean(initialWrapupSent);
+  let hitTimeLimit = false;
   let step = startStep, finished = !!initialFinished, deathStep = null;
   let deathCause = null;     // "api" = transport/provider failure, null = model behavior
   let deathError = null;
@@ -842,6 +863,21 @@ async function runToolLoop({
 
   const toolHint = (toolsSchema || []).map(t=>t.function.name).filter(n=>n!=="done").join("/");
   while(step < MAX_STEPS && !finished){
+    if(budget.maxMs > 0){
+      const elapsed = totalElapsedMs();
+      if(elapsed >= budget.maxMs){
+        console.log(`[clock] reached ${Math.round(budget.maxMs / 60_000)}m benchmark limit at step ${step} · finalizing cleanly`);
+        hitTimeLimit = true;
+        finished = true;
+        break;
+      }
+      if(!wrapupSent && budget.wrapupMs > 0 && elapsed >= budget.wrapupMs){
+        wrapupSent = true;
+        const remainMs = Math.max(60_000, budget.maxMs - elapsed);
+        console.log(`[clock] wrap-up reminder at ${Math.round(elapsed / 60_000)}m (${Math.round(remainMs / 60_000)}m left)`);
+        messages.push({ role: "user", content: buildWrapupReminderPrompt({ maxMs: budget.maxMs, remainMs }) });
+      }
+    }
     step++;
     let data, msg, emptyRetries=0;
     const usageBefore={ completion:Number(usage.completion_tokens||0), reasoning:Number(usage.reasoning_tokens||0) };
@@ -958,10 +994,14 @@ async function runToolLoop({
     if(wroteThisStep){
       wroteOnce = true;
     }
-    saveCheckpoint(messages, step, finished, checkpointExtra());
+    saveCheckpoint(messages, step, finished, {
+      ...checkpointExtra(),
+      elapsedMs: totalElapsedMs(),
+      wrapupSent
+    });
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
-  return { step, finished, deathStep, deathCause, deathError, liveSteps, wroteOnce };
+  return { step, finished, deathStep, deathCause, deathError, liveSteps, wroteOnce, timedOut: hitTimeLimit };
 }
 
 async function runCollabTest(){
@@ -1300,11 +1340,13 @@ async function main(){
     console.log("[resume] continuing from step "+saved.step);
   }
 
-  const { step, finished, deathStep, deathCause, deathError, liveSteps } = await runToolLoop({
+  const { step, finished, deathStep, deathCause, deathError, liveSteps, timedOut } = await runToolLoop({
     messages,
     toolsSchema: ACTIVE_TOOLS,
     startStep: saved?.step || 0,
-    initialFinished: !!saved?.finished
+    initialFinished: !!saved?.finished,
+    baseElapsedMs: Number(saved?.elapsedMs || 0),
+    initialWrapupSent: Boolean(saved?.wrapupSent)
   });
 
   if(deathStep && (liveSteps===0 || deathCause==="api")){
@@ -1328,12 +1370,12 @@ async function main(){
     process.exit(1);
   }
 
-  return finishOneShot(step, deathStep, finished, deathError);
+  return finishOneShot(step, deathStep, finished, deathError, timedOut);
 }
 
 /* ---------------- one-shot / tooling finish ---------------- */
 // No grader and no repair: whatever is in the folder now is the result.
-function finishOneShot(steps, deathStep, finished, providerError){
+function finishOneShot(steps, deathStep, finished, providerError, timedOut = false){
   const files=listWorkspaceFiles(SANDBOX);
   const indexExists=fs.existsSync(path.join(SANDBOX,"index.html"));
   const inlineMedia = TEST.render !== "hyperframes" && TEST.outputType !== "video";
@@ -1371,7 +1413,7 @@ function finishOneShot(steps, deathStep, finished, providerError){
   }
 
   const missingAssets=findMissingWorkspaceAssets(SANDBOX);
-  if(missingAssets.length){
+  if(missingAssets.length && !timedOut){
     const error=`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`;
     console.error("INCOMPLETE DELIVERABLE: "+error);
     console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error,steps,deathStep,finished:false,missingAssets,usage,files,...toolingMeta}));
@@ -1394,6 +1436,7 @@ function finishOneShot(steps, deathStep, finished, providerError){
     status: "complete",
     providerStopped: !finished && deathStep != null && steps < MAX_STEPS,
     ...(providerError ? { providerError } : {}),
+    ...(timedOut ? { timedOut: true } : {}),
     steps,
     deathStep,
     finished,

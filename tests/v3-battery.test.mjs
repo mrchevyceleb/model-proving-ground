@@ -1289,3 +1289,64 @@ test("oneshot-cli buildCommand supports V3 tooling/zero-tool modes without leaki
     if (prevBin === undefined) delete process.env.PG_BLENDER_BIN; else process.env.PG_BLENDER_BIN = prevBin;
   }
 });
+
+test("V3 time budget defaults to 180m with 150m wrap-up, leaves V2 unbounded, and supports overrides", async () => {
+  const { resolveTestTimeBudgetMs, buildWrapupReminderPrompt, buildV3ToolingSystemPrompt } = await import("../v3-tooling.mjs");
+  const prevMax = process.env.PG_TEST_MAX_MS;
+  const prevWrap = process.env.PG_TEST_WRAPUP_MS;
+  delete process.env.PG_TEST_MAX_MS;
+  delete process.env.PG_TEST_WRAPUP_MS;
+  try {
+    assert.deepEqual(resolveTestTimeBudgetMs({ isV3: true }), { maxMs: 180 * 60_000, wrapupMs: 150 * 60_000 });
+    assert.deepEqual(resolveTestTimeBudgetMs({ isV3: false }), { maxMs: 0, wrapupMs: 0 });
+    const promptWithBudget = buildV3ToolingSystemPrompt(V3_TEST_BY_ID["cybertruck"], { tools: {} });
+    assert.ok(promptWithBudget.includes("180 minutes"), "tooling system prompt should state 180m budget");
+    assert.ok(promptWithBudget.includes("150 minutes"), "tooling system prompt should state 150m wrap-up");
+
+    process.env.PG_TEST_MAX_MS = "0";
+    assert.deepEqual(resolveTestTimeBudgetMs({ isV3: true }), { maxMs: 0, wrapupMs: 0 });
+    const promptNoBudget = buildV3ToolingSystemPrompt(V3_TEST_BY_ID["cybertruck"], { tools: {} });
+    assert.ok(!promptNoBudget.includes("Time budget:"), "disabling clock should omit time budget note");
+
+    process.env.PG_TEST_MAX_MS = String(120 * 60_000);
+    process.env.PG_TEST_WRAPUP_MS = String(100 * 60_000);
+    assert.deepEqual(resolveTestTimeBudgetMs({ isV3: true }), { maxMs: 120 * 60_000, wrapupMs: 100 * 60_000 });
+
+    const nudge = buildWrapupReminderPrompt({ maxMs: 180 * 60_000, remainMs: 30 * 60_000 });
+    assert.ok(nudge.includes("30 minutes") && nudge.includes("180-minute"));
+  } finally {
+    if (prevMax === undefined) delete process.env.PG_TEST_MAX_MS; else process.env.PG_TEST_MAX_MS = prevMax;
+    if (prevWrap === undefined) delete process.env.PG_TEST_WRAPUP_MS; else process.env.PG_TEST_WRAPUP_MS = prevWrap;
+  }
+});
+
+test("listWorkspaceFiles skips temp, browser-cache, and build directories while keeping real assets", async () => {
+  const { listWorkspaceFiles } = await import("../oneshot-bundle.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pg-filter-"));
+  try {
+    fs.writeFileSync(path.join(tmp, "index.html"), "<html></html>");
+    fs.mkdirSync(path.join(tmp, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "src", "app.js"), "console.log(1);");
+    for (const noisy of ["target/debug", "node_modules/pkg", ".scratch", "Cache/Cache_Data", "GPUCache", "tmp-profile/Default"]) {
+      const dir = path.join(tmp, noisy);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "junk.bin"), "x");
+    }
+    const files = listWorkspaceFiles(tmp).map((f) => f.path).sort();
+    assert.deepEqual(files, ["index.html", "src/app.js"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("resolveCollabTurnPrompt extracts user text from COLLAB_TURNS without sending undefined", async () => {
+  const { resolveCollabTurnPrompt } = await import("../oneshot-cli.mjs");
+  assert.equal(COLLAB_TURNS.length, 5);
+  for (const turn of COLLAB_TURNS) {
+    const prompt = resolveCollabTurnPrompt(turn);
+    assert.ok(prompt.length > 20, `turn ${turn.turn} should resolve to real user text`);
+    assert.equal(prompt, turn.user.trim());
+  }
+  assert.equal(resolveCollabTurnPrompt({ prompt: "fallback text" }), "fallback text");
+});
+

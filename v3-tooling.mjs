@@ -23,6 +23,56 @@ const SAFE_AUDIO_EXTS = new Set([".mp3", ".wav", ".ogg", ".m4a"]);
 
 const ELEVENLABS_MUSIC_URL = "https://api.elevenlabs.io/v1/music";
 const ELEVENLABS_SFX_URL = "https://api.elevenlabs.io/v1/sound-generation";
+export const DEFAULT_V3_TEST_MAX_MS = 180 * 60_000;
+export const DEFAULT_V3_TEST_WRAPUP_MS = 150 * 60_000;
+
+/**
+ * Resolves the fair per-test wall-clock budget and wrap-up reminder time.
+ * V3 defaults to 180 min max with a wrap-up reminder at 150 min; V2 stays unbounded
+ * unless PG_TEST_MAX_MS is explicitly set. Set PG_TEST_MAX_MS=0 to disable.
+ */
+export function resolveTestTimeBudgetMs({ isV3 = true } = {}) {
+  const rawMax = process.env.PG_TEST_MAX_MS;
+  let maxMs;
+  if (rawMax !== undefined && String(rawMax).trim() !== "") {
+    const cleaned = String(rawMax).trim().toLowerCase();
+    if (cleaned === "0" || cleaned === "off" || cleaned === "none" || cleaned === "false") {
+      return { maxMs: 0, wrapupMs: 0 };
+    }
+    const parsed = Number(cleaned);
+    maxMs = Number.isFinite(parsed) && parsed > 0 ? Math.max(60_000, Math.round(parsed)) : (isV3 ? DEFAULT_V3_TEST_MAX_MS : 0);
+  } else {
+    maxMs = isV3 ? DEFAULT_V3_TEST_MAX_MS : 0;
+  }
+  if (maxMs <= 0) return { maxMs: 0, wrapupMs: 0 };
+
+  const rawWrap = process.env.PG_TEST_WRAPUP_MS;
+  let wrapupMs;
+  if (rawWrap !== undefined && String(rawWrap).trim() !== "") {
+    const cleaned = String(rawWrap).trim().toLowerCase();
+    if (cleaned === "0" || cleaned === "off" || cleaned === "none" || cleaned === "false") {
+      wrapupMs = 0;
+    } else {
+      const parsed = Number(cleaned);
+      wrapupMs = Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.round(parsed), Math.max(0, maxMs - 60_000)) : 0;
+    }
+  } else {
+    const defaultLead = Math.min(30 * 60_000, Math.round(maxMs * 0.2));
+    wrapupMs = Math.max(60_000, maxMs - defaultLead);
+    if (wrapupMs >= maxMs) wrapupMs = 0;
+  }
+  return { maxMs, wrapupMs };
+}
+
+export function buildWrapupReminderPrompt({ maxMs, remainMs }) {
+  const totalMin = Math.max(1, Math.round(Number(maxMs || DEFAULT_V3_TEST_MAX_MS) / 60_000));
+  const remainMin = Math.max(1, Math.round(Number(remainMs || 15 * 60_000) / 60_000));
+  return (
+    `TIME WARNING: You have about ${remainMin} minute${remainMin === 1 ? "" : "s"} left on the ${totalMin}-minute benchmark clock. ` +
+    `Stop adding new features right now. Verify your main deliverable (index.html and all referenced assets) loads cleanly, ` +
+    `clean up any temporary build or browser caches, and finish cleanly.`
+  );
+}
 
 function isInsideDir(base, candidate) {
   const rel = path.relative(base, candidate);
@@ -209,6 +259,17 @@ export function buildV3ToolingSystemPrompt(test, detectedTools) {
   lines.push(
     "- All run_command calls execute strictly inside your isolated workspace with a scrubbed environment (no host API keys or secrets). Call done() when finished."
   );
+
+  const budget = resolveTestTimeBudgetMs({ isV3: true });
+  if (budget.maxMs > 0) {
+    const maxMin = Math.round(budget.maxMs / 60_000);
+    const wrapMin = budget.wrapupMs > 0 ? Math.round(budget.wrapupMs / 60_000) : 0;
+    lines.push(
+      wrapMin > 0
+        ? `- Time budget: You have up to ${maxMin} minutes total for this task (with a wrap-up reminder at ${wrapMin} minutes). Budget your design, asset baking, coding, and verification so you deliver a complete, polished build before the clock instead of expanding scope indefinitely or looping on minor tweaks.`
+        : `- Time budget: You have up to ${maxMin} minutes total for this task. Budget your design, asset baking, coding, and verification so you deliver a complete, polished build before the clock.`
+    );
+  }
 
   return lines.join("\n");
 }

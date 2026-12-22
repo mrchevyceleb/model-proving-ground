@@ -432,12 +432,33 @@ export function bundleWorkspace(dir, { inlineMedia = true } = {}){
   return html;
 }
 
+const IGNORED_WORKSPACE_DIRS = new Set([
+  ".git", ".hg", ".svn", ".cache", ".scratch", ".godot", ".venv", ".playwright",
+  "__pycache__", "node_modules", "target",
+  "Cache", "Code Cache", "GPUCache", "GrShaderCache", "GraphiteDawnCache",
+  "ShaderCache", "DawnGraphiteCache", "DawnWebGPUCache", "Crashpad",
+  "Service Worker", "Blob Storage", "IndexedDB", "Session Storage",
+  "Local Storage", "BrowserMetrics", "test-results", "playwright-report"
+]);
+const IGNORED_WORKSPACE_DIR_RE = /^(?:(?:tmp|temp)[-_.]?(?:profile|browser|chrome|chromium|pw|playwright|user[-_]?data)|(?:chrome|chromium|browser)[-_.]?(?:profile|cache|user[-_]?data))$/i;
+
+export function isIgnoredWorkspaceDir(name){
+  const clean = String(name || "");
+  return IGNORED_WORKSPACE_DIRS.has(clean) || IGNORED_WORKSPACE_DIR_RE.test(clean);
+}
+
 export function listWorkspaceFiles(dir, base = dir){
   const out = [];
   for(const entry of fs.readdirSync(dir, { withFileTypes:true })){
+    if(entry.isDirectory()){
+      if(isIgnoredWorkspaceDir(entry.name)) continue;
+      out.push(...listWorkspaceFiles(path.join(dir, entry.name), base));
+      continue;
+    }
     const full = path.join(dir, entry.name);
-    if(entry.isDirectory()) out.push(...listWorkspaceFiles(full, base));
-    else out.push({ path:path.relative(base, full).split(path.sep).join("/"), bytes:fs.statSync(full).size });
+    try{
+      out.push({ path:path.relative(base, full).split(path.sep).join("/"), bytes:fs.statSync(full).size });
+    }catch{}
   }
   return out;
 }
