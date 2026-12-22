@@ -623,6 +623,14 @@ video[data-trailer][hidden]{display:none}
 .tab-btn.active{background:var(--surface-3);color:var(--ink);font-weight:600;border-color:var(--line)}
 .tab-btn.play-tab{background:rgba(217,255,77,.12);color:var(--acid);border:1px solid rgba(217,255,77,.4);font-weight:600}
 .tab-btn.play-tab:hover{background:var(--acid);color:#090b0f}
+.tab-btn.zip-tab{background:rgba(56,189,248,.14);color:var(--cyan);border:1px solid rgba(56,189,248,.42);font-weight:600}
+.tab-btn.zip-tab:hover{background:var(--cyan);color:#090b0f}
+.tab-btn.zip-tab[disabled]{opacity:.55;cursor:wait}
+.workspace-zip-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.26)}
+.workspace-zip-bar span{font-size:12px;color:var(--muted)}
+.workspace-zip-btn{border:1px solid rgba(56,189,248,.45);background:rgba(56,189,248,.16);color:var(--cyan);padding:5px 10px;border-radius:7px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color 140ms var(--ease),color 140ms var(--ease)}
+.workspace-zip-btn:hover{background:var(--cyan);color:#090b0f}
+.workspace-zip-btn[disabled]{opacity:.55;cursor:wait}
 
 .inspector-body{display:grid;grid-template-columns:minmax(0,1.6fr) 400px;min-height:0;flex:1}
 .artifact-panel{min-width:0;background:#07080b;position:relative;overflow:hidden}
@@ -1157,6 +1165,7 @@ body.presenting .studio-v3-zone{display:none!important}
       <button class="tab-btn" data-inspector-tab="raw">Raw output</button>
       <button class="tab-btn" data-inspector-tab="prompt">Prompt</button>
       <span style="flex:1"></span>
+      <button class="tab-btn zip-tab" id="downloadWorkspaceZip" hidden title="Download the full runnable workspace bundle as a .zip">↓ Download Windows App (.zip)</button>
       <button class="tab-btn play-tab" id="openArtifactTab" hidden title="Open the playable artifact in a full browser tab">↗ Open in browser</button>
       <button class="tab-btn" id="downloadArtifact">↓ Download</button>
     </div>
@@ -3482,9 +3491,34 @@ function shouldShowWorkspaceDrawer(result,test,artifactEntry){
   if(bat==="v3.0"&&(test?.tier==="tooling"||test?.render==="hyperframes"||test?.outputType==="cybersec"||(Array.isArray(test?.capabilities)&&test.capabilities.length>0))) return true;
   return false;
 }
+function isDesktopCapabilityTest(test){
+  return Array.isArray(test?.capabilities)&&test.capabilities.includes("desktop");
+}
+function workspaceZipLabel(test){
+  return isDesktopCapabilityTest(test)?"↓ Download Windows App (.zip)":"↓ Download Workspace (.zip)";
+}
+function syncWorkspaceZipButton(result,test,artifactEntry){
+  const btn=$("downloadWorkspaceZip");
+  if(!btn) return;
+  const completed=result?.status==="complete"||result?.status==="override";
+  const hasZip=Boolean(artifactEntry?.hasWorkspaceZip||(artifactEntry?.files?.length>0));
+  const show=Boolean(completed&&(hasZip||(artifactEntry?.loading&&isDesktopCapabilityTest(test))));
+  btn.hidden=!show;
+  btn.disabled=!show;
+  btn.setAttribute("aria-busy","false");
+  btn.textContent=workspaceZipLabel(test);
+  btn.title=isDesktopCapabilityTest(test)
+    ?"Download the runnable Windows desktop app and widgets as a .zip"
+    :"Download the full runnable workspace bundle as a .zip";
+}
 function renderWorkspaceDrawerInner(result,artifactEntry){
+  const test=testById(result.test_id);
   const tools=extractToolsUsed(result);
   const files=artifactEntry?.files||[];
+  const hasZip=Boolean((result?.status==="complete"||result?.status==="override")&&(artifactEntry?.hasWorkspaceZip||files.length>0));
+  const zipBarHtml=hasZip
+    ?`<div class="workspace-zip-bar"><span>${isDesktopCapabilityTest(test)?"Runnable Windows app + desktop widgets":"Full runnable workspace bundle"}</span><button type="button" class="workspace-zip-btn" data-download-workspace-zip>${escapeHtml(workspaceZipLabel(test))}</button></div>`
+    :"";
   const toolsHtml=tools.length
     ?`<div class="workspace-tools-list">${tools.map(t=>`<span class="workspace-tool-tag">${escapeHtml(t.name)}${t.count!=null?` ×${t.count}`:""}</span>`).join("")}</div>`
     :"";
@@ -3497,21 +3531,22 @@ function renderWorkspaceDrawerInner(result,artifactEntry){
   if(files.length) badgeBits.push(`${files.length} file${files.length===1?"":"s"}`);
   if(tools.length) badgeBits.push(`${tools.length} tool${tools.length===1?"":"s"}`);
   const badgeText=artifactEntry?.loading&&!badgeBits.length?"Scanning…":(badgeBits.join(" · ")||"Summary");
-  return {badgeText,bodyHtml:`${toolsHtml}${filesHtml}`};
+  return {badgeText,bodyHtml:`${zipBarHtml}${toolsHtml}${filesHtml}`};
 }
 async function fetchResultArtifacts(resultId){
   if(artifactListCache.has(resultId)) return artifactListCache.get(resultId);
-  const entry={loading:true,files:[]};
+  const entry={loading:true,files:[],hasWorkspaceZip:false};
   artifactListCache.set(resultId,entry);
   try{
     const data=await api(`/api/results/${Number(resultId)}/artifacts`);
     const rawList=Array.isArray(data)?data:(Array.isArray(data?.files)?data.files:Array.isArray(data?.artifacts)?data.artifacts:[]);
     const files=rawList.map(item=>typeof item==="string"?{path:item,size:null}:{path:String(item?.path||item?.name||""),size:item?.size??null}).filter(f=>f.path);
-    const done={loading:false,files};
+    const hasWorkspaceZip=Boolean(data?.hasWorkspaceZip??files.length>0);
+    const done={loading:false,files,hasWorkspaceZip};
     artifactListCache.set(resultId,done);
     return done;
   }catch{
-    const done={loading:false,files:[]};
+    const done={loading:false,files:[],hasWorkspaceZip:false};
     artifactListCache.set(resultId,done);
     return done;
   }
@@ -3537,6 +3572,7 @@ function renderInspector(){
   openButton.hidden=!playable;
   openButton.disabled=!playable;
   openButton.onclick=playable?()=>openArtifactInBrowser(result.id):null;
+  syncWorkspaceZipButton(result,test,artifactListCache.get(result.id)||{loading:shouldShowWorkspaceDrawer(result,test,null),files:[],hasWorkspaceZip:false});
   const think=resultReasoningLevel(result,model);
   const headUsage=usageBreakdown(result);
   const headTok=headUsage.hasReasoning
@@ -3612,15 +3648,17 @@ function renderArtifactPanel(result,test){
   }
   else if(test.outputType==="html"){
     const playable=canPlayHtmlArtifact(result,test);
+    const isDesktop=isDesktopCapabilityTest(test);
     panel.innerHTML=`<div class="runtime-alert" id="runtimeAlert"></div>
       ${playable?`<div class="play-cta" id="playCta"><div class="play-cta-card">
-        <h3>Play this in a real browser tab</h3>
-        <p>Builds like this want the full screen, your mouse and your keyboard. The tiny preview can't give them that reliably.</p>
-        <button class="primary-btn" id="playCtaButton" type="button">↗ Open in browser</button>
+        <h3>${isDesktop?"Run this Windows desktop app locally":"Play this in a real browser tab"}</h3>
+        <p>${isDesktop?"Download the full runnable Windows app and pinnable desktop widgets as a .zip to run on your PC, or open the interactive preview in a browser tab.":"Builds like this want the full screen, your mouse and your keyboard. The tiny preview can't give them that reliably."}</p>
+        ${isDesktop?`<button class="primary-btn" id="playCtaZipButton" type="button">↓ Download Windows App (.zip)</button><button class="secondary-btn" id="playCtaButton" type="button" style="width:100%;margin-top:8px">↗ Open preview in browser</button>`:`<button class="primary-btn" id="playCtaButton" type="button">↗ Open in browser</button>`}
         <button class="ghost" id="playCtaPreview" type="button">Show tiny preview anyway</button>
       </div></div>`:""}
       <iframe class="artifact-frame" id="artifactFrame" sandbox="${sandboxFor(test)}" title="${escapeHtml(test.name)} artifact" ${playable?"hidden":""}></iframe>`;
     if(playable){
+      $("playCtaZipButton")?.addEventListener("click",downloadCurrentWorkspaceZip);
       $("playCtaButton").addEventListener("click",()=>openArtifactInBrowser(result.id));
       $("playCtaPreview").addEventListener("click",()=>{
         $("playCta").hidden=true;
@@ -3677,12 +3715,17 @@ function renderScorePanel(result,test){
   if(showWorkspace&&(!cachedArtifacts||cachedArtifacts.loading)){
     fetchResultArtifacts(result.id).then(entry=>{
       if(state.inspectorId!==result.id) return;
+      syncWorkspaceZipButton(result,test,entry);
       const badge=$("workspaceDrawerBadge"),body=$("workspaceDrawerBody");
       if(!badge||!body) return;
       const next=renderWorkspaceDrawerInner(result,entry);
       badge.textContent=next.badgeText;
       body.innerHTML=next.bodyHtml;
+      body.querySelector("[data-download-workspace-zip]")?.addEventListener("click",downloadCurrentWorkspaceZip);
     });
+  }else if(showWorkspace){
+    syncWorkspaceZipButton(result,test,cachedArtifacts);
+    $("workspaceDrawerBody")?.querySelector("[data-download-workspace-zip]")?.addEventListener("click",downloadCurrentWorkspaceZip);
   }
   const recalc=()=>{
     const score=Math.max(0,Math.min(100,Number($("scoreRange")?.value??baseScore)||0));
@@ -3714,6 +3757,34 @@ function renderScorePanel(result,test){
     if(rerunModel&&rerunModel.source==="manual"){openDocumentResult(result.test_id);return;}
     runBenchmarks([result.model_id],[result.test_id],level===undefined?{}:{reasoningLevel:level});
   });
+}
+async function downloadCurrentWorkspaceZip(){
+  const result=state.inspectorResult;if(!result)return;
+  const test=testById(result.test_id),model=modelById(result.model_id),slug=String(model?.openrouter_id||result.model||"model").replace(/[^a-z0-9_.-]+/gi,"-")||"model";
+  const topBtn=$("downloadWorkspaceZip"),drawerBtn=$("workspaceDrawerBody")?.querySelector("[data-download-workspace-zip]"),ctaBtn=$("playCtaZipButton");
+  const label=workspaceZipLabel(test);
+  [topBtn,drawerBtn,ctaBtn].forEach(b=>{if(!b)return;b.disabled=true;b.setAttribute("aria-busy","true");b.textContent="Zipping…"});
+  let objectUrl=null,link=null;
+  try{
+    const response=await fetch(`/api/results/${Number(result.id)}/workspace.zip`);
+    if(!response.ok){
+      let msg="No downloadable workspace files exist for this run.";
+      try{const err=await response.json();if(err?.error)msg=err.error}catch{}
+      throw new Error(msg);
+    }
+    const cd=response.headers.get("Content-Disposition")||"";
+    const m=/filename="([^"]+)"/i.exec(cd);
+    const filename=m?m[1]:`${test?.id||result.test_id}__${slug}__r${result.id}.zip`;
+    const truncated=response.headers.get("X-Workspace-Truncated")==="1";
+    const blob=await response.blob();
+    objectUrl=URL.createObjectURL(blob);link=document.createElement("a");link.href=objectUrl;link.download=filename;document.body.appendChild(link);link.click();
+    toast((isDesktopCapabilityTest(test)?"Windows App (.zip) downloaded":"Workspace (.zip) downloaded")+(truncated?" (largest caches skipped)":""));
+  }catch(error){
+    toast(error.message||"Could not download workspace zip");
+  }finally{
+    link?.remove();if(objectUrl)setTimeout(()=>URL.revokeObjectURL(objectUrl),10_000);
+    [topBtn,drawerBtn,ctaBtn].forEach(b=>{if(!b)return;b.disabled=false;b.setAttribute("aria-busy","false");b.textContent=label});
+  }
 }
 async function downloadCurrentArtifact(){
   const result=state.inspectorResult;if(!result)return;
@@ -4132,7 +4203,7 @@ $("manualResultSave").addEventListener("click",saveManualResult);
 $("manualResultTest").addEventListener("change",updateManualResultHint);
 document.querySelectorAll(".modal-backdrop").forEach(backdrop=>backdrop.addEventListener("mousedown",event=>{if(event.target===backdrop)closeModal(backdrop.id)}));
 $("catalogSearch").addEventListener("input",renderCatalog);document.querySelectorAll("[data-catalog-source]").forEach(button=>button.addEventListener("click",()=>selectCatalogSource(button.dataset.catalogSource)));$("addExactBtn").addEventListener("click",()=>{const value=$("catalogSearch").value.trim();if(value)addModel(value,state.catalogSource);else toast(state.catalogSource==="lm-studio"?"Paste a local LM Studio model id first":"Paste a provider/model-id first")});
-document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEventListener("click",()=>{state.inspectorTab=button.dataset.inspectorTab;renderInspector()}));$("downloadArtifact").addEventListener("click",downloadCurrentArtifact);
+document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEventListener("click",()=>{state.inspectorTab=button.dataset.inspectorTab;renderInspector()}));$("downloadArtifact").addEventListener("click",downloadCurrentArtifact);$("downloadWorkspaceZip").addEventListener("click",downloadCurrentWorkspaceZip);
 document.addEventListener("click",event=>{const copyBtn=event.target.closest("[data-copy-blueprint]");if(!copyBtn)return;const text=blueprintJson(copyBtn.dataset.copyBlueprint);if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast("Prompt copied as JSON")).catch(()=>fallbackCopy(text));else fallbackCopy(text)});
 window.addEventListener("message",event=>{
   if(!event.data) return;

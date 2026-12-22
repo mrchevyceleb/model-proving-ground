@@ -23,6 +23,7 @@ import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
 import { readCybersecVisualizerHtml, resolveCybersecModule } from "./cybersec-adapter.mjs";
+import { buildWorkspaceZip, hasDownloadableWorkspace } from "./workspace-zip.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
@@ -31,7 +32,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -2189,8 +2190,28 @@ async function handleApi(req,res,url){
     if(match && req.method==="GET"){
       const row=db.prepare("SELECT id,benchmark_version FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
-      const listing=listSafeArtifacts(oneShotDir(row.id));
-      return sendJson(res,200,{ resultId:Number(row.id), ...listing });
+      const runDir=oneShotDir(row.id);
+      const listing=listSafeArtifacts(runDir);
+      return sendJson(res,200,{ resultId:Number(row.id), hasWorkspaceZip:hasDownloadableWorkspace(runDir), ...listing });
+    }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/workspace\.zip$/);
+    if(match && req.method==="GET"){
+      const row=db.prepare("SELECT id,test_id,model,model_id,status,date FROM results WHERE id=?").get(Number(match[1]));
+      if(!row) return sendJson(res,404,{ error:"result not found" });
+      const model=row.model_id!=null?db.prepare("SELECT openrouter_id,display_name FROM models WHERE id=?").get(Number(row.model_id)):null;
+      const slug=`${safeDownloadPart(row.test_id,"test")}__${safeDownloadPart(model?.openrouter_id||row.model,"model")}__r${Number(row.id)}`;
+      const zip=buildWorkspaceZip(oneShotDir(row.id),{ rootFolderName:slug });
+      if(!zip.ok || !zip.buffer) return sendJson(res,404,{ error:"No downloadable workspace files exist for this run" });
+      res.writeHead(200,{
+        "Content-Type":"application/zip",
+        "Content-Disposition":`attachment; filename="${slug}.zip"`,
+        "Content-Length":zip.buffer.length,
+        "Cache-Control":"no-store",
+        "X-Content-Type-Options":"nosniff",
+        "X-Workspace-Files":String(zip.fileCount),
+        "X-Workspace-Truncated":zip.truncated?"1":"0"
+      });
+      return res.end(zip.buffer);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
     if(match && req.method==="GET"){

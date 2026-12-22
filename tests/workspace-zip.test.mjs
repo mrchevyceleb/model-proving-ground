@@ -1,0 +1,267 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import {
+  buildWorkspaceZip,
+  collectWorkspaceZipFiles,
+  hasDownloadableWorkspace
+} from "../workspace-zip.mjs";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+
+function mkTmpDir(prefix = "pg-wzip-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeFile(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content);
+}
+
+test("buildWorkspaceZip packages work/ cleanly, skips secrets & caches, keeps binaries, and passes real unzip verification", () => {
+  const runDir = mkTmpDir();
+  const outsideDir = mkTmpDir("pg-wzip-out-");
+  try {
+    writeFile(path.join(outsideDir, "outside.txt"), "top-secret-outside");
+
+    // Harness metadata in runDir root (should be ignored because work/ exists)
+    writeFile(path.join(runDir, "cli.json"), '{"pid":123}');
+    writeFile(path.join(runDir, "mcp.json"), '{"servers":{}}');
+
+    const workDir = path.join(runDir, "work");
+    const bigText = "Dark Sky reborn live radar wind particle shader\n".repeat(40);
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5]);
+    const fakeExe = Buffer.from("MZ\x90\x00FAKE_WINDOWS_APP_BINARY_PAYLOAD");
+
+    writeFile(path.join(workDir, "index.html"), "<!doctype html><h1>Weather Preview</h1>");
+    writeFile(path.join(workDir, "launch.bat"), "@echo off\r\nstart \"\" \"dist\\weather.exe\"\r\n");
+    writeFile(path.join(workDir, "src", "weather.py"), bigText);
+    writeFile(path.join(workDir, "src", "__init__.py"), "");
+    writeFile(path.join(workDir, "assets", "icon.png"), fakePng);
+    writeFile(path.join(workDir, "notes-café.txt"), "Allentown 42°F\n");
+    writeFile(path.join(workDir, "target", "release", "weather.exe"), fakeExe);
+
+    // Build caches & VCS that MUST be excluded
+    writeFile(path.join(workDir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFile(path.join(workDir, "node_modules", "pkg", "index.js"), "module.exports = 1;");
+    writeFile(path.join(workDir, ".scratch", "chrome-profile", "data.bin"), "cache");
+    writeFile(path.join(workDir, "__pycache__", "weather.cpython-312.pyc"), "pyc");
+    writeFile(path.join(workDir, "target", "release", "deps", "libfoo.rlib"), "rlib");
+    writeFile(path.join(workDir, "target", "release", "incremental", "inc.bin"), "inc");
+
+    // Secret filenames that MUST be excluded
+    writeFile(path.join(workDir, ".env"), "SECRET=123");
+    writeFile(path.join(workDir, ".env.local"), "OPENROUTER_API_KEY=sk-test");
+    writeFile(path.join(workDir, "key.local.js"), "export const k = 1;");
+    writeFile(path.join(workDir, "cert.pem"), "-----BEGIN PRIVATE KEY-----");
+    writeFile(path.join(workDir, "my_api_key.txt"), "nope");
+    writeFile(path.join(workDir, "auth-token.json"), "{}");
+
+    // Symlink escaping workspace MUST be excluded
+    try {
+      fs.symlinkSync(path.join(outsideDir, "outside.txt"), path.join(workDir, "escape.txt"));
+    } catch {}
+
+    assert.equal(hasDownloadableWorkspace(runDir), true);
+
+    const zip = buildWorkspaceZip(runDir, { rootFolderName: "weather-app__opus-5-6__r9200467" });
+    assert.equal(zip.ok, true);
+    assert.equal(zip.isWorkSubdir, true);
+    assert.equal(zip.truncated, false);
+    assert.equal(zip.fileCount, 7);
+    assert.ok(Buffer.isBuffer(zip.buffer) && zip.buffer.length > 100);
+    // PKZIP local file header magic
+    assert.equal(zip.buffer.readUInt32LE(0), 0x04034b50);
+
+    // Verify with Python's stdlib zipfile (CRC, extraction, exact bytes)
+    const zipPath = path.join(outsideDir, "bundle.zip");
+    const extractDir = path.join(outsideDir, "extracted");
+    fs.writeFileSync(zipPath, zip.buffer);
+    const out = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import sys, zipfile, json
+zpath, dest = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zpath, 'r') as zf:
+    bad = zf.testzip()
+    assert bad is None, f"CRC mismatch: {bad}"
+    names = sorted(zf.namelist())
+    zf.extractall(dest)
+print(json.dumps(names))`,
+        zipPath,
+        extractDir
+      ],
+      { encoding: "utf8" }
+    );
+    const names = JSON.parse(out.trim());
+    assert.deepEqual(names, [
+      "weather-app__opus-5-6__r9200467/assets/icon.png",
+      "weather-app__opus-5-6__r9200467/index.html",
+      "weather-app__opus-5-6__r9200467/launch.bat",
+      "weather-app__opus-5-6__r9200467/notes-café.txt",
+      "weather-app__opus-5-6__r9200467/src/__init__.py",
+      "weather-app__opus-5-6__r9200467/src/weather.py",
+      "weather-app__opus-5-6__r9200467/target/release/weather.exe"
+    ]);
+
+    const root = path.join(extractDir, "weather-app__opus-5-6__r9200467");
+    assert.equal(fs.readFileSync(path.join(root, "src", "weather.py"), "utf8"), bigText);
+    assert.equal(fs.readFileSync(path.join(root, "src", "__init__.py"), "utf8"), "");
+    assert.equal(fs.readFileSync(path.join(root, "notes-café.txt"), "utf8"), "Allentown 42°F\n");
+    assert.deepEqual(fs.readFileSync(path.join(root, "assets", "icon.png")), fakePng);
+    assert.deepEqual(fs.readFileSync(path.join(root, "target", "release", "weather.exe")), fakeExe);
+  } finally {
+    fs.rmSync(runDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test("collectWorkspaceZipFiles skips harness files when no work/ subdir exists and enforces caps", () => {
+  const runDir = mkTmpDir();
+  try {
+    writeFile(path.join(runDir, "cli.json"), "{}");
+    writeFile(path.join(runDir, "events.jsonl"), "{}\n");
+    writeFile(path.join(runDir, "prompt.txt"), "hi");
+    assert.equal(hasDownloadableWorkspace(runDir), false);
+
+    writeFile(path.join(runDir, "a.txt"), "aaa");
+    writeFile(path.join(runDir, "b.txt"), "bbb");
+    writeFile(path.join(runDir, "c.txt"), "ccc");
+
+    assert.equal(hasDownloadableWorkspace(runDir), true);
+    const capped = collectWorkspaceZipFiles(runDir, { maxFiles: 2 });
+    assert.equal(capped.files.length, 2);
+    assert.equal(capped.truncated, true);
+  } finally {
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts reports hasWorkspaceZip", async () => {
+  const tmpDir = mkTmpDir("pg-wzip-srv-");
+  const dbPath = path.join(tmpDir, "results.db");
+  const arenaRoot = path.join(tmpDir, "arena");
+  const port = 18870 + Math.floor(Math.random() * 500);
+
+  // Seed minimal SQLite DB with a completed V3 weather-app result + an empty result
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      openrouter_id TEXT UNIQUE,
+      display_name TEXT,
+      provider TEXT,
+      source TEXT DEFAULT 'openrouter',
+      tags TEXT DEFAULT '[]',
+      reasoning_level TEXT DEFAULT '',
+      archived INTEGER DEFAULT 0,
+      created INTEGER DEFAULT 0
+    );
+    CREATE TABLE results (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      model_id INTEGER,
+      model TEXT,
+      test_id TEXT,
+      test TEXT,
+      type TEXT,
+      status TEXT,
+      score TEXT,
+      scored INTEGER DEFAULT 0,
+      output TEXT,
+      notes TEXT,
+      rubric_json TEXT,
+      benchmark_version TEXT DEFAULT 'v3.0',
+      created INTEGER DEFAULT 0,
+      date TEXT DEFAULT '2026-12-22'
+    );
+  `);
+  db.prepare(`INSERT INTO models (id, openrouter_id, display_name, provider, reasoning_level, created) VALUES (9100054, 'anthropic/claude-opus-5.6', 'Claude Opus 5.6', 'anthropic', 'max', ?)`).run(Date.now());
+  db.prepare(`INSERT INTO results (id, model_id, model, test_id, test, type, status, output, benchmark_version, created) VALUES (9200901, 9100054, 'Claude Opus 5.6', 'weather-app', 'Windows Weather App & Widgets', 'html', 'complete', '<!doctype html><h1>Weather Preview</h1>', 'v3.0', ?)`).run(Date.now());
+  db.prepare(`INSERT INTO results (id, model_id, model, test_id, test, type, status, output, benchmark_version, created) VALUES (9200902, 9100054, 'Claude Opus 5.6', 'weather-app', 'Windows Weather App & Widgets', 'html', 'complete', '<!doctype html><h1>Empty</h1>', 'v3.0', ?)`).run(Date.now());
+  db.close();
+
+  const workDir = path.join(arenaRoot, "v3", "r9200901", "work");
+  writeFile(path.join(workDir, "index.html"), "<!doctype html><h1>Weather</h1>");
+  writeFile(path.join(workDir, "LaunchWeatherApp.bat"), "@echo off\r\necho Running Weather App\r\n");
+  writeFile(path.join(workDir, "widgets", "radar.py"), "print('radar')\n");
+  writeFile(path.join(workDir, ".env"), "SHOULD_NOT_BE_ZIPPED=1");
+
+  const proc = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      PG_PORT: String(port),
+      PG_DB_PATH: dbPath,
+      PG_ARENA_ROOT: arenaRoot,
+      PG_NO_OPEN: "1",
+      PG_PAUSE_QUEUE: "1",
+      PG_SYNC_DISABLED: "1"
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    // Wait for health
+    let ready = false;
+    for (let i = 0; i < 60; i++) {
+      try {
+        const res = await fetch(`${base}/api/health`);
+        if (res.ok) { ready = true; break; }
+      } catch {}
+      await new Promise(r => setTimeout(r, 150));
+    }
+    assert.equal(ready, true, "server failed to boot");
+
+    // 1. /artifacts reports hasWorkspaceZip: true for r9200901 and false for r9200902
+    const art1 = await (await fetch(`${base}/api/results/9200901/artifacts`)).json();
+    assert.equal(art1.hasWorkspaceZip, true);
+    assert.ok(Array.isArray(art1.files) && art1.files.length >= 3);
+
+    const art2 = await (await fetch(`${base}/api/results/9200902/artifacts`)).json();
+    assert.equal(art2.hasWorkspaceZip, false);
+
+    // 2. /workspace.zip serves real valid ZIP for r9200901
+    const zipRes = await fetch(`${base}/api/results/9200901/workspace.zip`);
+    assert.equal(zipRes.status, 200);
+    assert.equal(zipRes.headers.get("content-type"), "application/zip");
+    assert.match(zipRes.headers.get("content-disposition") || "", /attachment; filename="weather-app__.*__r9200901\.zip"/);
+    assert.equal(zipRes.headers.get("x-workspace-files"), "3");
+    assert.equal(zipRes.headers.get("x-workspace-truncated"), "0");
+
+    const buf = Buffer.from(await zipRes.arrayBuffer());
+    const zipFile = path.join(tmpDir, "dl.zip");
+    fs.writeFileSync(zipFile, buf);
+    const listed = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `import sys, zipfile, json
+with zipfile.ZipFile(sys.argv[1], 'r') as zf:
+    assert zf.testzip() is None
+    print(json.dumps(sorted(zf.namelist())))`,
+          zipFile
+        ],
+        { encoding: "utf8" }
+      ).trim()
+    );
+    assert.equal(listed.length, 3);
+    assert.ok(listed.some(n => n.endsWith("/LaunchWeatherApp.bat")));
+    assert.ok(listed.some(n => n.endsWith("/widgets/radar.py")));
+    assert.ok(!listed.some(n => n.includes(".env")));
+
+    // 3. /workspace.zip returns 404 when no workspace exists
+    const missingRes = await fetch(`${base}/api/results/9200902/workspace.zip`);
+    assert.equal(missingRes.status, 404);
+  } finally {
+    proc.kill();
+    await new Promise(r => setTimeout(r, 200));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
