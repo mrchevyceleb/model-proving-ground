@@ -1327,13 +1327,24 @@ test("listWorkspaceFiles skips temp, browser-cache, and build directories while 
     fs.writeFileSync(path.join(tmp, "index.html"), "<html></html>");
     fs.mkdirSync(path.join(tmp, "src"), { recursive: true });
     fs.writeFileSync(path.join(tmp, "src", "app.js"), "console.log(1);");
-    for (const noisy of ["target/debug", "node_modules/pkg", ".scratch", "Cache/Cache_Data", "GPUCache", "tmp-profile/Default"]) {
+    for (const noisy of [
+      "target/debug",
+      "node_modules/pkg",
+      ".scratch",
+      ".tmp/chrome-31120/OptimizationGuideModelsManifest",
+      "tools/.browser-profile/OptimizationGuideModelsManifest",
+      "chrome-99999/Default",
+      "Cache/Cache_Data",
+      "GPUCache",
+      "tmp-profile/Default"
+    ]) {
       const dir = path.join(tmp, noisy);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "junk.bin"), "x");
     }
     const files = listWorkspaceFiles(tmp).map((f) => f.path).sort();
     assert.deepEqual(files, ["index.html", "src/app.js"]);
+    assert.deepEqual(listWorkspaceFiles(path.join(tmp, "does-not-exist")), []);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

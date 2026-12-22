@@ -433,14 +433,16 @@ export function bundleWorkspace(dir, { inlineMedia = true } = {}){
 }
 
 const IGNORED_WORKSPACE_DIRS = new Set([
-  ".git", ".hg", ".svn", ".cache", ".scratch", ".godot", ".venv", ".playwright",
+  ".git", ".hg", ".svn", ".cache", ".scratch", ".tmp", ".temp", ".build",
+  ".godot", ".venv", ".playwright", ".browser-profile", ".chrome-profile",
   "__pycache__", "node_modules", "target",
   "Cache", "Code Cache", "GPUCache", "GrShaderCache", "GraphiteDawnCache",
-  "ShaderCache", "DawnGraphiteCache", "DawnWebGPUCache", "Crashpad",
-  "Service Worker", "Blob Storage", "IndexedDB", "Session Storage",
-  "Local Storage", "BrowserMetrics", "test-results", "playwright-report"
+  "ShaderCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "Crashpad",
+  "OptimizationGuideModelsManifest", "Service Worker", "Blob Storage",
+  "IndexedDB", "Session Storage", "Local Storage", "BrowserMetrics",
+  "test-results", "playwright-report"
 ]);
-const IGNORED_WORKSPACE_DIR_RE = /^(?:(?:tmp|temp)[-_.]?(?:profile|browser|chrome|chromium|pw|playwright|user[-_]?data)|(?:chrome|chromium|browser)[-_.]?(?:profile|cache|user[-_]?data))$/i;
+const IGNORED_WORKSPACE_DIR_RE = /^\.?(?:(?:tmp|temp)[-_.]?(?:profile|browser|chrome|chromium|pw|playwright|user[-_]?data)|(?:chrome|chromium|browser)[-_.]?(?:profile|cache|user[-_]?data|\d+))$/i;
 
 export function isIgnoredWorkspaceDir(name){
   const clean = String(name || "");
@@ -449,7 +451,13 @@ export function isIgnoredWorkspaceDir(name){
 
 export function listWorkspaceFiles(dir, base = dir){
   const out = [];
-  for(const entry of fs.readdirSync(dir, { withFileTypes:true })){
+  let entries;
+  try{
+    entries = fs.readdirSync(dir, { withFileTypes:true });
+  }catch{
+    return out;
+  }
+  for(const entry of entries){
     if(entry.isDirectory()){
       if(isIgnoredWorkspaceDir(entry.name)) continue;
       out.push(...listWorkspaceFiles(path.join(dir, entry.name), base));

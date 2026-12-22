@@ -21,7 +21,12 @@ export const WORKSPACE_ZIP_SKIP_DIRS = new Set([
   ".venv",
   "venv",
   ".scratch",
+  ".tmp",
+  ".temp",
+  ".build",
   ".cache",
+  ".browser-profile",
+  ".chrome-profile",
   "Cache",
   "Code Cache",
   "GPUCache",
@@ -30,11 +35,15 @@ export const WORKSPACE_ZIP_SKIP_DIRS = new Set([
   "DawnWebGPUCache",
   "GrShaderCache",
   "ShaderCache",
+  "OptimizationGuideModelsManifest",
   "Service Worker",
   "obj",
   ".vs",
   ".gradle"
 ]);
+
+const WORKSPACE_ZIP_SKIP_DIR_RE =
+  /^\.?(?:(?:tmp|temp)[-_.]?(?:profile|browser|chrome|chromium|pw|playwright|user[-_]?data)|(?:chrome|chromium|browser)[-_.]?(?:profile|cache|user[-_]?data|\d+))$/i;
 
 // Intermediate Rust build caches inside target/ (keeps compiled target/release/*.exe).
 const TARGET_SKIP_SUBDIRS = new Set(["incremental", "deps", "build", ".fingerprint", "examples"]);
@@ -182,7 +191,7 @@ export function collectWorkspaceZipFiles(
         continue;
       }
       if (stat.isDirectory()) {
-        if (WORKSPACE_ZIP_SKIP_DIRS.has(entry.name)) continue;
+        if (WORKSPACE_ZIP_SKIP_DIRS.has(entry.name) || WORKSPACE_ZIP_SKIP_DIR_RE.test(entry.name)) continue;
         if (insideTargetDir && TARGET_SKIP_SUBDIRS.has(entry.name)) continue;
         walk(realFull, depth + 1, insideTargetDir || entry.name === "target");
       } else if (stat.isFile()) {
