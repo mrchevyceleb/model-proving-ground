@@ -8,7 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import {
   buildWorkspaceZip,
   collectWorkspaceZipFiles,
-  hasDownloadableWorkspace
+  hasDownloadableWorkspace,
+  hasMultiFileWorkWebApp,
+  resolveWorkPlayFile
 } from "../workspace-zip.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -259,6 +261,55 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     // 3. /workspace.zip returns 404 when no workspace exists
     const missingRes = await fetch(`${base}/api/results/9200902/workspace.zip`);
     assert.equal(missingRes.status, 404);
+
+    // 4. Single-file HTML build stays on opaque srcdoc /play (hasMultiFileWebApp === false)
+    assert.equal(art1.hasMultiFileWebApp, false);
+    const singlePlay = await fetch(`${base}/api/results/9200901/play`, { redirect: "manual" });
+    assert.equal(singlePlay.status, 200);
+    assert.match(await singlePlay.text(), /<iframe/i);
+
+    // 5. Multi-file Godot/WASM build redirects /play -> /work-play/index.html with COOP/COEP
+    const godotWork = path.join(arenaRoot, "v3", "r9200903", "work");
+    const db2 = new DatabaseSync(dbPath);
+    db2.prepare(`INSERT INTO results (id, model_id, model, test_id, test, type, status, output, benchmark_version, created) VALUES (9200903, 9100054, 'Claude Opus 5.6', 'elden-ring', 'Elden Ring Boss Fight', 'html', 'complete', '<!doctype html><h1>Shell</h1>', 'v3.0', ?)`).run(Date.now());
+    db2.close();
+    writeFile(path.join(godotWork, "index.html"), "<!doctype html><script src='index.js'></script>");
+    writeFile(path.join(godotWork, "index.js"), "console.log('godot');");
+    writeFile(path.join(godotWork, "index.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+    writeFile(path.join(godotWork, "index.pck"), Buffer.from("GDPC"));
+    writeFile(path.join(godotWork, ".env"), "SECRET=1");
+
+    assert.equal(hasMultiFileWorkWebApp(path.join(arenaRoot, "v3", "r9200903")), true);
+    assert.equal(resolveWorkPlayFile(path.join(arenaRoot, "v3", "r9200903"), ".env").ok, false);
+    assert.equal(resolveWorkPlayFile(path.join(arenaRoot, "v3", "r9200903"), "../cli.json").ok, false);
+
+    const art3 = await (await fetch(`${base}/api/results/9200903/artifacts`)).json();
+    assert.equal(art3.hasMultiFileWebApp, true);
+
+    const playRedirect = await fetch(`${base}/api/results/9200903/play`, { redirect: "manual" });
+    assert.equal(playRedirect.status, 302);
+    assert.equal(playRedirect.headers.get("location"), "/api/results/9200903/work-play/index.html");
+
+    const wpHtml = await fetch(`${base}/api/results/9200903/work-play/index.html`);
+    assert.equal(wpHtml.status, 200);
+    assert.equal(wpHtml.headers.get("cross-origin-opener-policy"), "same-origin");
+    assert.equal(wpHtml.headers.get("cross-origin-embedder-policy"), "require-corp");
+    assert.match(wpHtml.headers.get("content-security-policy") || "", /wasm-unsafe-eval/);
+
+    const wpWasm = await fetch(`${base}/api/results/9200903/work-play/index.wasm`);
+    assert.equal(wpWasm.status, 200);
+    assert.equal(wpWasm.headers.get("content-type"), "application/wasm");
+
+    const wpPck = await fetch(`${base}/api/results/9200903/work-play/index.pck`);
+    assert.equal(wpPck.status, 200);
+    assert.equal(Buffer.from(await wpPck.arrayBuffer()).toString(), "GDPC");
+
+    const wpSecret = await fetch(`${base}/api/results/9200903/work-play/.env`);
+    assert.equal(wpSecret.status, 403);
+    const wpEscape = await fetch(`${base}/api/results/9200903/work-play/%2e%2e/cli.json`);
+    assert.ok(wpEscape.status === 403 || wpEscape.status === 404, `expected 403/404, got ${wpEscape.status}`);
+    const wpSlashEscape = await fetch(`${base}/api/results/9200903/work-play/sub%2f..%2f..%2fcli.json`);
+    assert.equal(wpSlashEscape.status, 403);
   } finally {
     proc.kill();
     await new Promise(r => setTimeout(r, 200));

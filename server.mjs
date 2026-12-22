@@ -23,7 +23,7 @@ import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
 import { readCybersecVisualizerHtml, resolveCybersecModule } from "./cybersec-adapter.mjs";
-import { buildWorkspaceZip, hasDownloadableWorkspace } from "./workspace-zip.mjs";
+import { buildWorkspaceZip, hasDownloadableWorkspace, hasMultiFileWorkWebApp, resolveWorkPlayFile } from "./workspace-zip.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
@@ -520,6 +520,39 @@ const ONESHOT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 
 const ONESHOT_RENDER_CSP=`default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
 // srcdoc inherits the wrapper's policy, so it has to allow what ONESHOT_CSP allows.
 const ONESHOT_PLAY_WRAPPER_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; style-src 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; frame-src *; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src *; base-uri 'none'`;
+// Multi-file WASM / Godot web exports served from /api/results/:id/work-play/*
+const WORK_PLAY_CSP=`default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'`;
+const WORK_PLAY_MIME={
+  ".html":"text/html; charset=utf-8",
+  ".htm":"text/html; charset=utf-8",
+  ".js":"application/javascript; charset=utf-8",
+  ".mjs":"application/javascript; charset=utf-8",
+  ".css":"text/css; charset=utf-8",
+  ".json":"application/json; charset=utf-8",
+  ".wasm":"application/wasm",
+  ".pck":"application/octet-stream",
+  ".data":"application/octet-stream",
+  ".bin":"application/octet-stream",
+  ".glb":"model/gltf-binary",
+  ".gltf":"model/gltf+json",
+  ".png":"image/png",
+  ".jpg":"image/jpeg",
+  ".jpeg":"image/jpeg",
+  ".webp":"image/webp",
+  ".gif":"image/gif",
+  ".svg":"image/svg+xml",
+  ".ico":"image/x-icon",
+  ".mp3":"audio/mpeg",
+  ".ogg":"audio/ogg",
+  ".wav":"audio/wav",
+  ".mp4":"video/mp4",
+  ".webm":"video/webm",
+  ".woff":"font/woff",
+  ".woff2":"font/woff2",
+  ".ttf":"font/ttf",
+  ".otf":"font/otf",
+  ".txt":"text/plain; charset=utf-8"
+};
 // Diagnostic hook (keep literally in sync with `hook` in tester.html injectSandbox).
 // On the standalone /play page it also renders a visible THREE \u2713/\u2717 status pill.
 const ARTIFACT_DIAG_HOOK=`<script id="__pg_hook">(function(){var SELF=(window.top===window.self);function sink(t,m){var s=String(m);try{parent.postMessage({__pgArtifactError:true,type:t,msg:s},'*')}catch(e){}try{console.warn('[artifact]['+t+'] '+s)}catch(e){}}function threeStatus(ok,extra){if(!SELF)return;var d=document.getElementById('__pg_diag');if(!d){d=document.createElement('div');d.id='__pg_diag';d.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;max-width:72vw;font:12px/1.4 system-ui,sans-serif;padding:9px 12px;border-radius:8px;pointer-events:none;white-space:pre-wrap;box-shadow:0 6px 24px rgba(0,0,0,.5)';(document.body||document.documentElement).appendChild(d);}if(ok){d.style.background='rgba(10,30,18,.95)';d.style.color='#9fffb6';d.style.border='1px solid rgba(120,255,160,.5)';d.textContent='THREE \u2713 loaded '+(extra||'');setTimeout(function(){if(d){d.style.transition='opacity .8s';d.style.opacity='0';setTimeout(function(){if(d&&d.parentNode)d.parentNode.removeChild(d)},900)}},3500);}else{d.style.background='rgba(30,12,16,.96)';d.style.color='#ffb4b4';d.style.border='1px solid rgba(255,120,120,.55)';d.textContent='THREE \u2717 '+(extra||'');}}window.addEventListener('error',function(e){var tg=e.target;if(tg&&tg.nodeType===1&&tg.tagName==='SCRIPT'&&tg.src){sink('script','External script failed to load: '+tg.src);return}sink('error',(e.message||'error')+' line '+(e.lineno||'?'))},true);window.addEventListener('unhandledrejection',function(e){sink('promise',(e.reason&&(e.reason.message||e.reason))||String(e.reason))});window.addEventListener('securitypolicyviolation',function(e){sink('csp','CSP '+e.violatedDirective+' blocked '+(e.blockedURI||'a resource')+(e.lineNumber?(' (line '+e.lineNumber+')'):''))});var ce=console.error;console.error=function(){sink('console',Array.prototype.join.call(arguments,' '));if(ce)return ce.apply(console,arguments)};window.addEventListener('load',function(){var tag=null,sc=document.scripts||[];for(var i=0;i<sc.length;i++){var u=(sc[i].src||'').toLowerCase();if(u.indexOf('three')>-1&&u.indexOf('.js')>-1){tag=sc[i].src;break}}if(!tag)return;if(typeof window.THREE==='undefined'){sink('threejs','THREE did not load. '+tag+' was blocked (ad/privacy blocker or CSP) or the network request failed; window.THREE is undefined.');threeStatus(false,'did not load. The Three.js script was blocked (ad/privacy blocker or CSP) or the request failed. Disable blockers for localhost and reload.')}else{threeStatus(true,'(r'+(window.THREE.REVISION||'?')+')')}});})();<\/script>`;
@@ -2192,7 +2225,12 @@ async function handleApi(req,res,url){
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const runDir=oneShotDir(row.id);
       const listing=listSafeArtifacts(runDir);
-      return sendJson(res,200,{ resultId:Number(row.id), hasWorkspaceZip:hasDownloadableWorkspace(runDir), ...listing });
+      return sendJson(res,200,{
+        resultId:Number(row.id),
+        hasWorkspaceZip:hasDownloadableWorkspace(runDir),
+        hasMultiFileWebApp:hasMultiFileWorkWebApp(runDir),
+        ...listing
+      });
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/workspace\.zip$/);
     if(match && req.method==="GET"){
@@ -2236,17 +2274,58 @@ async function handleApi(req,res,url){
       res.writeHead(range?206:200,{"Content-Type":"video/mp4","Content-Length":end-start+1,"Accept-Ranges":"bytes",...(range?{"Content-Range":`bytes ${start}-${end}/${size}`}:{}),"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
       return fs.createReadStream(file,{start,end}).pipe(res);
     }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/work-play(?:\/(.*))?$/);
+    if(match && (req.method==="GET" || req.method==="HEAD")){
+      const row=db.prepare("SELECT id,test_id,benchmark_version,created,type,status FROM results WHERE id=?").get(Number(match[1]));
+      if(!row) return sendJson(res,404,{ error:"result not found" });
+      const effectiveVersion=classifyResultVersion(row);
+      const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
+      if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
+      if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
+      if(match[2]===undefined){
+        res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html`, "Cache-Control":"no-store" });
+        return res.end();
+      }
+      const resolved=resolveWorkPlayFile(oneShotDir(row.id),match[2]);
+      if(!resolved.ok) return sendJson(res,resolved.status||404,{ error:resolved.status===403?"Blocked workspace path":"Workspace asset not found" });
+      const contentType=WORK_PLAY_MIME[resolved.ext]||"application/octet-stream";
+      const headers={
+        "Content-Type":contentType,
+        "Content-Length":resolved.size,
+        "Cache-Control":"no-store",
+        "X-Content-Type-Options":"nosniff",
+        "Referrer-Policy":"no-referrer",
+        "Cross-Origin-Opener-Policy":"same-origin",
+        "Cross-Origin-Embedder-Policy":"require-corp",
+        "Cross-Origin-Resource-Policy":"same-origin"
+      };
+      if(resolved.ext===".html" || resolved.ext===".htm"){
+        headers["Content-Security-Policy"]=WORK_PLAY_CSP;
+      }
+      if(req.method==="HEAD"){
+        res.writeHead(200,headers);
+        return res.end();
+      }
+      res.writeHead(200,headers);
+      return fs.createReadStream(resolved.fullPath).pipe(res);
+    }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/play$/);
     if(match && req.method==="GET"){
       // Full-tab player uses a trusted wrapper plus an opaque-origin sandboxed
-      // iframe. Pointer lock still works, but generated code cannot read studio
-      // localStorage/cookies or execute as the studio origin.
+      // iframe for single-file HTML builds, or serves the isolated multi-file
+      // work/ web export (e.g. Godot .wasm + .pck) with COOP/COEP headers.
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const effectiveVersion=classifyResultVersion(row);
       const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
-      if(row.status!=="complete" || !String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
+      if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
+      const runDir=oneShotDir(row.id);
+      if(hasMultiFileWorkWebApp(runDir)){
+        res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html`, "Cache-Control":"no-store" });
+        return res.end();
+      }
+      if(!String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
       const artifact=playableHtmlDocument(row.output,row.test_id);
       const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,{allowDownloads:Boolean(test.allowDownloads)});
       const body=Buffer.from(html,"utf8");

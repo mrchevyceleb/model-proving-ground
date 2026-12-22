@@ -141,8 +141,8 @@ export function collectWorkspaceZipFiles(
   {
     maxFiles = 2500,
     maxDepth = 10,
-    maxFileBytes = 100 * 1024 * 1024,
-    maxTotalBytes = 250 * 1024 * 1024
+    maxFileBytes = 250 * 1024 * 1024,
+    maxTotalBytes = 400 * 1024 * 1024
   } = {}
 ) {
   const resolved = resolveWorkspaceRoot(runDir);
@@ -342,3 +342,94 @@ export function buildWorkspaceZip(
     buffer
   };
 }
+
+const MULTI_FILE_WEB_RUNTIME_EXTS = new Set([".wasm", ".pck"]);
+
+/**
+ * Returns true when `<runDir>/work/index.html` exists alongside external
+ * WebAssembly / Godot `.pck` runtime files that cannot be served inside a
+ * single-file opaque `srcdoc` iframe (`connect-src 'none'`).
+ */
+export function hasMultiFileWorkWebApp(runDir) {
+  const resolved = resolveWorkspaceRoot(runDir);
+  if (!resolved.exists || !resolved.isWorkSubdir || !resolved.rootDir) return false;
+  const workDir = resolved.rootDir;
+  const indexPath = path.join(workDir, "index.html");
+  try {
+    const realIndex = fs.realpathSync(indexPath);
+    if (!isPathInside(workDir, realIndex) || !fs.statSync(realIndex).isFile()) return false;
+  } catch {
+    return false;
+  }
+  const scanDir = (dir, depth) => {
+    if (depth > 2) return false;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || WORKSPACE_ZIP_SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isFile()) {
+        if (MULTI_FILE_WEB_RUNTIME_EXTS.has(path.extname(entry.name).toLowerCase())) return true;
+      } else if (entry.isDirectory() && depth < 2) {
+        if (scanDir(full, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  return scanDir(workDir, 0);
+}
+
+/**
+ * Resolves a URL subpath inside `<runDir>/work/` for the multi-file web player,
+ * blocking traversal, symlinks outside `work/`, dotfiles, caches, and secrets.
+ */
+export function resolveWorkPlayFile(runDir, rawSubpath = "") {
+  const resolved = resolveWorkspaceRoot(runDir);
+  if (!resolved.exists || !resolved.isWorkSubdir || !resolved.rootDir) {
+    return { ok: false, status: 404 };
+  }
+  const workDir = resolved.rootDir;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(String(rawSubpath || ""));
+  } catch {
+    return { ok: false, status: 400 };
+  }
+  if (decoded.includes("\0") || decoded.includes("\\")) {
+    return { ok: false, status: 400 };
+  }
+  const cleanRel = decoded.replace(/^\/+/, "") || "index.html";
+  const segments = cleanRel.split("/").filter(Boolean);
+  if (!segments.length) segments.push("index.html");
+  for (const seg of segments) {
+    if (seg === "." || seg === ".." || seg.startsWith(".") || WORKSPACE_ZIP_SKIP_DIRS.has(seg)) {
+      return { ok: false, status: 403 };
+    }
+    if (WORKSPACE_SECRET_NAME_RE.test(seg)) {
+      return { ok: false, status: 403 };
+    }
+  }
+  const candidate = path.join(workDir, ...segments);
+  if (!isPathInside(workDir, candidate)) {
+    return { ok: false, status: 403 };
+  }
+  try {
+    const realTarget = fs.realpathSync(candidate);
+    if (!isPathInside(workDir, realTarget)) return { ok: false, status: 403 };
+    const st = fs.statSync(realTarget);
+    if (!st.isFile()) return { ok: false, status: 404 };
+    return {
+      ok: true,
+      fullPath: realTarget,
+      ext: path.extname(realTarget).toLowerCase(),
+      size: st.size
+    };
+  } catch {
+    return { ok: false, status: 404 };
+  }
+}
+
