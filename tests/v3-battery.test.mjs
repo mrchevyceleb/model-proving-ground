@@ -67,8 +67,8 @@ const EXPECTED_V3_PROMPTS = {
     "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real.",
   "banana-drama":
     "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple.",
-  "rust-ide":
-    "create a fullagent-0driven ade/ide from scratch in rust with a webUI accessible via browser, it has to have full feature parity and be complete out of the box with openai's codex and t3 code with slick UI that's very customizable with different animated backgrounds, color schemes, fonts, and surprises that would make ANY developer instantly switch to using this for their day to day. Include one easter egg that will shock developers by how incredibly unique and useful it is",
+  "weather-app":
+    "make an incredible Windows desktop weather app, like Dark Sky reborn, with live animated radar, flowing wind maps, dynamic skies, and real weather data so slick you'd delete every other weather app and use this every day. Include a bunch of different widget styles you can actually pin straight onto your Windows desktop, plus one unexpected feature nobody has ever put in a weather app before.",
   "banana-coffee":
     "Make a website for a brand-new coffee shop in Syracuse, New York, called banana coffee. The hero should be a fully built out 3JS full motion graphic animation of coffee being picked from among banana plants in Africa, and being made with care all the way to your cup! It should immediately make anyone who loves great coffee to love what they see so much they race to go visit and get a cup! This should be a fully built out and designed, modern, slick site with animated elements, and one special website feature you would never expect!",
   "drone-nyc":
@@ -208,7 +208,7 @@ test("V3 battery exports 10 tests in order with exact verbatim prompts and balan
     "universe-video",
     "banana-drama",
     "drone-nyc",
-    "rust-ide",
+    "weather-app",
     "elden-ring",
     "cybertruck",
     "banana-coffee",
@@ -229,7 +229,7 @@ test("V3 battery exports 10 tests in order with exact verbatim prompts and balan
   // Explicitly confirm key typos were preserved verbatim
   assert.ok(V3_TEST_BY_ID["elden-ring"].prompt.includes("scenary"));
   assert.ok(V3_TEST_BY_ID["cybertruck"].prompt.includes("acces"));
-  assert.ok(V3_TEST_BY_ID["rust-ide"].prompt.includes("fullagent-0driven"));
+  assert.ok(V3_TEST_BY_ID["weather-app"].prompt.includes("Windows desktop"));
   assert.ok(V3_TEST_BY_ID["nba-2k"].prompt.includes("dongle.you have access to blender and eleven labs."));
   assert.ok(V3_TEST_BY_ID["collab-chat"].videoAddendum.includes("at home likely"));
 
@@ -277,7 +277,7 @@ test("V3 battery exports 10 tests in order with exact verbatim prompts and balan
       oneshotId
     );
   }
-  for (const shellOnlyId of ["cybertruck", "rust-ide"]) {
+  for (const shellOnlyId of ["cybertruck", "weather-app"]) {
     const bp = buildPromptBlueprint(shellOnlyId, "v3.0");
     const toolNames = bp.tools.map((t) => t.function.name);
     assert.ok(toolNames.includes("run_command"), `${shellOnlyId} should include run_command`);
@@ -418,7 +418,7 @@ test("version helpers and classifyResultVersion prevent pre-rename V2 rows from 
   // V3-only test row
   const v3OnlyRow = {
     benchmark_version: "v3.0",
-    test_id: "rust-ide",
+    test_id: "weather-app",
     created: V3_LAUNCH_EPOCH_MS + 60_000,
     rubric_json: JSON.stringify({ battery: "v3.0" })
   };
@@ -915,7 +915,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   // 4) POST /api/jobs validates benchmarkVersion and battery test IDs
   const v3Job = await req("/api/jobs", {
     method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["rust-ide"], benchmarkVersion: "v3.0" })
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["weather-app"], benchmarkVersion: "v3.0" })
   });
   assert.equal(v3Job.res.status, 202);
   const v3AfterJob = await req("/api/results?version=v3.0");
@@ -931,7 +931,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
 
   const crossBatteryV2 = await req("/api/jobs", {
     method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["rust-ide"], benchmarkVersion: "v2.0" })
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["weather-app"], benchmarkVersion: "v2.0" })
   });
   assert.equal(crossBatteryV2.res.status, 400);
 
@@ -987,13 +987,13 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   assert.equal(expV3.res.status, 200);
   assert.equal(expV3.body.version, "v3.0");
   assert.equal(expV3.body.results.length, 3);
-  assert.ok(expV3.body.results.every((r) => ["elden-ring", "rust-ide", "cybersec-2026"].includes(r.test_id)));
+  assert.ok(expV3.body.results.every((r) => ["elden-ring", "weather-app", "cybersec-2026"].includes(r.test_id)));
 
   const expV2 = await req("/api/export/json?version=v2.0");
   assert.equal(expV2.res.status, 200);
   assert.equal(expV2.body.version, "v2.0");
   assert.equal(expV2.body.results.length, 9);
-  assert.equal(expV2.body.results.some((r) => r.test_id === "rust-ide" || r.test_id === "cybersec-2026"), false);
+  assert.equal(expV2.body.results.some((r) => r.test_id === "weather-app" || r.test_id === "cybersec-2026"), false);
 
   const csvV3 = await req("/api/export/csv?version=v3.0");
   assert.equal(csvV3.res.status, 200);
@@ -1128,7 +1128,7 @@ test("queue battery isolation: unpaused V3 server never requeues V2 jobs or inte
   // Synced live V2 result from another machine with no local job_items row.
   seed.prepare("INSERT INTO results(id,model,test,date,type,output,created,test_id,model_id,status,batch_id,benchmark_version,rubric_json) VALUES(102,'Test M1','Site Remake','2026-12-21','html','',?,'site-remake',1,'running','v2-remote','v2.0','{\"battery\":\"v2.0\"}')").run(now);
   // Synced live V3 result from another machine whose batch_id is not in local jobs.
-  seed.prepare("INSERT INTO results(id,model,test,date,type,output,created,test_id,model_id,status,batch_id,benchmark_version,rubric_json) VALUES(103,'Test M1','Rust IDE','2026-12-21','html','',?,'rust-ide',1,'running','v3-remote','v3.0','{\"battery\":\"v3.0\"}')").run(now);
+  seed.prepare("INSERT INTO results(id,model,test,date,type,output,created,test_id,model_id,status,batch_id,benchmark_version,rubric_json) VALUES(103,'Test M1','Weather','2026-12-21','html','',?,'weather-app',1,'running','v3-remote','v3.0','{\"battery\":\"v3.0\"}')").run(now);
   seed.close();
 
   const port = 19000 + Math.floor(Math.random() * 900);

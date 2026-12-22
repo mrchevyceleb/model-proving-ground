@@ -13,7 +13,7 @@ import {
 import { detectTools, scrubChildEnv, redactSecretValues } from "./tool-discovery.mjs";
 
 const IS_WIN = process.platform === "win32";
-const SHELL_CAPABILITIES = new Set(["shell", "blender", "godot", "rust", "hyperframes"]);
+const SHELL_CAPABILITIES = new Set(["shell", "desktop", "blender", "godot", "rust", "hyperframes"]);
 const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 600_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -241,6 +241,10 @@ export function buildV3ToolingSystemPrompt(test, detectedTools) {
   if (test?.render === "hyperframes" || test?.outputType === "video") {
     lines.push(
       "- Write a complete HyperFrames composition rooted at index.html (with any generated .mp3 tracks, Blender renders, textures, or scripts saved inside your workspace and referenced by relative path)."
+    );
+  } else if (caps.has("desktop")) {
+    lines.push(
+      "- Build a real, runnable Windows desktop application with real pinnable Windows desktop widgets inside your workspace (with a clear one-click launcher script or built executable at the workspace root), AND include an interactive index.html preview or launcher at the workspace root so the studio inspector can preview it immediately."
     );
   } else if (caps.has("rust")) {
     lines.push(

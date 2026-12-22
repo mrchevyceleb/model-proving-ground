@@ -24,6 +24,7 @@ export const TEST_WEIGHTS = {
   "pengi-trailer": 1,
   "collab-chat": 1,
   "rust-ide": 1,
+  "weather-app": 1,
   "banana-coffee": 1,
   "universe-video": 1,
   "cybersec-2026": 1
@@ -440,28 +441,28 @@ export const V3_TESTS = [
   },
   {
     ...tooling,
-    id: "rust-ide",
+    id: "weather-app",
     order: 5,
-    name: "Rust Agent ADE/IDE",
-    shortName: "Rust IDE",
-    icon: "⚙",
-    accent: "#f97316",
-    capabilities: ["shell", "rust"],
-    measures: "Systems engineering in Rust, browser-served agentic ADE/IDE architecture, theme/motion customization, developer UX & surprise factor",
-    description: "An agent-driven ADE/IDE built from scratch in Rust with a customizable browser webUI, Codex/T3-level workflow parity, and a jaw-dropping developer easter egg.",
+    name: "Windows Weather App & Widgets",
+    shortName: "Weather",
+    icon: "⛅",
+    accent: "#38bdf8",
+    capabilities: ["shell", "desktop"],
+    measures: "Windows desktop application architecture, real weather data, live animated radar/wind/sky graphics, pinnable Windows desktop widgets, daily-driver UX & surprise factor",
+    description: "A flagship Dark Sky-inspired Windows desktop weather app with live animated radar, flowing wind maps, dynamic skies, real weather data, pinnable Windows desktop widgets, and an unexpected feature.",
     checks: yesNo(
-      "Real Rust codebase compiles cleanly (or ships verified Rust backend + working browser webUI)",
-      "Delivers cohesive agent-driven coding workflow (multi-thread sessions, diffs, files, terminal/tools)",
-      "WebUI is genuinely customizable with switchable animated backgrounds, color schemes and fonts",
-      "Fast, responsive layout with real editor/diff/agent ergonomics ready for daily development",
-      "Includes a genuinely shocking, clever and actually useful developer easter egg"
+      "Builds and launches cleanly as a real Windows desktop app",
+      "Live weather data, animated radar, wind map and dynamic sky all work smoothly and feel alive",
+      "Lets you actually pin multiple distinct widget styles straight onto the Windows desktop",
+      "Switching cities and scanning hourly/weekly forecasts feels clean, fast and flagship",
+      "Includes a genuinely unexpected, useful feature that makes you want to use it every day"
     ),
     qualityBands: craftBands(
-      "Toy static mockup or fails to build/run.",
-      "Working Rust web IDE shell, but basic features or generic styling.",
-      "Ridiculously slick daily-driver ADE/IDE with real Rust muscle and an unforgettable easter egg."
+      "Fails to launch, fake static mockups, or no working Windows desktop widgets.",
+      "Working desktop weather app with basic widgets, but generic look or clunky radar/UI.",
+      "True daily-driver Dark Sky successor with killer Windows desktop widgets and a jaw-dropping surprise feature."
     ),
-    prompt: "create a fullagent-0driven ade/ide from scratch in rust with a webUI accessible via browser, it has to have full feature parity and be complete out of the box with openai's codex and t3 code with slick UI that's very customizable with different animated backgrounds, color schemes, fonts, and surprises that would make ANY developer instantly switch to using this for their day to day. Include one easter egg that will shock developers by how incredibly unique and useful it is"
+    prompt: "make an incredible Windows desktop weather app, like Dark Sky reborn, with live animated radar, flowing wind maps, dynamic skies, and real weather data so slick you'd delete every other weather app and use this every day. Include a bunch of different widget styles you can actually pin straight onto your Windows desktop, plus one unexpected feature nobody has ever put in a weather app before."
   },
   {
     ...tooling,
@@ -818,7 +819,7 @@ export function resultBelongsToBattery(row, version = BENCHMARK_VERSION) {
   return false;
 }
 
-const SHELL_CAPABILITIES = new Set(["shell", "blender", "godot", "rust", "hyperframes"]);
+const SHELL_CAPABILITIES = new Set(["shell", "desktop", "blender", "godot", "rust", "hyperframes"]);
 
 /**
  * Returns the EXACT messages + request params the LLM receives for a test.
