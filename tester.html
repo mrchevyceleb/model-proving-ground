@@ -1452,7 +1452,7 @@ function usageChip(resultOrResults,{compact=true}={}){
 }
 const api=async(path,options={})=>{const response=await fetch(path,{headers:{"Content-Type":"application/json",...(options.headers||{})},...options});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);return data};
 function toast(message){const element=$("toast");element.textContent=message;element.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>element.classList.remove("show"),2200)}
-function testById(id){return state.config?.tests.find(test=>test.id===id)}
+function testById(id){return state.config?.tests.find(test=>test.id===id)||(state.config?.extraTests||[]).find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
 function resultsFor(modelId,testId){return state.results.filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId&&resultMatchesActiveBattery(result))}
 // Rank so empty cancelled/failed re-runs never hide a real completed artifact.
@@ -1969,7 +1969,7 @@ async function switchBattery(version){
     artifactListCache.clear();
     const categories=new Set(["all",...(state.config.tests||[]).map(t=>t.category.toLowerCase())]);
     if(!categories.has(state.filter)) state.filter="all";
-    if(!(state.config.tests||[]).some(t=>t.id===state.compareTestId)){
+    if(![...(state.config.tests||[]),...(state.config.extraTests||[])].some(t=>t.id===state.compareTestId)){
       state.compareTestId=state.config.tests?.[0]?.id||"elden-ring";
     }
     const cv=$("compareView");if(cv) delete cv.dataset.fp;
@@ -2460,6 +2460,7 @@ function renderWorkbench(){
   }
   const stats=modelStats(model.id),activeJob=state.jobs.find(job=>(job.status==="running"||job.status==="queued"||job.status==="cancelling")&&job.items.some(item=>Number(item.modelId)===Number(model.id)&&(item.status==="running"||item.status==="queued")));
   const tests=state.config.tests.filter(test=>state.filter==="all"||test.category.toLowerCase()===state.filter);
+  const extraTests=(state.config.extraTests||[]).filter(test=>state.filter==="all"||test.category.toLowerCase()===state.filter);
   const priorResults=hasPriorBatteryResults(model.id);
   const catchupIds=needsSeasonCatchup(model.id);
   const runIds=(catchupIds&&catchupIds.length&&catchupIds.length<state.config.tests.length)?catchupIds:null;
@@ -2526,7 +2527,8 @@ function renderWorkbench(){
       </article>
     </div>
     <div class="suite-bar"><div><h3>${state.config.tests.length} capability tests ${batteryBadgeHtml()}<span class="suite-bar-sub">Fixed ${escapeHtml(batteryShortLabel())} battery, 0 to 100 per test</span></h3></div><div class="right" role="group" aria-label="Filter tests">${["all",...new Set(state.config.tests.map(test=>test.category.toLowerCase()))].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
-    <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>`;
+    <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>
+    ${extraTests.length?`<div class="suite-bar" style="margin-top:26px"><div><h3>${extraTests.length} bonus head-to-head test${extraTests.length===1?"":"s"}<span class="suite-bar-sub">Optional contender${extraTests.length===1?"":"s"} · excluded from the ${state.config.tests.length}-test official ${escapeHtml(batteryShortLabel())} score</span></h3></div></div><div class="test-grid">${extraTests.map(test=>renderTestCard(model,test)).join("")}</div>`:""}`;
   bindCommon(root);
   root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{
     if(model.source==="manual"){openDocumentResult();return}
@@ -2763,7 +2765,7 @@ function renderCompare(){
   root.innerHTML=`<div class="compare-header"><div><h2>Same prompt, ${models.length} models ${batteryBadgeHtml()}</h2></div><p>Scores show where each model landed in ${escapeHtml(seasonLabel())}. Switch between Focus, 2-Up, and 2×2 Grid so every viewport stays crisp on camera.</p></div>
     <div class="compare-models">${models.map(model=>`<div class="compare-chip" style="--chip-color:${escapeHtml(model.color)}"><i></i>${escapeHtml(model.display_name)}${thinkingBadge(modelReasoningLevel(model),{compact:true})}<button data-remove-compare="${model.id}" aria-label="Remove ${escapeHtml(model.display_name)}">×</button></div>`).join("")}<button type="button" class="compare-clear" data-clear-compare title="Clear the whole comparison set">Clear all</button></div>
     <div class="compare-overview"><article class="surface radar-card"><h3>Capability shape</h3><div class="radar-wrap">${renderRadar(models)}</div></article><article class="surface matrix-card"><h3>Score matrix</h3>${renderScoreMatrix(models)}</article></div>
-    <article class="surface compare-output" id="compareOutputCard"><div class="compare-output-head"><h3>Artifact wall</h3><div class="compare-layout-switch" id="compareLayoutSwitch" role="group" aria-label="Artifact viewport layout"></div><select class="select-control" id="compareTestSelect">${state.config.tests.map(test=>`<option value="${test.id}" ${test.id===state.compareTestId?"selected":""}>${String(test.order).padStart(2,"0")} · ${escapeHtml(test.name)}</option>`).join("")}</select></div><div class="compare-focus-bar" id="compareFocusBar" hidden></div><div class="output-columns" id="outputColumns"></div></article>`;
+    <article class="surface compare-output" id="compareOutputCard"><div class="compare-output-head"><h3>Artifact wall</h3><div class="compare-layout-switch" id="compareLayoutSwitch" role="group" aria-label="Artifact viewport layout"></div><select class="select-control" id="compareTestSelect">${state.config.tests.map(test=>`<option value="${test.id}" ${test.id===state.compareTestId?"selected":""}>${String(test.order).padStart(2,"0")} · ${escapeHtml(test.name)}</option>`).join("")}${(state.config.extraTests||[]).length?`<optgroup label="Bonus head-to-head">${state.config.extraTests.map(test=>`<option value="${test.id}" ${test.id===state.compareTestId?"selected":""}>Bonus · ${escapeHtml(test.name)}</option>`).join("")}</optgroup>`:""}</select></div><div class="compare-focus-bar" id="compareFocusBar" hidden></div><div class="output-columns" id="outputColumns"></div></article>`;
   root.querySelectorAll("[data-remove-compare]").forEach(button=>button.addEventListener("click",()=>toggleCompare(Number(button.dataset.removeCompare))));
   root.querySelector("[data-clear-compare]")?.addEventListener("click",clearCompare);
   $("compareTestSelect").addEventListener("change",event=>{
@@ -3990,7 +3992,7 @@ function openDocumentResult(prefillTestId){
   const model=activeModel();
   if(!model){toast("Select a model first");return}
   $("manualResultTitle").textContent=`Document a result · ${batteryShortLabel()}`;
-  $("manualResultTest").innerHTML=state.config.tests.map(test=>`<option value="${test.id}">${String(test.order).padStart(2,"0")} · ${escapeHtml(test.name)} (${escapeHtml(test.tier)})</option>`).join("");
+  $("manualResultTest").innerHTML=state.config.tests.map(test=>`<option value="${test.id}">${String(test.order).padStart(2,"0")} · ${escapeHtml(test.name)} (${escapeHtml(test.tier)})</option>`).join("")+((state.config.extraTests||[]).length?`<optgroup label="Bonus head-to-head">${state.config.extraTests.map(test=>`<option value="${test.id}">Bonus · ${escapeHtml(test.name)} (${escapeHtml(test.tier)})</option>`).join("")}</optgroup>`:"");
   if(prefillTestId)$("manualResultTest").value=prefillTestId;
   else{const unscored=state.config.tests.find(test=>!latestResult(model.id,test.id));$("manualResultTest").value=unscored?unscored.id:state.config.tests[0].id;}
   $("manualResultOutput").value="";$("manualResultCost").value="";$("manualResultDuration").value="";$("manualResultNotes").value="";
@@ -4117,7 +4119,7 @@ async function init(){
     const savedView=localStorage.getItem("pg_view");if(["workbench","compare","leaderboard"].includes(savedView))state.view=savedView;
     state.activeModelId=Number(localStorage.getItem("pg_active_model"))||null;
     try{state.compareIds=JSON.parse(localStorage.getItem("pg_compare")||"[]").map(Number)}catch{}
-    if(!(state.config.tests||[]).some(t=>t.id===state.compareTestId)){
+    if(![...(state.config.tests||[]),...(state.config.extraTests||[])].some(t=>t.id===state.compareTestId)){
       state.compareTestId=state.config.tests?.[0]?.id||"elden-ring";
     }
     await Promise.all([

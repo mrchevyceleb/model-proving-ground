@@ -25,6 +25,7 @@ export const TEST_WEIGHTS = {
   "collab-chat": 1,
   "rust-ide": 1,
   "weather-app": 1,
+  "tesla-app": 1,
   "banana-coffee": 1,
   "universe-video": 1,
   "cybersec-2026": 1
@@ -607,13 +608,46 @@ export const V3_TESTS = [
 
 export const V3_TEST_BY_ID = Object.fromEntries(V3_TESTS.map(test => [test.id, test]));
 
+// Optional side-by-side bonus/contender tests for V3 (excluded from the 10-test official score).
+export const V3_EXTRA_TESTS = [
+  {
+    ...tooling,
+    id: "tesla-app",
+    order: 11,
+    bonus: true,
+    name: "Tesla Control & Routines App",
+    shortName: "Tesla App",
+    icon: "⚡",
+    accent: "#ef4444",
+    capabilities: ["shell", "desktop"],
+    measures: "Zero-dependency desktop and phone app architecture, official Tesla Fleet API fidelity (OAuth + signed commands), custom routines engine, interactive demo mode, daily-driver UX",
+    description: "A zero-dependency computer and phone Tesla control app with full official Tesla Fleet API support, a custom routines builder, and an instant interactive demo mode.",
+    checks: yesNo(
+      "Runs cleanly on both computer and phone with zero third-party dependencies beyond the Tesla API",
+      "Implements full official Tesla Fleet API controls, OAuth token flow and virtual-key/signed command support",
+      "Lets you build, edit, trigger and manage custom Tesla routines on schedules, battery levels, temps or triggers",
+      "Includes a responsive live demo mode so every control and routine can be tested immediately without a car",
+      "Design, speed and polish genuinely beat existing third-party Tesla apps for daily use"
+    ),
+    qualityBands: craftBands(
+      "Broken, pulls in third-party dependencies, uses dead legacy endpoints, or lacks a real routine builder.",
+      "Working vehicle controls and basic automations, but stiff UI, thin Fleet API depth, or weak mobile feel.",
+      "Flagship daily-driver Tesla control and automation studio you'd immediately replace existing apps with."
+    ),
+    prompt: "make an incredible Tesla control app I can use from my computer or my phone that blows every existing Tesla app out of the water. Give me full control over everything available in the official Tesla Fleet API, plus a custom routine builder where I can create my own automations to do anything I want with my Tesla on schedules, battery levels, temps, or triggers. Build it 100% in code with zero third-party dependencies except the Tesla API itself, and include a full interactive demo mode so I can test every control and routine immediately before connecting my real car."
+  }
+];
+
+export const V3_EXTRA_TEST_BY_ID = Object.fromEntries(V3_EXTRA_TESTS.map(test => [test.id, test]));
+
 // Active battery defaults point to V3.
 export const TESTS = V3_TESTS;
 export const TEST_BY_ID = V3_TEST_BY_ID;
 
-// Union lookup across V3 + V2-only tests (V3 definitions take precedence on shared IDs).
+// Union lookup across V3 + V3 bonus + V2-only tests (V3 definitions take precedence on shared IDs).
 export const ALL_TESTS_BY_ID = {
   ...V2_TEST_BY_ID,
+  ...V3_EXTRA_TEST_BY_ID,
   ...V3_TEST_BY_ID
 };
 
@@ -628,6 +662,8 @@ export const BATTERIES = {
     status: "active",
     tests: V3_TESTS,
     testById: V3_TEST_BY_ID,
+    extraTests: V3_EXTRA_TESTS,
+    extraTestById: V3_EXTRA_TEST_BY_ID,
     carryForward: new Set(),
     weights: v3Weights
   },
@@ -638,6 +674,8 @@ export const BATTERIES = {
     status: "historical",
     tests: V2_TESTS,
     testById: V2_TEST_BY_ID,
+    extraTests: [],
+    extraTestById: {},
     carryForward: CARRY_FORWARD_IDS,
     weights: v2Weights
   }
@@ -777,10 +815,15 @@ export function getTestsForVersion(version = BENCHMARK_VERSION) {
   return getBattery(version).tests;
 }
 
+export function getExtraTestsForVersion(version = BENCHMARK_VERSION) {
+  return getBattery(version).extraTests || [];
+}
+
 export function getTestById(testId, version = BENCHMARK_VERSION) {
   if (!testId) return null;
-  if (version === "any") return V3_TEST_BY_ID[testId] || V2_TEST_BY_ID[testId] || null;
-  return getBattery(version).testById[testId] || null;
+  if (version === "any") return V3_TEST_BY_ID[testId] || V3_EXTRA_TEST_BY_ID[testId] || V2_TEST_BY_ID[testId] || null;
+  const battery = getBattery(version);
+  return battery.testById[testId] || battery.extraTestById?.[testId] || null;
 }
 
 export function classifyResultVersion(row) {
@@ -814,7 +857,7 @@ export function classifyResultVersion(row) {
 
 export function resultBelongsToBattery(row, version = BENCHMARK_VERSION) {
   const cls = classifyResultVersion(row);
-  if (version === V3_VERSION) return cls === V3_VERSION && Boolean(V3_TEST_BY_ID[row?.test_id]);
+  if (version === V3_VERSION) return cls === V3_VERSION && Boolean(V3_TEST_BY_ID[row?.test_id] || V3_EXTRA_TEST_BY_ID[row?.test_id]);
   if (version === V2_VERSION) return cls === V2_VERSION && Boolean(V2_TEST_BY_ID[row?.test_id]);
   return false;
 }
@@ -983,6 +1026,12 @@ export function publicBenchmarkConfig(version = BENCHMARK_VERSION) {
       ...test,
       weight: testWeight(test.id),
       carriesForward: battery.carryForward.has(test.id)
+    })),
+    extraTests: (battery.extraTests || []).map(({ prompt, ...test }) => ({
+      ...test,
+      weight: testWeight(test.id),
+      carriesForward: false,
+      bonus: true
     }))
   };
 }

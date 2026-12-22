@@ -12,7 +12,7 @@ import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   BENCHMARK_VERSION, V2_VERSION, V3_VERSION, BATTERIES, TESTS, TEST_BY_ID, ALL_TESTS_BY_ID,
-  isValidVersion, normalizeVersion, getBattery, getTestsForVersion, getTestById,
+  isValidVersion, normalizeVersion, getBattery, getTestsForVersion, getExtraTestsForVersion, getTestById,
   classifyResultVersion, resultBelongsToBattery, publicBenchmarkConfig,
   buildPromptBlueprint, defaultRuns, testWeight
 } from "./benchmark-config.mjs";
@@ -1814,7 +1814,7 @@ async function handleApi(req,res,url){
       // LLM receives for each test, rebuilt from the same source of truth the
       // runners (agent-runner.mjs and oneshot-cli.mjs) use.
       const blueprints = {};
-      for(const test of getTestsForVersion(ver.version)){
+      for(const test of [...getTestsForVersion(ver.version), ...getExtraTestsForVersion(ver.version)]){
         blueprints[test.id] = buildPromptBlueprint(test.id, ver.version);
       }
       return sendJson(res,200,{ version:ver.version, tests:blueprints });
@@ -2105,9 +2105,9 @@ async function handleApi(req,res,url){
         if(!isValidVersion(v)) return sendJson(res,400,{ error:`Unknown benchmark version "${v}". Use ${V3_VERSION} or ${V2_VERSION}.` });
         version=v;
       }else{
-        const v3ById=getBattery(V3_VERSION).testById;
+        const v3Battery=getBattery(V3_VERSION);
         const v2ById=getBattery(V2_VERSION).testById;
-        if(v3ById[testId]) version=BENCHMARK_VERSION;
+        if(v3Battery.testById[testId] || v3Battery.extraTestById?.[testId]) version=BENCHMARK_VERSION;
         else if(v2ById[testId]) version=V2_VERSION;
         else version=BENCHMARK_VERSION;
       }
@@ -2390,7 +2390,7 @@ async function handleApi(req,res,url){
       const missingProviders=[...new Map(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&!prov.key).map(prov=>[prov.id,prov])).values()];
       if(missingProviders.length) return sendJson(res,503,{ error:missingKeyMessage(missingProviders) });
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : battery.tests.map(test=>test.id);
-      const tests=requested.map(id=>battery.testById[id]).filter(Boolean);
+      const tests=requested.map(id=>battery.testById[id]||battery.extraTestById?.[id]).filter(Boolean);
       if(!tests.length || tests.length!==requested.length) return sendJson(res,400,{ error:"Select valid benchmark tests" });
       // One run per test, always. buildRuns in the request body is ignored.
       const reasoningOverride=body.reasoningLevel===undefined?undefined:body.reasoningLevel;

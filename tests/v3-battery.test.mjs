@@ -16,6 +16,8 @@ import {
   V2_TEST_BY_ID,
   V3_TESTS,
   V3_TEST_BY_ID,
+  V3_EXTRA_TESTS,
+  V3_EXTRA_TEST_BY_ID,
   TESTS,
   TEST_BY_ID,
   ALL_TESTS_BY_ID,
@@ -34,6 +36,7 @@ import {
   normalizeVersion,
   getBattery,
   getTestsForVersion,
+  getExtraTestsForVersion,
   getTestById,
   classifyResultVersion,
   resultBelongsToBattery,
@@ -860,7 +863,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
 
   const promptsV3 = await req("/api/tests/prompts?version=v3.0");
   assert.equal(promptsV3.res.status, 200);
-  assert.equal(Object.keys(promptsV3.body.tests).length, 10);
+  assert.equal(Object.keys(promptsV3.body.tests).length, V3_TESTS.length + V3_EXTRA_TESTS.length);
 
   const promptsV2 = await req("/api/tests/prompts?version=v2.0");
   assert.equal(promptsV2.res.status, 200);
@@ -1359,5 +1362,147 @@ test("resolveCollabTurnPrompt extracts user text from COLLAB_TURNS without sendi
     assert.equal(prompt, turn.user.trim());
   }
   assert.equal(resolveCollabTurnPrompt({ prompt: "fallback text" }), "fallback text");
+});
+
+test("V3 bonus head-to-head tests (tesla-app) run via API without altering the 10-test V3 core battery or V2", async (t) => {
+  assert.equal(V3_TESTS.length, 10, "V3 core battery stays strictly 10 tests");
+  assert.ok(V3_EXTRA_TEST_BY_ID["tesla-app"], "tesla-app registered as V3 extra test");
+  assert.equal(V3_TEST_BY_ID["tesla-app"], undefined, "tesla-app must not alter core V3_TEST_BY_ID");
+  assert.deepEqual(getExtraTestsForVersion("v3.0").map((x) => x.id), ["tesla-app"]);
+  assert.deepEqual(getExtraTestsForVersion("v2.0"), []);
+  assert.equal(getTestById("tesla-app", "v3.0")?.id, "tesla-app");
+  assert.equal(getTestById("tesla-app", "v2.0"), null);
+  assert.equal(getTestById("tesla-app", "any")?.id, "tesla-app");
+  assert.ok(ALL_TESTS_BY_ID["tesla-app"]);
+
+  const cfgV3 = publicBenchmarkConfig("v3.0");
+  assert.equal(cfgV3.tests.length, 10);
+  assert.equal(cfgV3.extraTests.length, 1);
+  assert.equal(cfgV3.extraTests[0].id, "tesla-app");
+  assert.equal(cfgV3.extraTests[0].bonus, true);
+  assert.equal(cfgV3.extraTests[0].prompt, undefined, "public config strips raw prompt");
+
+  const bp = buildPromptBlueprint("tesla-app", "v3.0");
+  assert.ok(bp && bp.kind === "tooling");
+  assert.deepEqual(bp.capabilities, ["shell", "desktop"]);
+  assert.ok(bp.messages[1].content.includes("Tesla Fleet API"));
+  assert.ok(bp.messages[1].content.includes("zero third-party dependencies"));
+
+  const teslaV3Row = { test_id: "tesla-app", benchmark_version: "v3.0", created: Date.now() };
+  assert.equal(resultBelongsToBattery(teslaV3Row, "v3.0"), true);
+  assert.equal(resultBelongsToBattery(teslaV3Row, "v2.0"), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pg-tesla-extra-"));
+  const dbPath = path.join(tmp, "results.db");
+  const arenaDir = path.join(tmp, "arena");
+  const cyberDir = createMockCybersecDir(tmp);
+  const port = 19450 + Math.floor(Math.random() * 400);
+  const child = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      PG_PORT: String(port),
+      PG_DB_PATH: dbPath,
+      PG_NO_OPEN: "1",
+      PG_PAUSE_QUEUE: "1",
+      PG_SUPABASE_SYNC: "0",
+      PG_ARENA_ROOT: arenaDir,
+      PG_ONESHOT_DIR: "",
+      PG_ONESHOT_SUBSCRIPTIONS: "0",
+      PG_CYBERSEC_DIR: cyberDir,
+      OPENROUTER_API_KEY: "fixture-tesla-key"
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  let serverStderr = "";
+  child.stderr.on("data", (d) => { serverStderr += d; });
+  t.after(async () => {
+    child.kill();
+    await new Promise((resolve) => child.once("close", resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const req = async (urlPath, opts = {}) => {
+    const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts
+    });
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch {}
+    return { res, body, text };
+  };
+
+  const deadline = Date.now() + 10_000;
+  let healthy = false;
+  while (Date.now() < deadline) {
+    try {
+      const h = await req("/api/health");
+      if (h.res.ok) { healthy = true; break; }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(healthy, true, `server failed to start: ${serverStderr}`);
+
+  const m = await req("/api/models", {
+    method: "POST",
+    body: JSON.stringify({ source: "openrouter", modelId: "test/model-tesla", displayName: "Test Model", provider: "Test" })
+  });
+  assert.equal(m.res.status, 201);
+  const modelId = m.body.id;
+
+  const promptsV3 = await req("/api/tests/prompts?version=v3.0");
+  assert.equal(promptsV3.res.status, 200);
+  assert.ok(promptsV3.body.tests["tesla-app"], "/api/tests/prompts includes tesla-app");
+
+  // Default V3 job (no testIds) must queue ONLY the 10 core tests, not bonus tests
+  const defaultJob = await req("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({ modelIds: [modelId], benchmarkVersion: "v3.0" })
+  });
+  assert.equal(defaultJob.res.status, 202);
+  assert.equal(defaultJob.body.total, 10);
+  assert.equal(defaultJob.body.items.some((i) => i.testId === "tesla-app"), false);
+
+  // Explicit tesla-app job queues cleanly on V3 and is rejected on V2
+  const teslaJob = await req("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v3.0" })
+  });
+  assert.equal(teslaJob.res.status, 202);
+  assert.equal(teslaJob.body.total, 1);
+  assert.equal(teslaJob.body.items[0].testId, "tesla-app");
+
+  const teslaOnV2 = await req("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v2.0" })
+  });
+  assert.equal(teslaOnV2.res.status, 400);
+
+  // Documented & scored tesla-app result shows in /api/results?version=v3.0, never in V2,
+  // and never alters official 10-test /api/summary scoring
+  const saved = await req("/api/results", {
+    method: "POST",
+    body: JSON.stringify({
+      modelId,
+      testId: "tesla-app",
+      output: "<!doctype html><html><body>Tesla App</body></html>",
+      score: 95
+    })
+  });
+  assert.equal(saved.res.status, 201);
+  assert.equal(saved.body.benchmark_version, "v3.0");
+
+  const resV3 = await req("/api/results?version=v3.0");
+  assert.ok(resV3.body.some((r) => r.id === saved.body.id && r.test_id === "tesla-app"));
+  const resV2 = await req("/api/results?version=v2.0");
+  assert.equal(resV2.body.some((r) => r.test_id === "tesla-app"), false);
+
+  const summaryV3 = await req("/api/summary?version=v3.0");
+  const row = summaryV3.body.models.find((x) => x.modelId === modelId);
+  assert.ok(row);
+  assert.equal(row.totalTests, 10);
+  assert.equal(row.scoredTests, 0, "bonus tesla-app score must not count toward official 10-test battery score");
+  assert.equal(row.scoresByTest["tesla-app"], undefined);
 });
 
