@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { BENCHMARK_VERSION, V2_VERSION, COLLAB_SYSTEM_PROMPT, ONESHOT_SYSTEM_PROMPT, ONESHOT_TOOL_SCHEMA, TRAILER_SYSTEM_PROMPT, TRAILER_TOOL_SCHEMA, V2_TEST_BY_ID, buildPromptBlueprint } from "../benchmark-config.mjs";
 import { bundleWorkspace } from "../oneshot-bundle.mjs";
+import { TRAILER_SYNC_QUERY } from "../trailer-store.mjs";
 
 const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),"model-proving-ground-"));
 const dbPath=path.join(tempDir,"test-results.db");
@@ -786,5 +787,23 @@ test("collaboration test runs five raw chat turns with zero tools and stores col
   }finally{
     await stopServer();
     await startServer();
+  }
+});
+
+test("syncTrailerVideos query uses idx_results_test_status instead of scanning results",()=>{
+  const database=new DatabaseSync(dbPath,{readOnly:true});
+  try{
+    const plan=database.prepare(`EXPLAIN QUERY PLAN ${TRAILER_SYNC_QUERY}`).all();
+    const details=plan.map(row=>String(row.detail||""));
+    assert.ok(
+      details.some(line=>/\bSEARCH\s+results\s+USING\s+INDEX\s+idx_results_test_status\b/i.test(line)),
+      `expected SEARCH results USING INDEX idx_results_test_status, got: ${details.join(" | ")}`
+    );
+    assert.ok(
+      !details.some(line=>/\bSCAN\s+results\b/i.test(line)),
+      `unexpected full table scan in query plan: ${details.join(" | ")}`
+    );
+  }finally{
+    database.close();
   }
 });

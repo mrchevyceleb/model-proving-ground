@@ -18,7 +18,7 @@ import {
 } from "./benchmark-config.mjs";
 import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
-import { createTrailerStore } from "./trailer-store.mjs";
+import { createTrailerStore, TRAILER_SYNC_QUERY } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest, cliV3SystemPrompt } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
@@ -368,6 +368,7 @@ function migrateLegacyResults(){
 migrateLegacyResults();
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_test ON results(model_id,test_id,created DESC)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
+db.exec("CREATE INDEX IF NOT EXISTS idx_results_test_status ON results(test_id,status)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_job_items_job_position ON job_items(job_id,position)");
 
 // Supabase shared state: merge the canonical remote rows into this local DB
@@ -1529,7 +1530,7 @@ async function syncTrailerVideos(){
   if(!trailerStore.enabled||trailerSyncBusy||shuttingDown)return;
   trailerSyncBusy=true;
   try{
-    const rows=db.prepare("SELECT id,rubric_json FROM results WHERE test_id IN ('pengi-trailer','universe-video','collab-chat') AND status='complete'").all();
+    const rows=db.prepare(TRAILER_SYNC_QUERY).all();
     for(const row of rows){
       if(shuttingDown)break;
       const video=parseJson(row.rubric_json,{})?.agent?.video;
