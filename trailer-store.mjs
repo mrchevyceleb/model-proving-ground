@@ -8,6 +8,7 @@ import { supabaseAdminHeaders } from "./studio-secrets.mjs";
 const BUCKET="mpg-trailers";
 const CHUNK_BYTES=8*1024*1024;
 const MAX_BYTES=1024*1024*1024;
+export const TRAILER_SYNC_QUERY="SELECT id,rubric_json FROM results WHERE test_id IN ('pengi-trailer','universe-video','collab-chat') AND status='complete'";
 
 export function createTrailerStore({config,fetchImpl=fetch}={}){
   const base=config?.base.replace(/\/rest\/v1$/,"/storage/v1");

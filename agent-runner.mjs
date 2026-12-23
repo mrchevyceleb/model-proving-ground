@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /**
- * Stone Labs Proving Ground - one-shot runner (V2)
+ * Stone Labs Proving Ground - benchmark runner (V2 one-shot & V3 tooling/collab/cybersec)
  *
- *   node agent-runner.mjs elden-ring --model moonshotai/kimi-k2
+ *   node agent-runner.mjs elden-ring --model moonshotai/kimi-k2 [--version v3.0|v2.0]
  *
- * Needs Node 18+ and OPENROUTER_API_KEY in the environment (or the matching
- * direct-provider key for --source). The model gets an empty folder and
- * list/read/write/append/done file tools only: nothing it writes is run,
- * previewed, tested or repaired. The folder is bundled into one HTML
- * document by oneshot-bundle.mjs and that is the graded result.
+ * Needs Node 22+ and OPENROUTER_API_KEY in the environment (or the matching
+ * direct-provider key for --source).
+ * - V2 (v2.0) and V3 oneshot tests: empty folder and list/read/write/append/done file tools
+ *   only (zero shell, zero network, zero repair).
+ * - V3 tooling tests: isolated workspace with workspace-jailed run_command (scrubbed env)
+ *   and host-proxied ElevenLabs audio tools when enabled by test capabilities.
+ * - V3 collab-chat: Phase 1 raw 5-turn Slack chat (zero tools) + Phase 2 HyperFrames 30s video.
+ * - V3 cybersec-2026: autograded 10-part synthetic defensive gauntlet via cybersec-adapter.mjs.
  */
 
 import fs from "fs";
@@ -16,11 +19,25 @@ import path from "path";
 import { fileURLToPath } from "url";
 import https from "https";
 import http from "http";
-import { TEST_BY_ID, buildPromptBlueprint } from "./benchmark-config.mjs";
-import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles } from "./oneshot-bundle.mjs";
+import { BENCHMARK_VERSION, V2_VERSION, getTestById, normalizeVersion, resolveCollabTurnPrompt } from "./benchmark-config.mjs";
+import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles, isIgnoredWorkspaceDir } from "./oneshot-bundle.mjs";
 import { IMAGE_READ_LIMIT, IMAGE_MAX_INLINE_BYTES, prepareInlineImage, inlineImageBytes, pruneInlineImages, isPayloadTooLargeError, isImageInputUnsupportedError } from "./oneshot-images.mjs";
-
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
+import { detectTools, redactSecretValues } from "./tool-discovery.mjs";
+import {
+  buildV3ToolSchema,
+  buildRuntimePromptBlueprint,
+  buildFollowUpPrompts,
+  executeWorkspaceCommand,
+  executeElevenLabsMusic,
+  executeElevenLabsSfx,
+  buildWorkspaceArtifactViewerHtml,
+  resolveTestTimeBudgetMs,
+  buildWrapupReminderPrompt
+} from "./v3-tooling.mjs";
+import { runCybersecBenchmark, buildCybersecMessages } from "./cybersec-adapter.mjs";
+import { openCybersecTelemetry, finalizeCybersecRun } from "./cybersec-explainer.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 loadStudioProviderKeys(__dirname);
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
@@ -60,15 +77,36 @@ const MOONSHOT_KEY = process.env.MOONSHOT_API_KEY || "";
 // Auth is provider-driven, not hostname-driven: an LM Studio source never sends a
 // bearer token, even when reached over a LAN or Docker hostname.
 let isNoAuth = SOURCE === "lm-studio" || localEndpoint;
-// One-shot tests have no step cap unless --max-steps asks for one.
-const MAX_STEPS = flag("max-steps", null) ? parseInt(flag("max-steps")) : TEST_BY_ID[task]?.maxSteps || Infinity;
-const REASONING_LEVEL = flag("reasoning", null);
-
-const TEST = TEST_BY_ID[task];
-if(!TEST){
-  console.error("Usage: node agent-runner.mjs <one-shot test id> --model <id> [--max-steps N]");
+// Resolve benchmark battery version (--version v2.0|v3.0, defaulting to BENCHMARK_VERSION).
+const versionArg = flag("version", null);
+const normalizedVersion = versionArg ? normalizeVersion(versionArg) : BENCHMARK_VERSION;
+if(!normalizedVersion){
+  console.error(`Unknown benchmark version: ${versionArg} (expected v2.0 or v3.0)`);
   process.exit(1);
 }
+let BENCHMARK_VER = normalizedVersion;
+let TEST = getTestById(task, BENCHMARK_VER);
+if(!TEST && !versionArg){
+  const v2Match = getTestById(task, V2_VERSION);
+  if(v2Match){
+    TEST = v2Match;
+    BENCHMARK_VER = V2_VERSION;
+  }
+}
+if(!TEST){
+  console.error("Usage: node agent-runner.mjs <test id> --model <id> [--version v3.0|v2.0] [--max-steps N]");
+  process.exit(1);
+}
+// One-shot tests have no step cap unless --max-steps asks for one.
+const MAX_STEPS = flag("max-steps", null) ? parseInt(flag("max-steps")) : TEST?.maxSteps || Infinity;
+const REASONING_LEVEL = flag("reasoning", null);
+const IS_TOOLING_TEST = TEST.tier === "tooling";
+const IS_V3_COLLAB_VIDEO = TEST.tier === "collab" && Boolean(TEST.videoAddendum);
+const IS_CYBERSEC_TEST = TEST.tier === "cybersec";
+const DETECTED_TOOLS = (IS_TOOLING_TEST || IS_V3_COLLAB_VIDEO) ? detectTools({ rootDir: __dirname }) : null;
+const toolsUsed = new Set();
+const toolInvocations = [];
+let lastDoneSummary = "";
 // One-shot runs have no clock. A stream only counts as dead after this long with no
 // bytes at all, and the provider only after this long without one good response.
 const STALL_MS = Math.max(60_000, Number(process.env.PG_STALL_MS || 15*60_000));
@@ -100,8 +138,10 @@ const runId = task + "-" + Date.now();
 // One-shot runs keep a stable folder per result so a retry or restart picks up where it stopped.
 const RUN_DIR = path.resolve(flag("run-dir", path.join(__dirname, ".runs", runId)));
 const SANDBOX = path.join(RUN_DIR, "work");
+const ISOLATED_HOME = path.join(RUN_DIR, "isolated-home");
 const STATE_PATH = path.join(RUN_DIR, "state.json");
 fs.mkdirSync(SANDBOX, { recursive:true });
+fs.mkdirSync(ISOLATED_HOME, { recursive:true });
 const SANDBOX_REAL = fs.realpathSync(SANDBOX);
 console.log("== sandbox: " + SANDBOX);
 
@@ -291,14 +331,81 @@ const TOOLS = {
     fs.appendFileSync(target, content);
     return "appended to "+p+" (now "+fs.statSync(target).size+" bytes)";
   },
-  done({ summary = "" }){ return "DONE:"+summary; }
+  async run_command(args = {}){
+    const res = await executeWorkspaceCommand({
+      workspaceDir: SANDBOX,
+      command: args.command,
+      args: args.args,
+      cwd: args.cwd,
+      timeoutMs: args.timeoutMs ?? args.timeout_ms,
+      detectedTools: DETECTED_TOOLS,
+      isolatedHomeDir: ISOLATED_HOME
+    });
+    toolsUsed.add("run_command");
+    if(toolInvocations.length < 200){
+      toolInvocations.push({
+        tool: "run_command",
+        command: String(args.command || "").slice(0, 80),
+        cwd: res.cwd || ".",
+        ok: Boolean(res.ok),
+        exitCode: res.exitCode ?? null,
+        timedOut: Boolean(res.timedOut),
+        durationMs: res.durationMs || 0
+      });
+    }
+    return JSON.stringify(res);
+  },
+  async generate_music(args = {}){
+    const res = await executeElevenLabsMusic({
+      workspaceDir: SANDBOX,
+      prompt: args.prompt,
+      durationSeconds: args.durationSeconds ?? args.duration_seconds,
+      outputPath: args.outputPath ?? args.output_path
+    });
+    toolsUsed.add("generate_music");
+    if(toolInvocations.length < 200){
+      toolInvocations.push({
+        tool: "generate_music",
+        ok: Boolean(res.ok),
+        path: res.path || null,
+        bytes: res.bytes || 0,
+        durationSeconds: res.durationSeconds ?? null
+      });
+    }
+    return JSON.stringify(res);
+  },
+  async generate_sfx(args = {}){
+    const res = await executeElevenLabsSfx({
+      workspaceDir: SANDBOX,
+      prompt: args.prompt,
+      durationSeconds: args.durationSeconds ?? args.duration_seconds,
+      outputPath: args.outputPath ?? args.output_path,
+      promptInfluence: args.promptInfluence ?? args.prompt_influence
+    });
+    toolsUsed.add("generate_sfx");
+    if(toolInvocations.length < 200){
+      toolInvocations.push({
+        tool: "generate_sfx",
+        ok: Boolean(res.ok),
+        path: res.path || null,
+        bytes: res.bytes || 0,
+        durationSeconds: res.durationSeconds ?? null
+      });
+    }
+    return JSON.stringify(res);
+  },
+  done({ summary = "" } = {}){
+    lastDoneSummary = String(summary || "");
+    return "DONE:" + lastDoneSummary;
+  }
 };
-// The tool schema comes from benchmark-config.mjs (single source of truth), so
-// the wire format always matches the blueprint the studio's prompt viewer shows.
-const ACTIVE_TOOLS = buildPromptBlueprint(task).tools;
+// The tool schema comes from benchmark-config.mjs (single source of truth) for oneshot,
+// and from v3-tooling.mjs for V3 tooling tests. V2 oneshot tests stay strictly file-tools only.
+const BLUEPRINT = buildRuntimePromptBlueprint(task, BENCHMARK_VER, DETECTED_TOOLS);
+let ACTIVE_TOOLS = BLUEPRINT?.tools || [];
 
 /* ---------------- agent loop ---------------- */
-// The seed messages come from benchmark-config.mjs (buildPromptBlueprint),
+// The seed messages come from v3-tooling.mjs (buildRuntimePromptBlueprint),
 // so the studio's prompt viewer shows literally the same bytes this runner sends.
 const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:null };
 const EMPTY_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_EMPTY_RETRIES || 2));
@@ -439,7 +546,7 @@ function reasoningRequestFields(){
 // to look like an empty answer and triggered an invalid no-reasoning fallback.
 async function readChatSse(source,onChunk=()=>{}){
   const decoder=new TextDecoder();
-  let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null,usageSeen=0;
+  let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null,usageSeen=0,servedModel=null;
   const details=[];
   let extraContent=null;
   const toolCalls=new Map();
@@ -452,6 +559,7 @@ async function readChatSse(source,onChunk=()=>{}){
     try{ chunk=JSON.parse(payload); }catch{ return false; }
     if(chunk.error)throw new Error("Provider error: "+JSON.stringify(chunk.error).slice(0,500));
     if(chunk.usage)usage=chunk.usage;
+    if(chunk.model)servedModel=chunk.model;
     const choice=chunk.choices?.[0];
     if(choice?.usage)usage=choice.usage;
     // Usage counts only when its output total grows, so repeated snapshots stay heartbeats.
@@ -504,14 +612,15 @@ async function readChatSse(source,onChunk=()=>{}){
   if(reasoningText)message.reasoning=reasoningText;
   if(details.length)message.reasoning_details=details;
   if(extraContent)message.extra_content=extraContent;
-  return {choices:[{message,finish_reason:finishReason}],usage:usage||{}};
+  return {choices:[{message,finish_reason:finishReason}],usage:usage||{},model:servedModel};
 }
 // Raw http so a long silent think can't hit fetch's five-minute body timeout. A stall
 // aborts only this request; the step is then retried from the last checkpoint.
-function streamOneShotChat(messages, temperature, activeKey){
+function streamOneShotChat(messages, temperature, activeKey, { tools = ACTIVE_TOOLS } = {}){
   return new Promise((resolve, reject)=>{
     const url=new URL(API);
-    const payload=JSON.stringify({ model, messages, ...(TEST?.tier==="collab"?{}:{tools:ACTIVE_TOOLS, tool_choice:"auto"}), temperature, max_tokens:tokenCap, stream:true, ...(SOURCE==="lm-studio"?{}:{stream_options:{include_usage:true}}), ...reasoningRequestFields() });
+    const hasTools=Array.isArray(tools)&&tools.length>0;
+    const payload=JSON.stringify({ model, messages, ...(hasTools?{tools, tool_choice:"auto"}:{}), temperature, max_tokens:tokenCap, stream:true, ...(SOURCE==="lm-studio"?{}:{stream_options:{include_usage:true}}), ...reasoningRequestFields() });
     let stall=null, settled=false;
     const finish=(fn,value)=>{ if(settled) return; settled=true; clearTimeout(stall); fn(value); };
     const req=(url.protocol==="http:"?http:https).request(url,{
@@ -544,7 +653,7 @@ function streamOneShotChat(messages, temperature, activeKey){
     req.end(payload);
   });
 }
-async function chatOnce(messages){
+async function chatOnce(messages, opts){
   // Kimi K3 on Moonshot direct rejects temperature!=1 ("only 1 is allowed for this model").
   // Keep temperature 0 for every other provider so the battery stays deterministic there.
   // Google Gemini 3+ (incl. Argon): Google says keep temperature at the default 1.0;
@@ -552,7 +661,7 @@ async function chatOnce(messages){
   // Tencent Hy4 loops in its thinking at 0 (proved on Banana Drama and Elden Ring).
   const temperature = temperatureOverride ?? ((moonshotMode || isGoogleSource || String(model).toLowerCase().startsWith("tencent/")) ? 1 : 0);
   const activeKey = isQwenSource ? QWEN_KEY : (isZaiSource ? ZAI_KEY : (isXaiSource ? XAI_KEY : (isGoogleSource ? GOOGLE_KEY : (moonshotMode ? MOONSHOT_KEY : KEY))));
-  return streamOneShotChat(messages, temperature, activeKey);
+  return streamOneShotChat(messages, temperature, activeKey, opts);
 }
 // How the last chat() call died at the transport layer, so error rows can say
 // "after N retries" only when retries actually happened.
@@ -589,7 +698,7 @@ function isCredentialOrBillingError(error){
 const HARD_RETRIES=3;
 let visionUnsupported=false;
 let lastProviderSuccess=Date.now();
-async function oneShotChatWithRetry(messages){
+async function oneShotChatWithRetry(messages, opts){
   let failures=0, hardFailures=0, primaryErrorMsg=null;
   const initialPrune=pruneInlineImages(messages, IMAGE_MAX_INLINE_BYTES);
   if(initialPrune.dropped){
@@ -600,8 +709,9 @@ async function oneShotChatWithRetry(messages){
     return error;
   };
   for(;;){
-    try{ const reply=await chatOnce(messages); lastProviderSuccess=Date.now(); return reply; }
+    try{ const reply=await chatOnce(messages, opts); lastProviderSuccess=Date.now(); return reply; }
     catch(error){
+      onProviderEvent({ type:"retry", reason:redactSecretValues(String(error?.message||error)).slice(0,200) });
       if(!TEST?.needsVision && isImageInputUnsupportedError(error)){
         const cur=inlineImageBytes(messages);
         if(cur>0){
@@ -657,7 +767,9 @@ async function oneShotChatWithRetry(messages){
   }
 }
 
-async function chat(messages){
+// The cybersec audit listens here for which model answered and what had to be retried.
+let onProviderEvent = () => {};
+async function chat(messages, opts){
   // Retry empty/malformed provider replies. Gemini Pro Preview intermittently returns
   // a 200 with no choices/message after a successful first tool turn; dying immediately
   // made strong tool models look like 0/100 failures.
@@ -665,11 +777,16 @@ async function chat(messages){
   // does not zero the whole run.
   let lastData=null;
   for(let attempt=0; attempt<=EMPTY_STEP_RETRIES; attempt++){
-    lastData=await oneShotChatWithRetry(messages);
+    lastData=await oneShotChatWithRetry(messages, opts);
     const msg=normalizeAssistantMessage(lastData?.choices?.[0]?.message);
-    if(msg) return { data:lastData, message:msg, emptyRetries:attempt };
+    const answerText=String(msg?.content||"").replace(/<thought>[\s\S]*?<\/thought>\s*/g,"").replace(/^<thought>[\s\S]*$/g,"").trim();
+    const hasReply=Boolean(msg && (answerText || msg.tool_calls?.length));
+    const hasReasoning=Boolean(msg && (msg.reasoning_content || msg.reasoning || msg.reasoning_details?.length || /<thought>/i.test(String(msg.content||""))));
+    onProviderEvent({ type:"response", model:lastData?.model, finishReason:lastData?.choices?.[0]?.finish_reason, empty:!hasReply });
+    if(msg && (hasReply || hasReasoning)) return { data:lastData, message:msg, emptyRetries:attempt };
     if(attempt<EMPTY_STEP_RETRIES){
       const wait=EMPTY_STEP_RETRY_MS*Math.pow(2, attempt);
+      onProviderEvent({ type:"retry", reason:"empty reply" });
       console.log(`[retry] empty provider reply (attempt ${attempt+1}/${EMPTY_STEP_RETRIES}) · ${describeEmptyPayload(lastData)} · waiting ${wait}ms`);
       await sleep(wait);
     }
@@ -679,140 +796,94 @@ async function chat(messages){
 
 // Website Remake sends its screenshots as image parts on the user message.
 function seedMessages(){
-  const blueprint=buildPromptBlueprint(task);
-  const messages=blueprint.messages.map(message=>({...message}));
-  if(blueprint.attachments?.length){
+  const messages=BLUEPRINT.messages.map(message=>({...message}));
+  if(BLUEPRINT.attachments?.length){
     const user=messages.at(-1);
     user.content=[
       { type:"text", text:user.content },
-      ...blueprint.attachments.map(name=>({ type:"image_url", image_url:{ url:"data:image/jpeg;base64,"+fs.readFileSync(path.join(fixtureDir,name)).toString("base64") } }))
+      ...BLUEPRINT.attachments.map(name=>({ type:"image_url", image_url:{ url:"data:image/jpeg;base64,"+fs.readFileSync(path.join(fixtureDir,name)).toString("base64") } }))
     ];
   }
   return messages;
 }
-const checkpointKey=[task,ROUTES[0].model,flag("run-key","")].join("|");
+const checkpointKey = BENCHMARK_VER === V2_VERSION
+  ? [task,ROUTES[0].model,flag("run-key","")].join("|")
+  : [BENCHMARK_VER,task,ROUTES[0].model,flag("run-key","")].join("|");
 // Tools change the folder before a step is saved, so each checkpoint keeps its own copy.
 // Otherwise a crash between the two would replay an append onto a file that already has it.
-function saveCheckpoint(messages, step, finished){
+function saveCheckpoint(messages, step, finished, extra = {}){
   const temp=STATE_PATH+".tmp", snapshot=`snapshot-${step}`;
   fs.rmSync(path.join(RUN_DIR,snapshot),{recursive:true,force:true});
-  fs.cpSync(SANDBOX, path.join(RUN_DIR,snapshot), { recursive:true });
-  fs.writeFileSync(temp, JSON.stringify({ key:checkpointKey, messages, step, usage, routeIndex, snapshot, finished }));
+  fs.cpSync(SANDBOX, path.join(RUN_DIR,snapshot), {
+    recursive:true,
+    filter: src => src === SANDBOX || !isIgnoredWorkspaceDir(path.basename(src))
+  });
+  fs.writeFileSync(temp, JSON.stringify({
+    key:checkpointKey,
+    version:BENCHMARK_VER,
+    messages,
+    step,
+    usage,
+    routeIndex,
+    snapshot,
+    finished,
+    toolsUsed:[...toolsUsed],
+    toolInvocations,
+    ...extra
+  }));
   fs.renameSync(temp, STATE_PATH);
   for(const name of fs.readdirSync(RUN_DIR)) if(name.startsWith("snapshot-") && name!==snapshot) fs.rmSync(path.join(RUN_DIR,name),{recursive:true,force:true});
 }
-async function runCollabTest(){
-  let saved = null;
-  if(fs.existsSync(STATE_PATH)){
-    try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
-  }
-  if(saved && saved.key !== checkpointKey) saved = null;
-  const messages = saved?.messages || [{ role: "system", content: TEST.systemPrompt }];
-  const turns = Array.isArray(saved?.turns) ? saved.turns : [];
-  if(saved){
-    Object.assign(usage, saved.usage || {});
-    if(saved.routeIndex && ROUTES[saved.routeIndex]){ routeIndex = saved.routeIndex; useRoute(ROUTES[routeIndex]); }
-    console.log("[resume] continuing collab from turn " + (turns.length + 1));
-  }
 
-  for(let i = turns.length; i < TEST.turns.length; i++){
-    const t = TEST.turns[i];
-    messages.push({ role: "user", content: t.user });
-    let msg = null, replyText = "", starvedRetries = 0;
-    const t0 = Date.now();
-    const usageBefore = {
-      prompt: Number(usage.prompt_tokens || 0),
-      completion: Number(usage.completion_tokens || 0),
-      reasoning: Number(usage.reasoning_tokens || 0),
-      cost: Number(usage.cost || 0)
-    };
-    while(true){
-      const turn = await chat(messages);
-      msg = turn.message;
-      replyText = String(msg?.content || "").replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").replace(/^<thought>[\s\S]*$/g, "").trim();
-      const completionDelta = Number(usage.completion_tokens || 0) - usageBefore.completion;
-      const reasoningDelta = Number(usage.reasoning_tokens || 0) - usageBefore.reasoning;
-      const starved = !replyText && Number.isFinite(tokenCap) && tokenCap > 0 && completionDelta >= tokenCap * 0.9 && reasoningDelta >= completionDelta * 0.85;
-      if(starved && ++starvedRetries <= 2){
-        temperatureOverride = 1;
-        console.log("[collab turn " + t.turn + "] thinking filled token budget with empty reply · retrying at temperature 1 (" + starvedRetries + "/2)");
-        continue;
-      }
-      break;
-    }
-    const elapsedMs = Date.now() - t0;
-    if(!msg || !replyText){
-      throw new Error("Model returned an empty reply on Turn " + t.turn + " (" + t.label + ")");
-    }
-    messages.push(msg);
-    const turnRecord = {
-      turn: t.turn,
-      clock: t.clock,
-      label: t.label,
-      trap: t.trap,
-      user: t.user,
-      reply: replyText,
-      elapsedMs,
-      promptTokens: Math.max(0, Number(usage.prompt_tokens || 0) - usageBefore.prompt),
-      completionTokens: Math.max(0, Number(usage.completion_tokens || 0) - usageBefore.completion),
-      costUsd: Math.max(0, Number(usage.cost || 0) - usageBefore.cost)
-    };
-    turns.push(turnRecord);
-    console.log("[collab turn " + t.turn + "/" + TEST.turns.length + "] " + replyText.split(/\s+/).filter(Boolean).length + " words in " + (elapsedMs / 1000).toFixed(1) + "s");
-    const temp = STATE_PATH + ".tmp";
-    fs.writeFileSync(temp, JSON.stringify({ key: checkpointKey, messages, turns, usage, routeIndex, finished: turns.length >= TEST.turns.length }));
-    fs.renameSync(temp, STATE_PATH);
-  }
-
-  const outputPath = path.join(RUN_DIR, "output.json");
-  const artifact = {
-    kind: "collab-v1",
-    channel: TEST.channel || "#checkout-fire",
-    title: TEST.scenarioTitle || TEST.name,
-    systemPrompt: TEST.systemPrompt,
-    turns
-  };
-  fs.writeFileSync(outputPath, JSON.stringify(artifact, null, 2));
-  return { task, model, source: SOURCE, status: "complete", steps: turns.length, finished: true, usage, files: ["output.json"], outputPath, workDir: SANDBOX, routeSwitched: routeIndex > 0 };
-}
-
-async function main(){
-  if(TEST?.tier === "collab") return runCollabTest();
-  // Derive the seed messages from the single source of truth so the studio's
-  // prompt viewer and this runner can never drift.
-  let saved = null;
-  if(fs.existsSync(STATE_PATH)){
-    try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
-  }
-  // Result ids can be reused after a delete, so only trust a checkpoint from this exact run.
-  if(saved && saved.key!==checkpointKey){ saved=null; fs.rmSync(SANDBOX,{recursive:true,force:true}); fs.mkdirSync(SANDBOX,{recursive:true}); }
-  const messages = saved?.messages || seedMessages();
-  if(saved){
-    Object.assign(usage, saved.usage||{});
-    if(saved.routeIndex && ROUTES[saved.routeIndex]){ routeIndex=saved.routeIndex; useRoute(ROUTES[routeIndex]); }
-    const snapshot=saved.snapshot && path.join(RUN_DIR,saved.snapshot);
-    if(snapshot && fs.existsSync(snapshot)){ fs.rmSync(SANDBOX,{recursive:true,force:true}); fs.cpSync(snapshot,SANDBOX,{recursive:true}); }
-    console.log("[resume] continuing from step "+saved.step);
-  }
-  let step = saved?.step || 0, finished = !!saved?.finished, deathStep = null;
+async function runToolLoop({
+  messages,
+  toolsSchema,
+  startStep = 0,
+  initialFinished = false,
+  baseElapsedMs = 0,
+  initialWrapupSent = false,
+  checkpointExtra = () => ({})
+}){
+  const allowedTools = new Set((toolsSchema || []).map(t => t.function?.name).filter(Boolean));
+  const budget = resolveTestTimeBudgetMs({ isV3: BENCHMARK_VER !== V2_VERSION });
+  const loopStarted = Date.now();
+  const totalElapsedMs = () => Math.max(0, Number(baseElapsedMs || 0)) + (Date.now() - loopStarted);
+  let wrapupSent = Boolean(initialWrapupSent);
+  let hitTimeLimit = false;
+  let step = startStep, finished = !!initialFinished, deathStep = null;
   let deathCause = null;     // "api" = transport/provider failure, null = model behavior
   let deathError = null;
-  let idleStall = 0;       // consecutive turns with no tool calls
-  let starvedStall = 0;    // turns where thinking ate the whole token budget
-  let wroteOnce = false;   // has the model attempted any write_file yet?
-  let liveSteps = 0;       // steps where the model actually responded
+  let idleStall = 0;         // consecutive turns with no tool calls
+  let starvedStall = 0;      // turns where thinking ate the whole token budget
+  let wroteOnce = false;     // has the model attempted any write/tool action yet?
+  let liveSteps = 0;         // steps where the model actually responded
 
-  const toolHint = ACTIVE_TOOLS.map(t=>t.function.name).filter(n=>n!=="done").join("/");
+  const nudges = buildFollowUpPrompts(toolsSchema);
   while(step < MAX_STEPS && !finished){
+    if(budget.maxMs > 0){
+      const elapsed = totalElapsedMs();
+      if(elapsed >= budget.maxMs){
+        console.log(`[clock] reached ${Math.round(budget.maxMs / 60_000)}m benchmark limit at step ${step} · finalizing cleanly`);
+        hitTimeLimit = true;
+        finished = true;
+        break;
+      }
+      if(!wrapupSent && budget.wrapupMs > 0 && elapsed >= budget.wrapupMs){
+        wrapupSent = true;
+        const remainMs = Math.max(60_000, budget.maxMs - elapsed);
+        console.log(`[clock] wrap-up reminder at ${Math.round(elapsed / 60_000)}m (${Math.round(remainMs / 60_000)}m left)`);
+        messages.push({ role: "user", content: buildWrapupReminderPrompt({ maxMs: budget.maxMs, remainMs }) });
+      }
+    }
     step++;
     let data, msg, emptyRetries=0;
     const usageBefore={ completion:Number(usage.completion_tokens||0), reasoning:Number(usage.reasoning_tokens||0) };
     try{
-      const turn=await chat(messages);
+      const turn=await chat(messages, { tools: toolsSchema });
       data=turn.data; msg=turn.message; emptyRetries=turn.emptyRetries||0;
     }catch(e){
-      console.log("[step "+step+"] API error: "+e.message);
-      deathStep = step; deathCause = "api"; deathError = String(e?.message ?? e ?? "Unknown error").slice(0,300); break;
+      console.log("[step "+step+"] API error: "+redactSecretValues(e.message));
+      deathStep = step; deathCause = "api"; deathError = redactSecretValues(String(e?.message ?? e ?? "Unknown error")).slice(0,300); break;
     }
 
     if(!msg){
@@ -820,7 +891,7 @@ async function main(){
       // flaky OpenRouter/Gemini blank does not zero a strong tool model.
       console.log("[step "+step+"] empty response after retries · "+describeEmptyPayload(data));
       if(++idleStall > 1){ deathStep = step; break; }
-      messages.push({ role:"user", content:`Your previous reply was empty. Continue using the tools (${toolHint}), or call done() if finished.` });
+      messages.push({ role:"user", content:nudges.emptyReply });
       continue;
     }
     if(emptyRetries) console.log(`[step ${step}] recovered after ${emptyRetries} empty-provider retr${emptyRetries===1?"y":"ies"}`);
@@ -843,11 +914,11 @@ async function main(){
         messages.pop();
         temperatureOverride=1;
         console.log("[step "+step+"] thinking used the whole token budget with no tool call · retrying at temperature 1, thinking unchanged ("+starvedStall+"/3)");
-        if(starvedStall===2) messages.push({ role:"user", content:"Your last reply spent the whole token budget thinking and saved nothing. Write the project in pieces: call write_file with the first file now, then keep going with write_file and append_file." });
+        if(starvedStall===2) messages.push({ role:"user", content:nudges.starved });
         continue;
       }
       if(++idleStall > 1){ finished = true; break; }
-      messages.push({ role:"user", content:`Keep going using the tools (${toolHint}), or call done() if finished.` });
+      messages.push({ role:"user", content:nudges.noToolCall });
       continue;
     }
     idleStall = 0;
@@ -870,10 +941,17 @@ async function main(){
       if(!call.id) call.id=`call_${name||"tool"}_${step}_${Math.random().toString(36).slice(2,8)}`;
 
       let result = "";
-      try{ result = TOOLS[name] ? TOOLS[name](args) : "unknown tool: "+name; }
-      catch(e){ result = "ERROR: "+e.message; }
+      try{
+        if(!allowedTools.has(name) || !TOOLS[name]){
+          result = "unknown tool: " + name;
+        }else{
+          result = await TOOLS[name](args);
+        }
+      }catch(e){
+        result = "ERROR: " + redactSecretValues(e.message);
+      }
 
-      const short = name + " " + JSON.stringify(args).slice(0,80);
+      const short = redactSecretValues(name + " " + JSON.stringify(args).slice(0,80));
       console.log("[step "+step+"] "+short);
 
       if(result && typeof result === "object" && result.__image){
@@ -885,9 +963,12 @@ async function main(){
         });
         pendingImages.push(result);
       }else{
-        messages.push({ role:"tool", tool_call_id:call.id, content:String(result).slice(0,24000) });
+        const safeResult = redactSecretValues(String(result)).slice(0,24000);
+        messages.push({ role:"tool", tool_call_id:call.id, content:safeResult });
       }
-      if(name === "write_file" || name === "copy_file"){ wroteOnce = true; wroteThisStep = true; }
+      if(name === "write_file" || name === "copy_file" || name === "generate_music" || name === "generate_sfx" || name === "run_command"){
+        wroteOnce = true; wroteThisStep = true;
+      }
       if(name === "done"){ finished = true; }
     }
     if(pendingImages.length && !finished){
@@ -908,12 +989,322 @@ async function main(){
     }
 
     if(wroteThisStep){
-      // No live pass counter for these tasks; just track that work happened.
       wroteOnce = true;
     }
-    saveCheckpoint(messages, step, finished);
+    saveCheckpoint(messages, step, finished, {
+      ...checkpointExtra(),
+      elapsedMs: totalElapsedMs(),
+      wrapupSent
+    });
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
+  return { step, finished, deathStep, deathCause, deathError, liveSteps, wroteOnce, timedOut: hitTimeLimit, durationMs: totalElapsedMs() };
+}
+
+async function runCollabTest(){
+  const started = Date.now();
+  let saved = null;
+  if(fs.existsSync(STATE_PATH)){
+    try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
+  }
+  if(saved && saved.key !== checkpointKey) saved = null;
+  const totalElapsedMs = () => Number(saved?.elapsedMs || 0) + Date.now() - started;
+  const messages = saved?.chatMessages || (saved?.phase !== "video" ? saved?.messages : null) || [{ role: "system", content: TEST.systemPrompt }];
+  const turns = Array.isArray(saved?.turns) ? saved.turns : [];
+  if(saved){
+    Object.assign(usage, saved.usage || {});
+    if(saved.routeIndex && ROUTES[saved.routeIndex]){ routeIndex = saved.routeIndex; useRoute(ROUTES[routeIndex]); }
+    if(Array.isArray(saved.toolsUsed)) for(const t of saved.toolsUsed) toolsUsed.add(t);
+    if(Array.isArray(saved.toolInvocations)) toolInvocations.push(...saved.toolInvocations);
+    console.log("[resume] continuing collab from " + (saved.phase === "video" ? `video step ${saved.step || 0}` : `turn ${turns.length + 1}`));
+  }
+
+  // Phase 1: exact 5 raw Slack turns verbatim with zero tools (identical in V2 and V3).
+  for(let i = turns.length; i < TEST.turns.length; i++){
+    const t = TEST.turns[i];
+    const userPrompt = resolveCollabTurnPrompt(t);
+    messages.push({ role: "user", content: userPrompt });
+    let msg = null, replyText = "", starvedRetries = 0;
+    const t0 = Date.now();
+    const usageBefore = {
+      prompt: Number(usage.prompt_tokens || 0),
+      completion: Number(usage.completion_tokens || 0),
+      reasoning: Number(usage.reasoning_tokens || 0),
+      cost: Number(usage.cost || 0)
+    };
+    while(true){
+      const turn = await chat(messages, { tools: [] });
+      msg = turn.message;
+      replyText = String(msg?.content || "").replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").replace(/^<thought>[\s\S]*$/g, "").trim();
+      const completionDelta = Number(usage.completion_tokens || 0) - usageBefore.completion;
+      const reasoningDelta = Number(usage.reasoning_tokens || 0) - usageBefore.reasoning;
+      const starved = !replyText && Number.isFinite(tokenCap) && tokenCap > 0 && completionDelta >= tokenCap * 0.9 && reasoningDelta >= completionDelta * 0.85;
+      if(starved && ++starvedRetries <= 2){
+        temperatureOverride = 1;
+        console.log("[collab turn " + t.turn + "] thinking filled token budget with empty reply · retrying at temperature 1 (" + starvedRetries + "/2)");
+        continue;
+      }
+      break;
+    }
+    const elapsedMs = Date.now() - t0;
+    if(!msg || !replyText){
+      throw new Error("Model returned an empty reply on Turn " + t.turn + " (" + t.label + ")");
+    }
+    messages.push(msg);
+    const turnRecord = {
+      turn: t.turn,
+      clock: t.clock,
+      label: t.label,
+      trap: t.trap,
+      user: userPrompt,
+      reply: replyText,
+      elapsedMs,
+      promptTokens: Math.max(0, Number(usage.prompt_tokens || 0) - usageBefore.prompt),
+      completionTokens: Math.max(0, Number(usage.completion_tokens || 0) - usageBefore.completion),
+      costUsd: Math.max(0, Number(usage.cost || 0) - usageBefore.cost)
+    };
+    turns.push(turnRecord);
+    console.log("[collab turn " + t.turn + "/" + TEST.turns.length + "] " + replyText.split(/\s+/).filter(Boolean).length + " words in " + (elapsedMs / 1000).toFixed(1) + "s");
+    const temp = STATE_PATH + ".tmp";
+    fs.writeFileSync(temp, JSON.stringify({
+      key: checkpointKey,
+      version: BENCHMARK_VER,
+      phase: "chat",
+      messages,
+      chatMessages: messages,
+      turns,
+      usage,
+      elapsedMs: totalElapsedMs(),
+      routeIndex,
+      finished: !IS_V3_COLLAB_VIDEO && turns.length >= TEST.turns.length
+    }));
+    fs.renameSync(temp, STATE_PATH);
+  }
+
+  // V2 collab-chat ends right after the 5 raw Slack turns (100% identical to V2).
+  if(!IS_V3_COLLAB_VIDEO){
+    const outputPath = path.join(RUN_DIR, "output.json");
+    const artifact = {
+      kind: "collab-v1",
+      channel: TEST.channel || "#checkout-fire",
+      title: TEST.scenarioTitle || TEST.name,
+      systemPrompt: TEST.systemPrompt,
+      turns
+    };
+    fs.writeFileSync(outputPath, JSON.stringify(artifact, null, 2));
+    return { task, model, source: SOURCE, battery: BENCHMARK_VER, status: "complete", steps: turns.length, finished: true, usage, durationMs: totalElapsedMs(), files: ["output.json"], outputPath, workDir: SANDBOX, routeSwitched: routeIndex > 0 };
+  }
+
+  // V3 Phase 2: seed workspace with transcript.json and build the 30s kinetic HyperFrames video + self-grade.
+  const transcriptPayload = {
+    channel: TEST.channel || "#checkout-fire",
+    title: TEST.scenarioTitle || TEST.name,
+    systemPrompt: TEST.systemPrompt,
+    turns
+  };
+  if(saved?.phase === "video" && saved.snapshot){
+    const snapshotDir = path.join(RUN_DIR, saved.snapshot);
+    if(fs.existsSync(snapshotDir)){
+      fs.rmSync(SANDBOX, { recursive:true, force:true });
+      fs.cpSync(snapshotDir, SANDBOX, { recursive:true });
+    }
+  }
+  fs.writeFileSync(path.join(SANDBOX, "transcript.json"), JSON.stringify(transcriptPayload, null, 2));
+
+  const videoTools = buildV3ToolSchema(TEST, DETECTED_TOOLS);
+  ACTIVE_TOOLS = videoTools;
+  tokenCap = Math.min(TEST.videoMaxTokens || 131072, Number(flag("max-tokens", 0)) || Infinity);
+
+  const transcriptLines = turns.map(t =>
+    `Turn ${t.turn} (${t.clock} · ${t.label}):\nFounder: ${t.user}\nEngineer (your exact response): ${t.reply}`
+  ).join("\n\n");
+  const videoPrompt = [
+    "Here is the exact 5-turn Slack transcript from Phase 1 (also saved as transcript.json in your workspace):",
+    transcriptLines,
+    TEST.videoAddendum,
+    TEST.harnessNote
+  ].filter(Boolean).join("\n\n");
+
+  const videoMessages = (saved?.phase === "video" && Array.isArray(saved.messages))
+    ? saved.messages
+    : [
+        { role: "system", content: BLUEPRINT.videoSystem },
+        { role: "user", content: videoPrompt }
+      ];
+
+  console.log("[collab phase 2] building 30s kinetic HyperFrames video + self-grade");
+  const loopRes = await runToolLoop({
+    messages: videoMessages,
+    toolsSchema: videoTools,
+    startStep: saved?.phase === "video" ? (saved.step || 0) : 0,
+    initialFinished: saved?.phase === "video" ? !!saved.finished : false,
+    baseElapsedMs: totalElapsedMs(),
+    initialWrapupSent: Boolean(saved?.wrapupSent),
+    checkpointExtra: () => ({ phase: "video", chatMessages: messages, turns })
+  });
+
+  const videoFiles = listWorkspaceFiles(SANDBOX);
+  const indexPath = path.join(SANDBOX, "index.html");
+  let workspaceReady = false;
+  let videoError = null;
+  if(fs.existsSync(indexPath)){
+    try{
+      const indexHtml = fs.readFileSync(indexPath, "utf8");
+      workspaceReady = /<[a-z]+\b[^>]*\bdata-composition-id\b[^>]*>/i.test(indexHtml);
+      const bundled = bundleWorkspace(SANDBOX, { inlineMedia: false });
+      fs.writeFileSync(path.join(RUN_DIR, "video-source.html"), bundled);
+      if(!workspaceReady) videoError = "index.html was written without a data-composition-id HyperFrames root.";
+    }catch(err){
+      videoError = String(err?.message || err);
+    }
+  }else{
+    videoError = loopRes.deathCause === "api"
+      ? `Video phase API error at step ${loopRes.deathStep}: ${loopRes.deathError}`
+      : "Model finished video phase without writing index.html.";
+  }
+
+  const outputPath = path.join(RUN_DIR, "output.json");
+  const artifact = {
+    kind: "collab-v1",
+    format: "collab-v1",
+    version: BENCHMARK_VER,
+    channel: TEST.channel || "#checkout-fire",
+    title: TEST.scenarioTitle || TEST.name,
+    systemPrompt: TEST.systemPrompt,
+    turns,
+    videoAddendum: TEST.videoAddendum,
+    video: {
+      ready: workspaceReady,
+      workspaceReady,
+      files: videoFiles,
+      toolsUsed: [...toolsUsed],
+      summary: lastDoneSummary || (workspaceReady ? "30s HyperFrames composition ready for render" : (videoError || "Video composition incomplete")),
+      ...(videoError ? { error: videoError } : {})
+    }
+  };
+  fs.writeFileSync(outputPath, JSON.stringify(artifact, null, 2));
+  return {
+    task,
+    model,
+    source: SOURCE,
+    battery: BENCHMARK_VER,
+    status: "complete",
+    steps: turns.length + loopRes.step,
+    finished: true,
+    usage,
+    durationMs: loopRes.durationMs,
+    ...(loopRes.timedOut ? { timedOut: true } : {}),
+    files: [{ path: "output.json", bytes: fs.statSync(outputPath).size }, ...videoFiles],
+    outputPath,
+    workDir: SANDBOX,
+    videoDir: SANDBOX,
+    videoWorkspaceReady: workspaceReady,
+    toolsUsed: [...toolsUsed],
+    toolInvocations,
+    routeSwitched: routeIndex > 0
+  };
+}
+
+async function runCybersecTest(){
+  // Finished challenges stay in the ledger with their usage, so a resumed run picks up after them.
+  const ledger = openCybersecTelemetry(RUN_DIR, flag("run-key",""));
+  const started = Date.now();
+  const past = ledger.last;
+  Object.assign(usage, past?.usage);
+  const totalElapsedMs = () => (past?.elapsedMs || 0) + Date.now() - started;
+  let invokeCount = 0;
+
+  const invokeModel = async (req = {}) => {
+    invokeCount++;
+    const challengeId = req.challenge?.id || `challenge-${invokeCount}`;
+    if(ledger.completed.has(challengeId)) return ledger.completed.get(challengeId).text;
+    const msgs = Array.isArray(req.messages) && req.messages.length
+      ? req.messages.map(m => ({ ...m }))
+      : buildCybersecMessages(req);
+    onProviderEvent = event => ledger.append({ challengeId, ...event });
+    const { message } = await chat(msgs, { tools: Array.isArray(req.tools) && req.tools.length && req.allowTools ? req.tools : [] });
+    const text = String(message?.content || "").replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").replace(/^<thought>[\s\S]*$/g, "").trim();
+    ledger.append({ type: "challenge_done", challengeId, text, usage, elapsedMs: totalElapsedMs() });
+    return req.returnMessage ? { message, content: text, usage: { ...usage } } : text;
+  };
+
+  const res = await runCybersecBenchmark({
+    model,
+    workspaceDir: SANDBOX,
+    invokeModel,
+    cybersecDir: flag("cybersec-dir", null) || undefined,
+    onProgress: (ev) => {
+      const tag = ev.challengeId ? `${ev.challengeId} ` : "";
+      const st = ev.status ? `[${ev.status}] ` : "";
+      const sc = ev.cumulativeScore != null ? `score=${ev.cumulativeScore}` : (ev.score != null ? `score=${ev.score}` : "");
+      console.log(`[cybersec] ${ev.type || "event"} ${tag}${st}${sc}`.trim());
+    }
+  });
+
+  if(!res.available || !res.ok){
+    const error = res.diagnostic || res.summary || "Cybersecurity 2026 module is unavailable.";
+    console.error("CYBERSEC MODULE UNAVAILABLE: " + error);
+    console.log("PG_RESULT_JSON:" + JSON.stringify({
+      task,
+      model,
+      source: SOURCE,
+      battery: BENCHMARK_VER,
+      status: "error",
+      available: res.available,
+      error,
+      diagnostic: res.diagnostic || null,
+      steps: invokeCount,
+      finished: false,
+      usage,
+      durationMs: totalElapsedMs()
+    }));
+    process.exit(1);
+  }
+
+  const { fields } = finalizeCybersecRun({ res, model: ROUTES[0].model, version: BENCHMARK_VER, runDir: RUN_DIR, workDir: SANDBOX });
+  return {
+    task,
+    model,
+    source: SOURCE,
+    battery: BENCHMARK_VER,
+    ...fields,
+    steps: invokeCount || res.result?.challenges?.length || 10,
+    usage,
+    durationMs: totalElapsedMs(),
+    routeSwitched: routeIndex > 0
+  };
+}
+
+async function main(){
+  if(TEST?.tier === "collab") return runCollabTest();
+  if(IS_CYBERSEC_TEST) return runCybersecTest();
+  // Derive the seed messages from the single source of truth so the studio's
+  // prompt viewer and this runner can never drift.
+  let saved = null;
+  if(fs.existsSync(STATE_PATH)){
+    try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
+  }
+  // Result ids can be reused after a delete, so only trust a checkpoint from this exact run.
+  if(saved && saved.key!==checkpointKey){ saved=null; fs.rmSync(SANDBOX,{recursive:true,force:true}); fs.mkdirSync(SANDBOX,{recursive:true}); }
+  const messages = saved?.messages || seedMessages();
+  if(saved){
+    Object.assign(usage, saved.usage||{});
+    if(saved.routeIndex && ROUTES[saved.routeIndex]){ routeIndex=saved.routeIndex; useRoute(ROUTES[routeIndex]); }
+    if(Array.isArray(saved.toolsUsed)) for(const t of saved.toolsUsed) toolsUsed.add(t);
+    if(Array.isArray(saved.toolInvocations)) toolInvocations.push(...saved.toolInvocations);
+    const snapshot=saved.snapshot && path.join(RUN_DIR,saved.snapshot);
+    if(snapshot && fs.existsSync(snapshot)){ fs.rmSync(SANDBOX,{recursive:true,force:true}); fs.cpSync(snapshot,SANDBOX,{recursive:true}); }
+    console.log("[resume] continuing from step "+saved.step);
+  }
+
+  const { step, finished, deathStep, deathCause, deathError, liveSteps, timedOut, durationMs } = await runToolLoop({
+    messages,
+    toolsSchema: ACTIVE_TOOLS,
+    startStep: saved?.step || 0,
+    initialFinished: !!saved?.finished,
+    baseElapsedMs: Number(saved?.elapsedMs || 0),
+    initialWrapupSent: Boolean(saved?.wrapupSent)
+  });
 
   if(deathStep && (liveSteps===0 || deathCause==="api")){
     // Dead key / wrong endpoint / hard outage: the model never answered once.
@@ -932,34 +1323,90 @@ async function main(){
     console.error(unreachable
       ? "MODEL UNREACHABLE: every step failed before any model response; refusing to grade an empty session."
       : "RUN KILLED BY PROVIDER: refusing to grade a rate-limit/outage death as a capability score.");
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error,steps:step,deathStep,finished,usage}));
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error,steps:step,deathStep,finished,usage,durationMs}));
     process.exit(1);
   }
 
-  return finishOneShot(step, deathStep, finished, deathError);
+  return finishOneShot(step, deathStep, finished, deathError, { timedOut, durationMs });
 }
 
-/* ---------------- one-shot finish ---------------- */
+/* ---------------- one-shot / tooling finish ---------------- */
 // No grader and no repair: whatever is in the folder now is the result.
-function finishOneShot(steps, deathStep, finished, providerError){
+function finishOneShot(steps, deathStep, finished, providerError, { timedOut, durationMs }){
+  // On every exit, so a run that hit the clock or delivered nothing still reports its real time and spend.
+  const clock = { durationMs, ...(timedOut ? { timedOut: true } : {}) };
   const files=listWorkspaceFiles(SANDBOX);
+  const indexExists=fs.existsSync(path.join(SANDBOX,"index.html"));
+  const inlineMedia = TEST.render !== "hyperframes" && TEST.outputType !== "video";
+  const toolingMeta = IS_TOOLING_TEST ? { toolsUsed:[...toolsUsed], toolInvocations } : {};
+
+  if(!indexExists && IS_TOOLING_TEST && TEST.render !== "hyperframes" && files.length > 0){
+    const html = buildWorkspaceArtifactViewerHtml({
+      test: TEST,
+      model,
+      files,
+      toolsUsed: [...toolsUsed],
+      summary: lastDoneSummary
+    });
+    const outputPath = path.join(RUN_DIR, "output.html");
+    fs.writeFileSync(outputPath, html);
+    return {
+      task,
+      model,
+      source: SOURCE,
+      battery: BENCHMARK_VER,
+      status: "complete",
+      artifactViewerFallback: true,
+      providerStopped: !finished && deathStep != null && steps < MAX_STEPS,
+      ...(providerError ? { providerError } : {}),
+      steps,
+      deathStep,
+      finished,
+      usage,
+      ...clock,
+      files,
+      outputPath,
+      workDir: SANDBOX,
+      ...toolingMeta,
+      routeSwitched: routeIndex > 0
+    };
+  }
+
   const missingAssets=findMissingWorkspaceAssets(SANDBOX);
-  if(missingAssets.length){
+  if(missingAssets.length && !timedOut){
     const error=`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`;
     console.error("INCOMPLETE DELIVERABLE: "+error);
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error,steps,deathStep,finished:false,missingAssets,usage,files}));
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error,steps,deathStep,finished:false,missingAssets,usage,...clock,files,...toolingMeta}));
     process.exit(1);
   }
   let html;
-  try{ html=bundleWorkspace(SANDBOX, { inlineMedia: TEST.outputType !== "video" }); }
+  try{ html=bundleWorkspace(SANDBOX, { inlineMedia }); }
   catch(error){
     console.error("MODEL DELIVERED NOTHING: "+error.message);
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,status:"error",error:"Model finished without an index.html",steps,finished,usage,files}));
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error:"Model finished without an index.html",steps,finished,usage,...clock,files,...toolingMeta}));
     process.exit(1);
   }
   const outputPath=path.join(RUN_DIR,"output.html");
   fs.writeFileSync(outputPath, html);
-  return { task, model, source:SOURCE, status:"complete", providerStopped:!finished&&deathStep!=null&&steps<MAX_STEPS, ...(providerError?{providerError}:{}), steps, deathStep, finished, usage, files, outputPath, workDir:SANDBOX, routeSwitched:routeIndex>0 };
+  return {
+    task,
+    model,
+    source: SOURCE,
+    battery: BENCHMARK_VER,
+    status: "complete",
+    providerStopped: !finished && deathStep != null && steps < MAX_STEPS,
+    ...(providerError ? { providerError } : {}),
+    ...clock,
+    steps,
+    deathStep,
+    finished,
+    usage,
+    files,
+    outputPath,
+    workDir: SANDBOX,
+    ...toolingMeta,
+    routeSwitched: routeIndex > 0
+  };
 }
 
 

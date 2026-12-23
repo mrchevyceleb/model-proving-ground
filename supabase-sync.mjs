@@ -47,8 +47,8 @@ import { createHash } from "node:crypto";
 //   create index mpg_rows_synced_at_idx on public.mpg_rows (synced_at, store, id);
 import { readStudioKeyFile, readStudioLocalEnv, supabaseAdminHeaders } from "./studio-secrets.mjs";
 
-const STORES = ["models", "results", "jobs", "job_items"];
-const STORE_SET = new Set(STORES);
+const ALL_STORES = ["models", "results", "jobs", "job_items"];
+const DEFAULT_SYNC_STORES = ["models", "results"];
 const PUSH_EVERY_MS = Math.max(10_000, Number(process.env.PG_SYNC_PUSH_MS || 60_000));
 const RECONCILE_EVERY_MS = Math.max(60_000, Number(process.env.PG_SYNC_RECONCILE_MS || 6 * 60 * 60 * 1000));
 const PAGE = 1000;
@@ -133,8 +133,10 @@ function newerTimestamp(current, candidate){
 }
 
 // One-time schema for local change tracking. Idempotent. Must run after the
-// synced tables (models/results/jobs/job_items) exist.
-function installSyncSchema(db){
+// synced tables (models/results/jobs/job_items) exist. Live queue tables
+// (jobs/job_items) stay local by default so multiple servers sharing Supabase
+// never steal or duplicate each other's active runs.
+function installSyncSchema(db, activeStores){
   db.exec(`CREATE TABLE IF NOT EXISTS sync_meta(k TEXT PRIMARY KEY, v TEXT)`);
   db.exec(`INSERT OR IGNORE INTO sync_meta(k,v) VALUES('silent','0')`);
   // Always reset on boot: a crash mid-sync could leave silent=1 persisted, which
@@ -143,13 +145,21 @@ function installSyncSchema(db){
   db.exec(`CREATE TABLE IF NOT EXISTS sync_clock(store TEXT NOT NULL, id TEXT NOT NULL, mtime REAL NOT NULL, PRIMARY KEY(store,id))`);
   db.exec(`CREATE TABLE IF NOT EXISTS sync_tombstone(store TEXT NOT NULL, id TEXT NOT NULL, deleted_at REAL NOT NULL, PRIMARY KEY(store,id))`);
   db.exec(`CREATE TABLE IF NOT EXISTS sync_dirty(store TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(store,id))`);
-  const silent = `NOT (SELECT CAST(v AS INTEGER) FROM sync_meta WHERE k='silent')`;
-  for(const store of STORES){
-    const T = quoteIdent(store);
-    // Drop first so an older trigger definition (e.g. a pre-Lamport or pre-dirty
-    // version left by a previous boot) is upgraded; CREATE TRIGGER IF NOT EXISTS
-    // alone would keep the stale body.
+  // Drop triggers for ALL stores first so switching PG_SYNC_JOBS off removes
+  // legacy queue triggers, and upgrading an existing DB updates trigger bodies.
+  for(const store of ALL_STORES){
     for(const evt of ["ai","au","ad"]) db.exec(`DROP TRIGGER IF EXISTS pg_sync_${store}_${evt}`);
+  }
+  const activeSet = new Set(activeStores);
+  for(const store of ALL_STORES){
+    if(!activeSet.has(store)){
+      db.prepare("DELETE FROM sync_dirty WHERE store=?").run(store);
+      db.prepare("DELETE FROM sync_tombstone WHERE store=?").run(store);
+    }
+  }
+  const silent = `NOT (SELECT CAST(v AS INTEGER) FROM sync_meta WHERE k='silent')`;
+  for(const store of activeStores){
+    const T = quoteIdent(store);
     // Monotonic logical clock: a write never produces a version <= the row's last
     // known version, so a behind-clock machine's edit still beats the remote copy.
     const bump = `MAX(COALESCE((SELECT mtime FROM sync_clock WHERE store='${store}' AND id=CAST(NEW.id AS TEXT)), 0) + 1, ${SQL_NOW_MS})`;
@@ -165,15 +175,19 @@ const UPSERT_CLOCK_MAX = `INSERT INTO sync_clock(store,id,mtime) VALUES(?,?,?)
 
 export async function initSupabaseSync({
   db, rootDir, instanceId, host, enabled = true, fetchImpl = fetch,
-  pageSize = PAGE, reconcileEveryMs = RECONCILE_EVERY_MS
+  pageSize = PAGE, reconcileEveryMs = RECONCILE_EVERY_MS,
+  syncJobs = process.env.PG_SYNC_JOBS === "1"
 }){
   const disabled = process.env.PG_SUPABASE_SYNC === "0" || process.env.PG_SUPABASE_SYNC === "false";
   const cfg = (!disabled && enabled) ? loadSupabaseConfig(rootDir) : null;
   if(!cfg){
-    return { enabled:false, pull:async()=>({}), push:async()=>({}), start(){}, finalize:async()=>{}, remoteMaxId(){ return 0; }, status:()=>({ enabled:false }) };
+    return { enabled:false, pull:async()=>({}), push:async()=>({}), start(){}, finalize:async()=>{}, remoteMaxId(){ return 0; }, status:()=>({ enabled:false, syncJobs:false, stores:[] }) };
   }
 
-  installSyncSchema(db);
+  const STORES = syncJobs ? ALL_STORES : DEFAULT_SYNC_STORES;
+  const STORE_SET = new Set(STORES);
+
+  installSyncSchema(db, STORES);
 
   // Local column allow-list per store, so a remote row from a newer schema (with
   // extra columns) merges into the columns we have instead of rolling back pull.
@@ -186,7 +200,7 @@ export async function initSupabaseSync({
     ...supabaseAdminHeaders(cfg.key),
     "Content-Type": "application/json"
   };
-  const state = { enabled:true, projectHost:new URL(cfg.base).hostname, lastPullAt:null, lastPushAt:null, lastError:null, pulled:null, pushed:null };
+  const state = { enabled:true, syncJobs:Boolean(syncJobs), stores:[...STORES], projectHost:new URL(cfg.base).hostname, lastPullAt:null, lastPushAt:null, lastError:null, pulled:null, pushed:null };
   let timer = null;
   let busy = false;
   let stopped = false;
@@ -200,6 +214,13 @@ export async function initSupabaseSync({
   function setMeta(k, v){
     db.prepare("INSERT OR REPLACE INTO sync_meta(k,v) VALUES(?,?)").run(k, String(v));
   }
+  const prevSyncJobs = getMeta("sync_jobs_enabled");
+  if(syncJobs && prevSyncJobs !== "1"){
+    // Force a full metadata reconcile if job syncing is explicitly turned on later
+    // so rows skipped while local-only are discovered cleanly.
+    setMeta("last_reconcile_at", "0");
+  }
+  setMeta("sync_jobs_enabled", syncJobs ? "1" : "0");
   function setSilent(on){ db.prepare("UPDATE sync_meta SET v=? WHERE k='silent'").run(on ? "1" : "0"); }
 
   async function rest(route, { method = "GET", body, prefer } = {}){
@@ -378,6 +399,14 @@ export async function initSupabaseSync({
     return out;
   }
 
+  function toSqliteValue(col, value){
+    if(value === undefined) return null;
+    if(value !== null && typeof value === "object" && col.endsWith("_json")){
+      return JSON.stringify(value);
+    }
+    return value;
+  }
+
   // True upsert (ON CONFLICT DO UPDATE), NOT INSERT OR REPLACE. REPLACE deletes
   // the existing row first, which would fire ON DELETE CASCADE on FK children
   // (job_items -> jobs/results) and destroy newer child rows.
@@ -391,7 +420,7 @@ export async function initSupabaseSync({
       ? ` ON CONFLICT(id) DO UPDATE SET ${nonId.map(c => `${quoteIdent(c)}=excluded.${quoteIdent(c)}`).join(",")}`
       : ` ON CONFLICT(id) DO NOTHING`;
     const sql = `INSERT INTO ${quoteIdent(store)} (${cols.map(quoteIdent).join(",")}) VALUES (${cols.map(() => "?").join(",")})${conflict}`;
-    db.prepare(sql).run(...cols.map(c => data[c]));
+    db.prepare(sql).run(...cols.map(c => toSqliteValue(c, data[c])));
   }
 
   // Apply a remote data row under LWW. Returns true if it changed local state.
