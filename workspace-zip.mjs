@@ -363,8 +363,48 @@ const NEEDS_PAGE_URL_RE = /\bimport\.meta\.url\b|\bnew\s+URL\s*\(\s*(?!["'`][a-z
 const RUNTIME_SCRIPT_RE = /createElement\s*\(\s*["'`]script["'`]\s*\)|document\.write\s*\([^)]*<script|\b(?:Shared)?Worker\s*\(|\bimportScripts\s*\(|\baddModule\s*\(/i;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*([^)]*)/g;
 const RUNTIME_LOADER_RE = /\b(?:(?:Shared)?Worker|importScripts|addModule)\s*\(\s*([^,)]+)/g;
-const LOCAL_LITERAL_RE = /["'`]([^"'`\n]+\.(?:m?js|glb|gltf|fbx|hdr|exr|ktx2|mp3|wav|ogg|m4a|flac|webm|mp4|png|jpe?g|webp|gif|svg|woff2?|ttf|otf|bin|wasm))(?:[?#][^"'`\n]*)?["'`]/gi;
+const LOCAL_EXT_PAT = "(?:m?js|json|glb|gltf|fbx|hdr|exr|ktx2|mp3|wav|ogg|m4a|flac|webm|mp4|png|jpe?g|webp|gif|svg|woff2?|ttf|otf|bin|wasm)";
+const LOCAL_LITERAL_RE = new RegExp(
+  ['"', "'", "`"].map(q => `${q}([^${q}\\n]+\\.${LOCAL_EXT_PAT})(?:[?#][^${q}\\n]*)?${q}`).join("|"),
+  "gi"
+);
+const PROJECT_MANIFEST_RE = /^(?:package(?:-lock)?|tsconfig|jsconfig)\.json$/i;
 const STATIC_IMPORT_RE = /(?:\bfrom\s*|\bimport\s+)["']([^"'\n]+)["']/g;
+
+function templateToPattern(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s.includes("\0") || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(s)) return null;
+  let out = "", hasWild = false;
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "\\" && i + 1 < s.length) {
+      out += s[i + 1];
+      i += 2;
+      continue;
+    }
+    if (s[i] === "$" && s[i + 1] === "{") {
+      let depth = 1, j = i + 2, q = "";
+      while (j < s.length && depth > 0) {
+        const ch = s[j++];
+        if (q) {
+          if (ch === "\\") j++;
+          else if (ch === q) q = "";
+        } else if (ch === '"' || ch === "'") {
+          q = ch;
+        } else if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+      }
+      if (depth !== 0) return null;
+      out += "\0";
+      hasWild = true;
+      i = j;
+    } else {
+      out += s[i++];
+    }
+  }
+  // Ignore bare `${name}.ext` strings (e.g. download filenames) with no static prefix or path slash.
+  if (!hasWild || (out.startsWith("\0") && !out.includes("/"))) return null;
+  return out;
+}
 
 /**
  * Follows index.html through its local scripts and reports whether any of them load more local
@@ -373,7 +413,8 @@ const STATIC_IMPORT_RE = /(?:\bfrom\s*|\bimport\s+)["']([^"'\n]+)["']/g;
  */
 function loadsLocalFilesAtRuntime(workDir) {
   // A lone index.html has nothing else to load.
-  if (listWorkspaceFiles(workDir).length < 2) return false;
+  const workspaceFiles = listWorkspaceFiles(workDir).map(f => f.path);
+  if (workspaceFiles.length < 2) return false;
   const read = rel => fs.readFileSync(path.join(workDir, rel), "utf8");
   const html = read("index.html");
   const seen = new Set();
@@ -381,6 +422,20 @@ function loadsLocalFilesAtRuntime(workDir) {
   const enqueue = (ref, from) => {
     const rel = resolveLocalFile(workDir, ref, from);
     if (rel && !seen.has(rel)) { seen.add(rel); queue.push(rel); }
+  };
+  const matchesLocalTemplate = (ref, from) => {
+    const pattern = templateToPattern(ref);
+    if (!pattern) return false;
+    const isRoot = pattern.startsWith("/");
+    const bases = isRoot || from === "index.html" ? [""] : ["", path.posix.dirname(from)];
+    for (const base of bases) {
+      const joined = isRoot ? pattern.replace(/^\/+/, "") : (base && base !== "." ? `${base}/${pattern}` : pattern);
+      const norm = path.posix.normalize(joined);
+      if (!norm || norm === "." || norm.startsWith("..")) continue;
+      const re = new RegExp(`^${norm.replace(/\0+/g, "\0").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\0/g, ".+")}$`);
+      if (workspaceFiles.some(f => !PROJECT_MANIFEST_RE.test(f) && re.test(f))) return true;
+    }
+    return false;
   };
   const needsServer = (code, from) => {
     if (NEEDS_PAGE_URL_RE.test(code)) return true;
@@ -396,8 +451,14 @@ function loadsLocalFilesAtRuntime(workDir) {
       if (literal ? (resolveLocalFile(workDir, literal) || resolveLocalFile(workDir, literal, from)) : true) return true;
     }
     const injectsScripts = RUNTIME_SCRIPT_RE.test(code);
-    for (const [, ref] of code.matchAll(LOCAL_LITERAL_RE)) {
+    for (const match of code.matchAll(LOCAL_LITERAL_RE)) {
+      const ref = match[1] ?? match[2] ?? match[3];
       if (/\.m?js$/i.test(ref) && !injectsScripts) continue;
+      if (match[3] && ref.includes("${")) {
+        if (matchesLocalTemplate(ref, from)) return true;
+        continue;
+      }
+      if (/\.json$/i.test(ref)) continue;
       // Loaders resolve against the page, imports against the script.
       if ((resolveLocalFile(workDir, ref) || resolveLocalFile(workDir, ref, from)) && !new RegExp(`(?:from|import)\\s*["']${ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(code)) return true;
     }

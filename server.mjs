@@ -2358,14 +2358,14 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/artifacts$/);
     if(match && req.method==="GET"){
-      const row=db.prepare("SELECT id,benchmark_version FROM results WHERE id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT id,test_id,benchmark_version,created,rubric_json FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const runDir=oneShotDir(row.id);
       const listing=listSafeArtifacts(runDir);
       return sendJson(res,200,{
         resultId:Number(row.id),
         hasWorkspaceZip:hasDownloadableWorkspace(runDir),
-        hasMultiFileWebApp:hasMultiFileWorkWebApp(runDir),
+        hasMultiFileWebApp:classifyResultVersion(row)===V3_VERSION && hasMultiFileWorkWebApp(runDir),
         ...listing
       });
     }
@@ -2451,7 +2451,7 @@ async function handleApi(req,res,url){
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
       const runDir=oneShotDir(row.id);
-      if(hasMultiFileWorkWebApp(runDir)){
+      if(effectiveVersion===V3_VERSION && hasMultiFileWorkWebApp(runDir)){
         res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html`, "Cache-Control":"no-store" });
         return res.end();
       }

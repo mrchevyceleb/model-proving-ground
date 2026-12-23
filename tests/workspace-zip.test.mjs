@@ -160,7 +160,20 @@ test("only builds that load local files at runtime are routed to work-play", () 
     ["CDN import", false, { "index.html": '<script type=module>await import("https://esm.sh/three")</script>', "m.css": "" }],
     ["dev server beside the page", false, { "index.html": '<script src="a.js"></script>', "a.js": "let a=1", "server.mjs": "import.meta.url" }],
     ["single file", false, { "index.html": '<script>new URL("?level=2", location.href)</script>' }],
-    ["only .scratch files beside the page", false, { "index.html": '<script>new URL("a", location.href)</script>', ".scratch/x.js": "1" }]
+    ["only .scratch files beside the page", false, { "index.html": '<script>new URL("a", location.href)</script>', ".scratch/x.js": "1" }],
+    ["template-literal GLB load through src/main.js -> ./game/assets.js", true, { "index.html": '<script type="module" src="src/main.js"></script>', "src/main.js": 'import { loadModel } from "./game/assets.js"; loadModel("fighters");', "src/game/assets.js": 'export const loadModel = name => loader.load(`assets/${name}.glb`);', "assets/fighters.glb": "glTF", "assets/world.glb": "glTF" }],
+    ["template-literal audio load with ./ prefix", true, { "index.html": '<script type="module" src="src/main.js"></script>', "src/main.js": 'fetch(`./audio/${clip}.ogg`)', "audio/jump.ogg": "OggS" }],
+    ["single-quoted local asset beside double-quoted strings", true, { "index.html": '<script src="a.js"></script>', "a.js": 'const mode = "sfx"; fetch(\'./audio/jump.ogg\'); const end = "ok";', "audio/jump.ogg": "OggS" }],
+    ["template-literal local JSON load", true, { "index.html": '<script type="module" src="src/main.js"></script>', "src/main.js": 'fetch(`levels/${id}.json`)', "levels/1.json": "{}" }],
+    ["template-literal relative to importing script dir", true, { "index.html": '<script type="module" src="src/main.js"></script>', "src/main.js": 'import "./game/assets.js"', "src/game/assets.js": 'loader.load(`../../assets/${name || \'world\'}.glb`)', "assets/world.glb": "glTF" }],
+    ["template-literal with quoted brace inside interpolation", true, { "index.html": '<script type="module" src="src/main.js"></script>', "src/main.js": 'fetch(`assets/${name || "{"}.glb`)', "assets/world.glb": "glTF" }],
+    ["template-literal with no matching file on disk", false, { "index.html": '<script type="module" src="src/main.js"></script>', "src/main.js": 'loader.load(`assets/${name}.glb`)', "assets/icon.png": "PNG", "other/fighters.glb": "glTF" }],
+    ["template-literal JSON with no matching folder", false, { "index.html": '<script>fetch(`levels/${id}.json`)</script>', "package.json": "{}" }],
+    ["bare download filename template ignores root package.json", false, { "index.html": '<script>a.download = `${name}.json`</script>', "package.json": "{}" }],
+    ["static download filename package.json stays single-file", false, { "index.html": '<script>a.download = "package.json"</script>', "package.json": "{}" }],
+    ["dot-slash template JSON ignores root package.json", false, { "index.html": '<script>fetch(`./${name}.json`)</script>', "package.json": "{}" }],
+    ["external URL template literal stays single-file", false, { "index.html": '<script>fetch(`https://cdn.example.com/assets/${name}.glb`)</script>', "assets/fighters.glb": "glTF" }],
+    ["single-file build with template asset string stays single-file", false, { "index.html": '<script>loader.load(`assets/${name}.glb`)</script>' }]
   ];
   for (const [name, expected, files] of cases) {
     const runDir = mkTmpDir();
@@ -361,6 +374,30 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     assert.ok(wpEscape.status === 403 || wpEscape.status === 404, `expected 403/404, got ${wpEscape.status}`);
     const wpSlashEscape = await fetch(`${base}/api/results/9200903/work-play/sub%2f..%2f..%2fcli.json`);
     assert.equal(wpSlashEscape.status, 403);
+
+    // 6. V3 template-literal GLB build redirects /play -> /work-play/index.html; V2 stays on srcdoc.
+    const db3 = new DatabaseSync(dbPath);
+    db3.prepare(`INSERT INTO results (id, model_id, model, test_id, test, type, status, output, benchmark_version, created) VALUES (9200904, 9100054, 'Claude Sonnet 5.6', 'elden-ring', 'Elden Ring Boss Fight', 'html', 'complete', '<!doctype html><h1>V3</h1>', 'v3.0', ?)`).run(Date.now());
+    db3.prepare(`INSERT INTO results (id, model_id, model, test_id, test, type, status, output, benchmark_version, created) VALUES (9200905, 9100054, 'Claude Sonnet 5.6', 'elden-ring', 'Elden Ring Boss Fight', 'html', 'complete', '<!doctype html><h1>V2</h1>', 'v2.0', ?)`).run(Date.now());
+    db3.close();
+    for (const [ver, id] of [["v3", "r9200904"], ["v2", "r9200905"]]) {
+      const wd = path.join(arenaRoot, ver, id, "work");
+      writeFile(path.join(wd, "index.html"), '<!doctype html><script type="module" src="src/main.js"></script>');
+      writeFile(path.join(wd, "src", "main.js"), 'import { loadModel } from "./game/assets.js"; loadModel("fighters");');
+      writeFile(path.join(wd, "src", "game", "assets.js"), 'export const loadModel = n => loader.load(`assets/${n}.glb`);');
+      writeFile(path.join(wd, "assets", "fighters.glb"), "glTF");
+    }
+    const artV3 = await (await fetch(`${base}/api/results/9200904/artifacts`)).json();
+    assert.equal(artV3.hasMultiFileWebApp, true);
+    const playV3 = await fetch(`${base}/api/results/9200904/play`, { redirect: "manual" });
+    assert.equal(playV3.status, 302);
+    assert.equal(playV3.headers.get("location"), "/api/results/9200904/work-play/index.html");
+
+    const artV2 = await (await fetch(`${base}/api/results/9200905/artifacts`)).json();
+    assert.equal(artV2.hasMultiFileWebApp, false);
+    const playV2 = await fetch(`${base}/api/results/9200905/play`, { redirect: "manual" });
+    assert.equal(playV2.status, 200);
+    assert.match(await playV2.text(), /<iframe/i);
   } finally {
     proc.kill();
     await new Promise(r => setTimeout(r, 200));
