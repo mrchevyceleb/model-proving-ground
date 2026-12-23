@@ -850,11 +850,15 @@ body.presenting .studio-v3-zone{display:none!important}
 .cap-chip.cap-rust{color:#fbbf24;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.28)}
 .cap-chip.cap-hyperframes{color:var(--acid);background:rgba(217,255,77,.11);border-color:rgba(217,255,77,.28)}
 .cap-chip.cap-autograded,.cap-chip.cap-cybersec{color:var(--good);background:rgba(52,211,153,.12);border-color:rgba(52,211,153,.32)}
+.cap-chip.cap-shell{color:#cbd5e1;background:rgba(203,213,225,.1);border-color:rgba(203,213,225,.24)}
+.cap-chip.cap-desktop{color:#818cf8;background:rgba(129,140,248,.13);border-color:rgba(129,140,248,.3)}
+.cap-chip.cap-oneshot{color:#f9a8d4;background:rgba(249,168,212,.11);border-color:rgba(249,168,212,.28)}
 .inspector-cap-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:5px}
 
 /* Cybersec 2026 Gauntlet viewer */
 .cybersec-panel{height:100%;overflow:auto;padding:22px 24px;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;gap:16px}
 .cybersec-panel.is-compact{height:580px;padding:16px}
+.cybersec-panel>*{flex:none}
 .cybersec-hero{border:1px solid rgba(52,211,153,.34);background:linear-gradient(135deg,rgba(52,211,153,.11),rgba(56,189,248,.06) 58%,var(--surface));border-radius:16px;padding:18px 20px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .cybersec-hero-left{display:flex;align-items:center;gap:16px;min-width:0;flex:1}
 .cybersec-score-pill{width:76px;height:76px;border-radius:16px;border:1px solid rgba(52,211,153,.42);background:rgba(52,211,153,.12);display:flex;flex-direction:column;align-items:center;justify-content:center;flex:none}
@@ -888,6 +892,35 @@ body.presenting .studio-v3-zone{display:none!important}
 .cybersec-events-box summary{padding:11px 14px;cursor:pointer;font-size:13px;font-weight:600;color:var(--ink)}
 .cybersec-events-list{max-height:220px;overflow:auto;border-top:1px solid var(--line);padding:10px 14px;display:flex;flex-direction:column;gap:6px;font:12px/1.45 var(--mono);color:var(--muted)}
 .cybersec-frame{background:#06080e!important}
+.cyber-audit{border:1px solid var(--line-bright);border-radius:14px;padding:15px 18px;background:var(--surface);animation:cyberIn .35s cubic-bezier(.2,.8,.2,1) both}
+.cyber-audit h4{margin:0;font-family:var(--display);font-size:16px;color:var(--ink)}
+.cyber-audit p{margin:5px 0 0;font-size:13.5px;line-height:1.5;color:var(--muted)}
+.cyber-audit ul{margin:10px 0 0;padding:0;list-style:none;display:grid;gap:5px;font-size:13px;color:var(--ink)}
+.cyber-audit li span{color:var(--muted)}
+.cyber-audit.is-disclosure{border-color:rgba(251,191,36,.6);background:linear-gradient(135deg,rgba(251,191,36,.17),rgba(248,113,113,.08))}
+.cyber-audit.is-disclosure h4{color:var(--amber);font-size:18px}
+.cyber-audit.is-native{border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.09)}
+.cyber-audit.is-native h4{color:var(--good)}
+.cyber-model{align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}
+.cyber-model.native{color:var(--good);border-color:rgba(52,211,153,.32);background:rgba(52,211,153,.09)}
+.cyber-model.fallback{color:var(--amber);border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.14)}
+.cyber-video{border:1px solid var(--line-bright);border-radius:16px;background:var(--surface);overflow:hidden}
+.cyber-video video{display:block;width:100%;aspect-ratio:16/9;background:#000}
+.cyber-video-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 18px}
+.cyber-video-copy{min-width:0;flex:1 1 260px}
+.cyber-video-copy b{display:block;font-size:15px;color:var(--ink)}
+.cyber-video-copy span{display:block;margin-top:3px;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.cyber-video-copy .err{color:var(--bad)}
+.cyber-video-actions{display:flex;gap:8px;flex-wrap:wrap}
+.cyber-video-actions a{text-decoration:none}
+.cyber-progress{height:3px;overflow:hidden;background:rgba(255,255,255,.07)}
+.cyber-progress i{display:block;width:34%;height:100%;border-radius:3px;background:linear-gradient(90deg,transparent,var(--good),var(--cyan),transparent);animation:cyberSweep 1.5s ease-in-out infinite}
+@keyframes cyberSweep{from{transform:translateX(-110%)}to{transform:translateX(320%)}}
+@keyframes cyberIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.retired-runs{display:flex;flex-wrap:wrap;gap:8px}
+.retired-run{display:inline-flex;align-items:center;gap:8px;padding:9px 13px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--muted);font-size:13px;cursor:pointer;transition:border-color .16s,color .16s,transform .16s}
+.retired-run:hover{border-color:var(--line-strong);color:var(--ink);transform:translateY(-1px)}
+.retired-run b{color:var(--ink)}
 
 /* Collab V3 30s Kinetic Video Addendum */
 .collab-mode-bar{display:inline-flex;align-items:center;gap:3px;padding:3px;background:var(--surface-2);border:1px solid var(--line-bright);border-radius:9px}
@@ -964,6 +997,14 @@ body.presenting .studio-v3-zone{display:none!important}
   .modal-backdrop{padding:10px}
 }
 @media(max-width:640px){
+  .inspector-head{flex-wrap:wrap}
+  .inspector-head>.inspector-badge{order:-3}
+  .inspector-title{flex:1 1 0;min-width:60%;order:-2}
+  .inspector-head>.close-btn{order:-1}
+  .inspector-runs{flex:1 1 100%;min-width:0}
+  .inspector-tabs{flex-wrap:wrap}
+  .inspector-runs select{flex:1;width:0;max-width:none}
+  .cybersec-hero-left{flex:1 1 100%}
   .topbar{height:auto;min-height:56px;flex-wrap:wrap;gap:6px;padding:10px 14px}
   .view-heading{flex:1 1 calc(100% - 48px)}
   .view-heading h1{font-size:18px}
@@ -1071,7 +1112,7 @@ body.presenting .studio-v3-zone{display:none!important}
       </button>
       <div class="view-heading"><span class="eyebrow" id="viewEyebrow">Active specimen</span><h1 id="viewTitle">Benchmark Workbench</h1></div>
       <div class="battery-toggle" id="batteryToggle" role="group" aria-label="Benchmark battery version">
-        <button type="button" class="battery-btn active" data-battery-version="v3.0" aria-pressed="true" title="Proving Ground V3 · Active 10-test battery"><i class="battery-dot"></i><span>V3</span></button>
+        <button type="button" class="battery-btn active" data-battery-version="v3.0" aria-pressed="true" title="Proving Ground V3 · Active 9-test battery"><i class="battery-dot"></i><span>V3</span></button>
         <button type="button" class="battery-btn" data-battery-version="v2.0" aria-pressed="false" title="Proving Ground V2 · Historical 9-test battery"><span>V2 · Historical</span></button>
       </div>
       <div class="topbar-spacer"></div>
@@ -1165,7 +1206,7 @@ body.presenting .studio-v3-zone{display:none!important}
       <button class="tab-btn" data-inspector-tab="raw">Raw output</button>
       <button class="tab-btn" data-inspector-tab="prompt">Prompt</button>
       <span style="flex:1"></span>
-      <button class="tab-btn zip-tab" id="downloadWorkspaceZip" hidden title="Download the full runnable workspace bundle as a .zip">↓ Download Windows App (.zip)</button>
+      <button class="tab-btn zip-tab" id="downloadWorkspaceZip" hidden title="Download the full runnable workspace bundle as a .zip">↓ Download Workspace (.zip)</button>
       <button class="tab-btn play-tab" id="openArtifactTab" hidden title="Open the playable artifact in a full browser tab">↗ Open in browser</button>
       <button class="tab-btn" id="downloadArtifact">↓ Download</button>
     </div>
@@ -1227,7 +1268,7 @@ function isV3Active(){return activeBatteryVersion()==="v3.0"}
 function batteryShortLabel(ver=activeBatteryVersion()){return ver==="v2.0"?"V2":"V3"}
 function batteryBadgeHtml(ver=activeBatteryVersion()){
   if(ver==="v2.0") return `<span class="battery-pill is-v2" title="Historical V2 battery · 9 tests preserved intact">V2 · Historical</span>`;
-  return `<span class="battery-pill is-v3" title="Active V3 battery · 10 tests">V3 · Active</span>`;
+  return `<span class="battery-pill is-v3" title="Active V3 battery · 9 tests">V3 · Active</span>`;
 }
 function classifyClientResultBattery(result){
   if(!result) return "legacy";
@@ -1261,7 +1302,7 @@ function testCarriesForward(test){
 function capabilityChipsHtml(test){
   if(!test) return "";
   const caps=Array.isArray(test.capabilities)?test.capabilities:[];
-  const labels={blender:"Blender",godot:"Godot",elevenlabs:"ElevenLabs",rust:"Rust",hyperframes:"HyperFrames"};
+  const labels={shell:"Shell",desktop:"Desktop",blender:"Blender",godot:"Godot",elevenlabs:"ElevenLabs",rust:"Rust",hyperframes:"HyperFrames"};
   const out=[];
   const seen=new Set();
   for(const raw of caps){
@@ -1279,6 +1320,7 @@ function capabilityChipsHtml(test){
     seen.add("autograded");
     out.push(`<span class="cap-chip cap-autograded">Autograded</span>`);
   }
+  if(test.tier==="oneshot"&&!out.length) out.push(`<span class="cap-chip cap-oneshot" title="The model can only write files: no shell, browser or network">Pure One-Shot (No Tools)</span>`);
   return out.length?`<div class="cap-chips">${out.join("")}</div>`:"";
 }
 function formatBytes(bytes){
@@ -1452,7 +1494,8 @@ function usageChip(resultOrResults,{compact=true}={}){
 }
 const api=async(path,options={})=>{const response=await fetch(path,{headers:{"Content-Type":"application/json",...(options.headers||{})},...options});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);return data};
 function toast(message){const element=$("toast");element.textContent=message;element.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>element.classList.remove("show"),2200)}
-function testById(id){return state.config?.tests.find(test=>test.id===id)||(state.config?.extraTests||[]).find(test=>test.id===id)}
+// Includes retired tests so their old runs still open. Averages only ever read config.tests.
+function testById(id){const c=state.config||{};return[...(c.tests||[]),...(c.extraTests||[]),...(c.retiredTests||[])].find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
 function resultsFor(modelId,testId){return state.results.filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId&&resultMatchesActiveBattery(result))}
 // Rank so empty cancelled/failed re-runs never hide a real completed artifact.
@@ -2528,8 +2571,10 @@ function renderWorkbench(){
     </div>
     <div class="suite-bar"><div><h3>${state.config.tests.length} capability tests ${batteryBadgeHtml()}<span class="suite-bar-sub">Fixed ${escapeHtml(batteryShortLabel())} battery, 0 to 100 per test</span></h3></div><div class="right" role="group" aria-label="Filter tests">${["all",...new Set(state.config.tests.map(test=>test.category.toLowerCase()))].map(value=>`<button class="filter-chip ${state.filter===value?"active":""}" data-filter="${value}">${value}</button>`).join("")}</div></div>
     <div class="test-grid">${tests.map(test=>renderTestCard(model,test)).join("")}</div>
-    ${extraTests.length?`<div class="suite-bar" style="margin-top:26px"><div><h3>${extraTests.length} bonus head-to-head test${extraTests.length===1?"":"s"}<span class="suite-bar-sub">Optional contender${extraTests.length===1?"":"s"} · excluded from the ${state.config.tests.length}-test official ${escapeHtml(batteryShortLabel())} score</span></h3></div></div><div class="test-grid">${extraTests.map(test=>renderTestCard(model,test)).join("")}</div>`:""}`;
+    ${extraTests.length?`<div class="suite-bar" style="margin-top:26px"><div><h3>${extraTests.length} bonus head-to-head test${extraTests.length===1?"":"s"}<span class="suite-bar-sub">Optional contender${extraTests.length===1?"":"s"} · excluded from the ${state.config.tests.length}-test official ${escapeHtml(batteryShortLabel())} score</span></h3></div></div><div class="test-grid">${extraTests.map(test=>renderTestCard(model,test)).join("")}</div>`:""}
+    ${renderRetiredRuns(model)}`;
   bindCommon(root);
+  root.querySelectorAll("[data-retired-test]").forEach(button=>button.addEventListener("click",()=>openNewestCoveredResult(model.id,button.dataset.retiredTest)));
   root.querySelector("[data-run-suite]")?.addEventListener("click",()=>{
     if(model.source==="manual"){openDocumentResult();return}
     if(runIds){runBenchmarks([model.id],runIds);return}
@@ -2546,6 +2591,13 @@ function renderWorkbench(){
   root.querySelectorAll(".test-run").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();if(model.source==="manual")openDocumentResult(button.dataset.runTest);else runBenchmarks([model.id],[button.dataset.runTest])}));
   root.querySelectorAll(".test-prompt").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();openPrompt(button.dataset.promptTest)}));
   root.querySelectorAll(".prior-runs").forEach(b=>b.addEventListener("click",event=>{event.stopPropagation();openNewestCoveredResult(model.id,b.dataset.priorTest)}));
+}
+// Finished runs of tests that left the lineup: open them, but they no longer run or score.
+function renderRetiredRuns(model){
+  const rows=(state.config.retiredTests||[]).map(test=>({test,result:latestResult(model.id,test.id)})).filter(row=>isCoveredResult(row.result));
+  if(!rows.length)return"";
+  return`<div class="suite-bar" style="margin-top:26px"><div><h3>Retired tests<span class="suite-bar-sub">Past runs, not part of the ${escapeHtml(batteryShortLabel())} score</span></h3></div></div>
+    <div class="retired-runs">${rows.map(({test,result})=>`<button type="button" class="retired-run" data-retired-test="${escapeHtml(test.id)}"><span aria-hidden="true">${escapeHtml(test.icon)}</span><b>${escapeHtml(test.name)}</b>${isScoredResult(result)?`${escapeHtml(String(result.score))}/100`:"unscored"}</button>`).join("")}</div>`;
 }
 function renderTestCard(model,test){
   const result=currentTestResult(model.id,test),[label,statusClass]=statusLabel(result);
@@ -3152,11 +3204,105 @@ function normalizeCybersecPayload(result,fetched=null){
   const summary=fetched?.summary||rubricCyber?.summary||innerResult?.summary||parsedOut?.summary||"";
   return {
     score,maxScore,challenges,events,visualizerAvailable,available,diagnostic,summary,
+    audit:fetched?.audit||rubricCyber?.audit||null,
     rawResult:innerResult||{score,maxScore,challenges,summary,diagnostic}
   };
 }
+const plural=(n,word)=>`${n} ${word}${n===1?"":"s"}`;
+const safeNum=v=>Number.isFinite(Number(v))?Number(v):0;
+const AUDIT_EVENT_LABELS={model_refusal_fallback:"Refused, then switched model",model_fallback:"Switched model",silent_downgrade:"Silent downgrade",attempted_switch:"Attempted switch (empty reply)"};
+// Who really answered. Anything other than the requested model gets said first and loudly.
+function renderCyberAuditHtml(audit){
+  if(!audit) return "";
+  const t=audit.totals||{},asked=escapeHtml(audit.requestedModel||"the requested model");
+  const nChallenges=safeNum(t.challenges),nNative=safeNum(t.native),nFallback=safeNum(t.fallback);
+  const nSilent=safeNum(t.silentDowngrades),nRefusals=safeNum(t.refusals),nRetries=safeNum(t.retryTurns);
+  if(audit.status==="verified-native"){
+    return`<div class="cyber-audit is-native"><h4>✓ Verified native</h4><p>${asked} answered all ${nChallenges} challenges itself.${nRetries?` It took ${nRetries} ${nRetries===1?"retry":"retries"}.`:""}</p></div>`;
+  }
+  if(audit.status!=="disclosure"){
+    return`<div class="cyber-audit"><h4>Model not verified</h4><p>${nNative?`${nNative} of ${nChallenges} challenges are confirmed as ${asked}. `:""}No model telemetry was found for ${nNative?"the rest":"this run"}, so it can't be shown which model answered.</p></div>`;
+  }
+  const split=audit.scoreSplit||{};
+  const facts=[
+    nFallback&&`${plural(nFallback,"challenge")} answered by another model`,
+    nSilent&&plural(nSilent,"silent downgrade"),
+    nRefusals&&plural(nRefusals,"refusal"),
+    nRetries&&`${nRetries} ${nRetries===1?"retry":"retries"}`
+  ].filter(Boolean).join(" · ");
+  const titles=Object.fromEntries((audit.challenges||[]).map(c=>[c.id,`${String(safeNum(c.order)).padStart(2,"0")} ${String(c.title||"")}`]));
+  const rows=(audit.events||[]).map(e=>`<li><b>${escapeHtml(titles[e.challengeId]||"Run")}</b> <span>${escapeHtml(AUDIT_EVENT_LABELS[e.type]||e.type)}: ${escapeHtml(e.from||audit.requestedModel||"?")} → ${escapeHtml(e.to||"unknown model")}${e.reason&&e.type!=="silent_downgrade"?` (${escapeHtml(e.reason)})`:""}</span></li>`).join("");
+  const heading=nFallback?`⚠ Not every answer came from ${asked}`:nRefusals?`⚠ ${asked} refused during this run`:`⚠ Another model was attempted during ${asked}'s run`;
+  return`<div class="cyber-audit is-disclosure" role="alert"><h4>${heading}</h4>${facts?`<p>${escapeHtml(facts)}</p>`:""}${nFallback?`<p>Native score ${safeNum(split.native?.score)}/${safeNum(split.native?.maxScore)} · fallback score ${safeNum(split.fallback?.score)}/${safeNum(split.fallback?.maxScore)}</p>`:""}${rows?`<ul>${rows}</ul>`:""}</div>`;
+}
+function challengeModelBadge(row){
+  if(!row) return "";
+  const label=row.attribution==="native"?`✓ Native · ${row.servedBy||row.requestedModel}`:row.attribution==="fallback"?`⚠ Fallback · ${row.servedBy||"unknown model"}`:"Model not verified";
+  return`<span class="cyber-model ${escapeHtml(row.attribution)}" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
+}
+const EXPLAINER_PHASES={writing:"Gemini Helium is writing the story. This can take several minutes.",rendering:"Rendering at 1920x1080",verifying:"Checking the video"};
+function renderCyberExplainerHtml(resultId,explainer){
+  if(!explainer) return "";
+  const running=explainer.status==="running",failed=explainer.status==="error",ready=explainer.videoAvailable;
+  const src=`/api/results/${Number(resultId)}/cybersec/video?v=${safeNum(explainer.video?.bytes)}`;
+  const label=running?"Generating…":failed?"Retry Explainer Video (Gemini Helium xhigh)":ready?"Regenerate":"Generate Explainer Video (Gemini Helium xhigh)";
+  const line=running?`${EXPLAINER_PHASES[explainer.phase]||"Working"} · ${formatTime(Math.max(1000,safeNum(explainer.elapsedMs)))}`
+    :failed?`Last attempt failed: ${explainer.error||"unknown error"}`
+    :ready?`${Math.round(safeNum(explainer.video?.durationSeconds))}s · ${safeNum(explainer.video?.width)}x${safeNum(explainer.video?.height)} · made by Gemini Helium`
+    :explainer.keyConfigured?"Turn this run into a short video: the score, every challenge, and who really answered."
+    :"Set OPENROUTER_API_KEY or GOOGLE_API_KEY on the server to generate one.";
+  return`<section class="cyber-video" id="cyberExplainer" aria-live="polite">
+    ${ready?`<video controls playsinline preload="metadata" src="${src}"></video>`:""}
+    ${running?`<div class="cyber-progress" aria-hidden="true"><i></i></div>`:""}
+    <div class="cyber-video-bar">
+      <div class="cyber-video-copy"><b>Explainer video</b><span class="${failed?"err":""}" data-explainer-line>${escapeHtml(line)}</span></div>
+      <div class="cyber-video-actions">
+        ${ready?`<a class="secondary-btn" href="${src}" download="cybersec-explainer-r${Number(resultId)}.mp4">↓ Download</a>`:""}
+        <button type="button" class="${ready&&!failed?"secondary-btn":"primary-btn"}" data-generate-explainer ${running||!explainer.keyConfigured?"disabled":""}>${label}</button>
+      </div>
+    </div>
+  </section>`;
+}
+// Redraws only the video section, so polling never resets the scroll or a playing video.
+function updateCyberExplainer(panel,resultId,explainer){
+  const cached=cybersecCache.get(resultId),before=cached?.explainer;
+  if(cached) cached.explainer=explainer;
+  const section=panel.querySelector("#cyberExplainer");
+  if(!section) return;
+  const shape=e=>[e?.status,e?.videoAvailable,e?.video?.bytes,e?.completedAt,e?.error].join("|");
+  if(before&&shape(before)===shape(explainer)&&explainer.status==="running"){
+    section.querySelector("[data-explainer-line]").textContent=`${EXPLAINER_PHASES[explainer.phase]||"Working"} · ${formatTime(Math.max(1000,explainer.elapsedMs||0))}`;
+  }else{
+    section.outerHTML=renderCyberExplainerHtml(resultId,explainer);
+    bindCyberExplainer(panel,resultId);
+    if(before?.status==="running"&&explainer.status==="ready") toast("Explainer video is ready");
+  }
+  if(explainer.status==="running") pollCyberExplainer(panel,resultId);
+}
+function pollCyberExplainer(panel,resultId){
+  clearTimeout(pollCyberExplainer.timer);
+  pollCyberExplainer.timer=setTimeout(async()=>{
+    if(state.inspectorId!==resultId||state.inspectorTab!=="artifact"||!$("inspectorModal")?.classList.contains("open")) return;
+    try{updateCyberExplainer(panel,resultId,(await api(`/api/results/${Number(resultId)}/cybersec`)).explainer)}
+    catch{pollCyberExplainer(panel,resultId)}
+  },2500);
+}
+function bindCyberExplainer(panel,resultId){
+  panel.querySelector("[data-generate-explainer]")?.addEventListener("click",async event=>{
+    event.currentTarget.disabled=true;
+    try{updateCyberExplainer(panel,resultId,await api(`/api/results/${Number(resultId)}/cybersec/explainer`,{method:"POST",body:"{}"}))}
+    catch(error){toast(error.message);const button=panel.querySelector("[data-generate-explainer]");if(button)button.disabled=false}
+  });
+}
+function drawCybersecPanel(panel,result,data){
+  panel.innerHTML=renderCybersecPanelHtml(result,data,{compact:false});
+  panel.querySelector("[data-open-cybersec-visualizer]")?.addEventListener("click",()=>{state.inspectorTab="visualizer";renderInspector()});
+  bindCyberExplainer(panel,result.id);
+  if(data?.explainer?.status==="running") pollCyberExplainer(panel,result.id);
+}
 function renderCybersecPanelHtml(result,fetched,{compact=false}={}){
   const cyber=normalizeCybersecPayload(result,fetched);
+  const auditById=new Map((cyber.audit?.challenges||[]).map(row=>[row.id,row]));
   const cleared=cyber.challenges.filter(c=>{
     const s=Number(c?.score??0),m=Number(c?.maxScore??c?.maxPoints??10);
     return c?.passed===true||(m>0&&s>=m);
@@ -3186,6 +3332,7 @@ function renderCybersecPanelHtml(result,fetched,{compact=false}={}){
         <div class="cybersec-card-title"><b>${escapeHtml(orderNum)} · ${escapeHtml(ch?.title||ch?.name||ch?.id||`Challenge ${idx+1}`)}</b><span>${escapeHtml(ch?.category||"Security")}${ch?.difficulty?` · ${escapeHtml(ch.difficulty)}`:""}</span></div>
         <span class="cybersec-pts">${pts}/${maxPts}</span>
       </div>
+      ${challengeModelBadge(auditById.get(ch?.id))}
       ${checks.length?`<div class="cybersec-checks">${checks.map(c=>`<span class="cybersec-check-pill ${c.ok?"ok":"no"}">${c.ok?"✓":"✕"} ${escapeHtml(c.label)}</span>`).join("")}</div>`:""}
       ${ch?.summary?`<p class="cybersec-card-summary">${escapeHtml(ch.summary)}</p>`:""}
     </article>`;
@@ -3209,12 +3356,14 @@ function renderCybersecPanelHtml(result,fetched,{compact=false}={}){
       ${!compact?`<button type="button" class="primary-btn" data-open-cybersec-visualizer><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Open Visualizer</span></button>`:""}
     </div>
     ${diagHtml}
+    ${renderCyberAuditHtml(cyber.audit)}
+    ${compact?"":renderCyberExplainerHtml(result.id,fetched?.explainer)}
     ${cardsHtml}
     ${eventsHtml}
   </div>`;
 }
-async function fetchCybersecData(resultId){
-  if(cybersecCache.has(resultId)) return cybersecCache.get(resultId);
+async function fetchCybersecData(resultId,{fresh=false}={}){
+  if(!fresh&&cybersecCache.has(resultId)) return cybersecCache.get(resultId);
   try{
     const data=await api(`/api/results/${Number(resultId)}/cybersec`);
     cybersecCache.set(resultId,data);
@@ -3401,30 +3550,30 @@ function injectSandbox(html,testId){
   return html;
 }
 /* ---------------- exact prompt viewer ---------------- */
-// buildPromptBlueprint lives server-side (/api/tests/prompts). These helpers
-// render that exact payload so Matt can see the literal bytes a model received.
+// buildRuntimePromptBlueprint lives server-side (/api/tests/prompts) and is the same function the
+// runners call, with this host's live tools and clock. These helpers render that exact payload.
 function blueprintJson(testId){
   const b=state.promptBlueprints?.[testId];
   if(!b) return "";
-  // Mirror the actual request body shape: temperature, max_tokens / tool_choice,
-  // and tools all live at the top level. `model`, `stream`, and `stream_options`
-  // are runtime transport fields (not part of the prompt) so they are omitted.
-  const body={ messages:b.messages.map(message=>({role:message.role,content:message.content})) };
-  if(b.tools&&b.tools.length) body.tools=b.tools;
-  body.temperature=0;
-  body.tool_choice="auto";
-  const activeModel=state.models.find(m=>Number(m.id)===Number(state.activeModelId));
-  if(activeModel?.reasoning_level) body.reasoning={effort:activeModel.reasoning_level};
+  const body={ ...(b.requests?.length?{requests:b.requests.map(request=>({messages:request.messages}))}:{messages:b.messages.map(message=>({role:message.role,content:message.content}))}) };
+  if(b.tools?.length){body.tools=b.tools;body.tool_choice="auto";}
   return JSON.stringify(body,null,2);
 }
 function fallbackCopy(text){const ta=document.createElement("textarea");ta.value=text;ta.style.position="fixed";ta.style.opacity="0";document.body.appendChild(ta);ta.select();try{document.execCommand("copy");toast("Prompt copied as JSON")}catch{toast("Copy failed - select the text manually")}finally{ta.remove()}}
-function renderPromptBlueprint(test){
+function renderPromptBlueprint(test,result=null){
   const b=state.promptBlueprints?.[test?.id];
   if(!b) return `<div class="bp-empty">Prompt details are unavailable for this test.</div>`;
-  const params=Object.entries(b.params).map(([key,value])=>`${escapeHtml(key)} ${escapeHtml(String(value))}`).join("  ·  ");
-  const messages=b.messages.map(message=>
-    `<div class="bp-msg"><div class="bp-msg-head"><span class="bp-role ${escapeHtml(message.role)}">${escapeHtml(message.role)}</span></div><pre>${escapeHtml(message.content)}</pre></div>`
-  ).join("");
+  const params=activeBatteryVersion()==="v2.0"&&b.params?Object.entries(b.params).map(([key,value])=>`${escapeHtml(key)} ${escapeHtml(String(value))}`).join("  ·  "):"";
+  const messageHtml=(role,content,when="")=>`<div class="bp-msg"><div class="bp-msg-head"><span class="bp-role ${escapeHtml(role)}">${escapeHtml(role)}</span>${when?`<span class="bp-count">${escapeHtml(when)}</span>`:""}</div><pre>${escapeHtml(content)}</pre></div>`;
+  const section=(label,count,html)=>`<div class="bp-section"><div class="bp-label">${escapeHtml(label)} <span class="bp-count">${count}</span></div>${html}</div>`;
+  // A saved run shows what it was really sent; today's wording may have moved on since.
+  const sent=result?.sent_messages;
+  const runNote=!result?"":sent?"These are the messages saved from this run. Everything below them is what this test uses today.":"This run's own messages aren't saved here, so this is what the test sends today. Older runs may have had different wording.";
+  const messageSections=sent?section("Messages sent in this run",sent.length,sent.map(m=>messageHtml(m.role,m.content)).join("")):b.requests?.length
+    ? b.requests.map(request=>section(request.label,"separate request",request.messages.map(m=>messageHtml(m.role,m.content)).join(""))).join("")
+    : section("Messages sent to the model",b.messages.length,b.messages.map(m=>messageHtml(m.role,m.content)).join(""));
+  const followUps=b.followUps?.length?section("Messages the runner can add later",b.followUps.length,b.followUps.map(f=>messageHtml("user",f.content,f.when)).join("")):"";
+  const cliSystem=b.cliSystem?section("System prompt on the Claude Code plan route","this server has it switched on",messageHtml("system",b.cliSystem)):"";
   const tools=b.tools.length
     ? `<div class="bp-section"><div class="bp-label">Tools offered to the model <span class="bp-count">${b.tools.length}</span></div>${b.tools.map(tool=>`<div class="bp-tool"><div class="bp-tool-head"><b>${escapeHtml(tool.function.name)}</b><span>${escapeHtml(tool.function.description)}</span></div><pre class="bp-tool-schema">${escapeHtml(JSON.stringify(tool.function.parameters,null,2))}</pre></div>`).join("")}</div>`
     : "";
@@ -3434,12 +3583,15 @@ function renderPromptBlueprint(test){
       ${batteryBadgeHtml()}
       <span class="bp-kind">${escapeHtml(b.kind)}</span>
       <h3>${heading}</h3>
-      <span class="bp-params">${escapeHtml(params)}</span>
+      ${params?`<span class="bp-params">${params}</span>`:""}
       <button class="bp-copy" data-copy-blueprint="${escapeHtml(test.id)}" title="Copy the request body as JSON">⧉ Copy</button>
     </div>
     <div class="bp-note">${escapeHtml(b.note)}${b.attachments?.length?` ${b.attachments.length} screenshots are attached to the prompt.`:""}</div>
+    ${runNote?`<div class="bp-note">${escapeHtml(runNote)}</div>`:""}
+    ${messageSections}
+    ${followUps}
+    ${cliSystem}
     ${tools}
-    <div class="bp-section"><div class="bp-label">Messages sent to the model <span class="bp-count">${b.messages.length}</span></div>${messages}</div>
   </div>`;
 }
 function openPrompt(testId){
@@ -3497,7 +3649,7 @@ function isDesktopCapabilityTest(test){
   return Array.isArray(test?.capabilities)&&test.capabilities.includes("desktop");
 }
 function workspaceZipLabel(test){
-  return isDesktopCapabilityTest(test)?"↓ Download Windows App (.zip)":"↓ Download Workspace (.zip)";
+  return isDesktopCapabilityTest(test)?"↓ Download App (.zip)":"↓ Download Workspace (.zip)";
 }
 function syncWorkspaceZipButton(result,test,artifactEntry){
   const btn=$("downloadWorkspaceZip");
@@ -3510,7 +3662,7 @@ function syncWorkspaceZipButton(result,test,artifactEntry){
   btn.setAttribute("aria-busy","false");
   btn.textContent=workspaceZipLabel(test);
   btn.title=isDesktopCapabilityTest(test)
-    ?"Download the runnable Windows desktop app and widgets as a .zip"
+    ?"Download the full runnable app as a .zip"
     :"Download the full runnable workspace bundle as a .zip";
 }
 function renderWorkspaceDrawerInner(result,artifactEntry){
@@ -3519,7 +3671,7 @@ function renderWorkspaceDrawerInner(result,artifactEntry){
   const files=artifactEntry?.files||[];
   const hasZip=Boolean((result?.status==="complete"||result?.status==="override")&&(artifactEntry?.hasWorkspaceZip||files.length>0));
   const zipBarHtml=hasZip
-    ?`<div class="workspace-zip-bar"><span>${isDesktopCapabilityTest(test)?"Runnable Windows app + desktop widgets":"Full runnable workspace bundle"}</span><button type="button" class="workspace-zip-btn" data-download-workspace-zip>${escapeHtml(workspaceZipLabel(test))}</button></div>`
+    ?`<div class="workspace-zip-bar"><span>${isDesktopCapabilityTest(test)?"Full runnable app":"Full runnable workspace bundle"}</span><button type="button" class="workspace-zip-btn" data-download-workspace-zip>${escapeHtml(workspaceZipLabel(test))}</button></div>`
     :"";
   const toolsHtml=tools.length
     ?`<div class="workspace-tools-list">${tools.map(t=>`<span class="workspace-tool-tag">${escapeHtml(t.name)}${t.count!=null?` ×${t.count}`:""}</span>`).join("")}</div>`
@@ -3536,15 +3688,19 @@ function renderWorkspaceDrawerInner(result,artifactEntry){
   return {badgeText,bodyHtml:`${zipBarHtml}${toolsHtml}${filesHtml}`};
 }
 async function fetchResultArtifacts(resultId){
-  if(artifactListCache.has(resultId)) return artifactListCache.get(resultId);
+  const cached=artifactListCache.get(resultId);
+  if(cached) return cached.pending||cached;
   const entry={loading:true,files:[],hasWorkspaceZip:false};
   artifactListCache.set(resultId,entry);
+  return entry.pending=loadResultArtifacts(resultId);
+}
+async function loadResultArtifacts(resultId){
   try{
     const data=await api(`/api/results/${Number(resultId)}/artifacts`);
     const rawList=Array.isArray(data)?data:(Array.isArray(data?.files)?data.files:Array.isArray(data?.artifacts)?data.artifacts:[]);
     const files=rawList.map(item=>typeof item==="string"?{path:item,size:null}:{path:String(item?.path||item?.name||""),size:item?.size??null}).filter(f=>f.path);
     const hasWorkspaceZip=Boolean(data?.hasWorkspaceZip??files.length>0);
-    const done={loading:false,files,hasWorkspaceZip};
+    const done={loading:false,files,hasWorkspaceZip,hasMultiFileWebApp:Boolean(data?.hasMultiFileWebApp)};
     artifactListCache.set(resultId,done);
     return done;
   }catch{
@@ -3601,7 +3757,7 @@ function renderInspector(){
 }
 function renderArtifactPanel(result,test){
   const panel=$("artifactPanel"),output=cleanOutput(result.output,test.outputType);
-  if(state.inspectorTab==="prompt"){panel.innerHTML=renderPromptBlueprint(test);return}
+  if(state.inspectorTab==="prompt"){panel.innerHTML=renderPromptBlueprint(test,result);return}
   if(state.inspectorTab==="raw"){panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(result.output||"(no raw output stored)")}</pre>`;return}
   if(test.outputType==="cybersec"){
     const cached=cybersecCache.get(result.id)||null;
@@ -3618,22 +3774,11 @@ function renderArtifactPanel(result,test){
       }
       return;
     }
-    panel.innerHTML=renderCybersecPanelHtml(result,cached,{compact:false});
-    panel.querySelector("[data-open-cybersec-visualizer]")?.addEventListener("click",()=>{
-      state.inspectorTab="visualizer";
-      renderInspector();
+    drawCybersecPanel(panel,result,cached);
+    // Always refresh: an explainer may have finished since this run was last opened.
+    fetchCybersecData(result.id,{fresh:true}).then(data=>{
+      if(state.inspectorId===result.id&&state.inspectorTab==="artifact") drawCybersecPanel(panel,result,data);
     });
-    if(!cybersecCache.has(result.id)){
-      fetchCybersecData(result.id).then(data=>{
-        if(state.inspectorId===result.id&&state.inspectorTab==="artifact"){
-          panel.innerHTML=renderCybersecPanelHtml(result,data,{compact:false});
-          panel.querySelector("[data-open-cybersec-visualizer]")?.addEventListener("click",()=>{
-            state.inspectorTab="visualizer";
-            renderInspector();
-          });
-        }
-      });
-    }
     return;
   }
   if(test.outputType==="video"){panel.innerHTML=videoArtifact(result,"artifact-frame");bindVideoPlayback(panel)}
@@ -3653,13 +3798,15 @@ function renderArtifactPanel(result,test){
     const isDesktop=isDesktopCapabilityTest(test);
     panel.innerHTML=`<div class="runtime-alert" id="runtimeAlert"></div>
       ${playable?`<div class="play-cta" id="playCta"><div class="play-cta-card">
-        <h3>${isDesktop?"Run this Windows desktop app locally":"Play this in a real browser tab"}</h3>
-        <p>${isDesktop?"Download the full runnable Windows app and pinnable desktop widgets as a .zip to run on your PC, or open the interactive preview in a browser tab.":"Builds like this want the full screen, your mouse and your keyboard. The tiny preview can't give them that reliably."}</p>
-        ${isDesktop?`<button class="primary-btn" id="playCtaZipButton" type="button">↓ Download Windows App (.zip)</button><button class="secondary-btn" id="playCtaButton" type="button" style="width:100%;margin-top:8px">↗ Open preview in browser</button>`:`<button class="primary-btn" id="playCtaButton" type="button">↗ Open in browser</button>`}
-        <button class="ghost" id="playCtaPreview" type="button">Show tiny preview anyway</button>
+        <h3>${isDesktop?"Run this app on your computer":"Play this in a real browser tab"}</h3>
+        <p>${isDesktop?"Download the full app as a .zip to run it on your computer, or open it in a browser tab.":"Builds like this want the full screen, your mouse and your keyboard. The tiny preview can't give them that reliably."}</p>
+        ${isDesktop?`<button class="primary-btn" id="playCtaZipButton" type="button">↓ Download App (.zip)</button><button class="secondary-btn" id="playCtaButton" type="button" style="width:100%;margin-top:8px">↗ Open preview in browser</button>`:`<button class="primary-btn" id="playCtaButton" type="button">↗ Open in browser</button>`}
+        <button class="ghost" id="playCtaPreview" type="button" ${artifactListCache.get(result.id)?.hasMultiFileWebApp?"hidden":""}>Show tiny preview anyway</button>
       </div></div>`:""}
       <iframe class="artifact-frame" id="artifactFrame" sandbox="${sandboxFor(test)}" title="${escapeHtml(test.name)} artifact" ${playable?"hidden":""}></iframe>`;
     if(playable){
+      // A build that loads its own files at runtime can't start inside the single-file preview.
+      fetchResultArtifacts(result.id).then(data=>{const preview=$("playCtaPreview");if(preview&&state.inspectorId===result.id&&data.hasMultiFileWebApp)preview.hidden=true});
       $("playCtaZipButton")?.addEventListener("click",downloadCurrentWorkspaceZip);
       $("playCtaButton").addEventListener("click",()=>openArtifactInBrowser(result.id));
       $("playCtaPreview").addEventListener("click",()=>{
@@ -3711,7 +3858,7 @@ function renderScorePanel(result,test){
     <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Score</span><b><span id="scoreValue">${baseScore}</span>/100</b></div><input class="quality-range" id="scoreRange" type="range" min="0" max="100" step="1" value="${baseScore}"></div>
     ${renderQualityBands(test)}
     <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
-    <div class="score-actions">${(()=>{const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">Save score</button></div>
+    <div class="score-actions">${(()=>{if(test?.retired)return"";const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">Save score</button></div>
     ${workspaceHtml}
     <div class="result-meta"><div><span>Battery</span><b>${escapeHtml(batteryShortLabel(classifyClientResultBattery(result)==="v2.0"?"v2.0":classifyClientResultBattery(result)==="v3.0"?"v3.0":activeBatteryVersion()))}</b></div><div><span>Score</span><b id="scoreMetaValue">${baseScore}/100</b></div>${autoTotal!=null?`<div><span>Grader</span><b>${autoTotal}/100</b></div>`:""}<div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
   if(showWorkspace&&(!cachedArtifacts||cachedArtifacts.loading)){
@@ -3780,7 +3927,7 @@ async function downloadCurrentWorkspaceZip(){
     const truncated=response.headers.get("X-Workspace-Truncated")==="1";
     const blob=await response.blob();
     objectUrl=URL.createObjectURL(blob);link=document.createElement("a");link.href=objectUrl;link.download=filename;document.body.appendChild(link);link.click();
-    toast((isDesktopCapabilityTest(test)?"Windows App (.zip) downloaded":"Workspace (.zip) downloaded")+(truncated?" (largest caches skipped)":""));
+    toast((isDesktopCapabilityTest(test)?"App (.zip) downloaded":"Workspace (.zip) downloaded")+(truncated?" (largest caches skipped)":""));
   }catch(error){
     toast(error.message||"Could not download workspace zip");
   }finally{
@@ -4206,7 +4353,7 @@ $("manualResultTest").addEventListener("change",updateManualResultHint);
 document.querySelectorAll(".modal-backdrop").forEach(backdrop=>backdrop.addEventListener("mousedown",event=>{if(event.target===backdrop)closeModal(backdrop.id)}));
 $("catalogSearch").addEventListener("input",renderCatalog);document.querySelectorAll("[data-catalog-source]").forEach(button=>button.addEventListener("click",()=>selectCatalogSource(button.dataset.catalogSource)));$("addExactBtn").addEventListener("click",()=>{const value=$("catalogSearch").value.trim();if(value)addModel(value,state.catalogSource);else toast(state.catalogSource==="lm-studio"?"Paste a local LM Studio model id first":"Paste a provider/model-id first")});
 document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEventListener("click",()=>{state.inspectorTab=button.dataset.inspectorTab;renderInspector()}));$("downloadArtifact").addEventListener("click",downloadCurrentArtifact);$("downloadWorkspaceZip").addEventListener("click",downloadCurrentWorkspaceZip);
-document.addEventListener("click",event=>{const copyBtn=event.target.closest("[data-copy-blueprint]");if(!copyBtn)return;const text=blueprintJson(copyBtn.dataset.copyBlueprint);if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast("Prompt copied as JSON")).catch(()=>fallbackCopy(text));else fallbackCopy(text)});
+document.addEventListener("click",event=>{const copyBtn=event.target.closest("[data-copy-blueprint]");if(!copyBtn)return;const sent=copyBtn.closest("#artifactPanel")&&state.inspectorResult?.sent_messages;const text=sent?JSON.stringify({messages:sent},null,2):blueprintJson(copyBtn.dataset.copyBlueprint);if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast("Prompt copied as JSON")).catch(()=>fallbackCopy(text));else fallbackCopy(text)});
 window.addEventListener("message",event=>{
   if(!event.data) return;
   if(event.data.type==="pg-cybersec-ready"){

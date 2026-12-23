@@ -230,7 +230,7 @@ function rewriteDynamicImports(code, mapImport){
 
 const toPosix = value => value.split(path.sep).join("/");
 const isExternalOrFragmentRef = ref => !ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(String(ref).trim());
-function resolveLocalFile(root, ref, fromRel = "index.html"){
+export function resolveLocalFile(root, ref, fromRel = "index.html"){
   if(isExternalOrFragmentRef(ref)) return null;
   let clean = String(ref).trim().split(/[?#]/)[0];
   try{ clean = decodeURIComponent(clean); }catch{}

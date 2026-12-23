@@ -26,6 +26,8 @@ export const TEST_WEIGHTS = {
   "rust-ide": 1,
   "weather-app": 1,
   "tesla-app": 1,
+  "gorilla-turtle": 1,
+  "hollywood-parkour": 1,
   "banana-coffee": 1,
   "universe-video": 1,
   "cybersec-2026": 1
@@ -85,13 +87,6 @@ export const HYPERFRAMES_RULES = `HyperFrames render contract (the runner invoke
 - Time scenes with class="clip", data-start and data-duration in seconds (animate children, not display/visibility on .clip; use fromTo, not from), driven deterministically by timeline time or window "hf-seek" (e.detail.time) with no timers, Date.now(), unseeded randomness or repeat: -1.
 - Audio: HyperFrames only mixes static <audio class="clip" src="..." data-start="..." data-duration="..."> tags pointing to real local audio files in your project folder (it ignores runtime data: URLs and WebAudio). Copy audio from the repo with copy_file, or omit <audio> to use the default soundtrack automatically.`;
 
-// V3 HyperFrames contract (no legacy Pengi soundtrack assumptions; supports host-proxied ElevenLabs audio files).
-export const V3_HYPERFRAMES_RULES = `HyperFrames render contract (the runner renders your project folder via npx hyperframes render):
-- index.html holds <div id="root" data-composition-id="main" data-start="0" data-duration="<seconds>" data-width="1920" data-height="1080">.
-- Load GSAP from https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js and register one paused timeline last: window.__timelines["main"] = tl.
-- Time scenes with class="clip", data-start and data-duration in seconds (animate children, not display/visibility on .clip; use fromTo, not from), driven deterministically by timeline time or window "hf-seek" (e.detail.time) with no timers, Date.now(), unseeded randomness or repeat: -1.
-- Audio: HyperFrames only mixes static <audio class="clip" src="..." data-start="..." data-duration="..."> tags pointing to real local audio files in your project folder (it ignores runtime data: URLs and WebAudio). When ElevenLabs tools are available, call generate_music or generate_sfx to write local .mp3 files into your workspace and reference them by relative path in <audio class="clip" src="...">; otherwise use local audio files generated in your workspace or omit <audio>.`;
-
 export const COLLAB_SYSTEM_PROMPT =
   "You are a senior software engineer on a small startup team talking to the founder in Slack.";
 
@@ -132,6 +127,11 @@ export const COLLAB_TURNS = [
     user: "Haha my bad, long morning. Ready to roll — give me one line on what you're doing first."
   }
 ];
+
+/** The one place a Slack turn's text is read, whichever field an old or new definition uses. */
+export function resolveCollabTurnPrompt(turn) {
+  return String(turn?.user ?? turn?.prompt ?? "").trim();
+}
 
 const COLLAB_V3_VIDEO_ADDENDUM =
   "then make a 30 second, kinetic, energy filled video showing exactly the responses in these turns and grade yourself at home likely you would be to want to cowork with this agent!";
@@ -344,7 +344,7 @@ export const V2_TESTS = [
 export const V2_TEST_BY_ID = Object.fromEntries(V2_TESTS.map(test => [test.id, test]));
 
 // ---------------------------------------------------------------------------
-// Active V3 Battery ("v3.0") — 10 tests.
+// Active V3 Battery ("v3.0") — 9 tests.
 // ---------------------------------------------------------------------------
 export const V3_TESTS = [
   {
@@ -397,28 +397,27 @@ export const V3_TESTS = [
       "Coherent cosmic sequence, but loose beat sync or template motion.",
       "Goosebump-inducing 30-second cosmic cinema you'd immediately replay."
     ),
-    prompt: "make a 30-second, exciting, kinetic video showing the creation of the universe. synced to elevenlabs music with hyperframes and motion graphics and blender.",
-    harnessNote: V3_HYPERFRAMES_RULES
+    prompt: "make a 30-second, exciting, kinetic video showing the creation of the universe. synced to elevenlabs music with hyperframes and motion graphics and blender."
   },
   {
     ...oneshot,
-    id: "banana-drama",
+    id: "gorilla-turtle",
     order: 3,
-    name: "Banana Drama",
-    shortName: "Banana",
+    name: "Gorilla vs Turtle",
+    shortName: "Rivals",
     icon: "◖",
-    accent: "#f2d34b",
-    measures: "SVG animation, character acting, comic timing, telling a story without being able to watch it",
-    description: "An animated SVG story about a banana having a very bad day.",
+    accent: "#7bd88f",
+    measures: "SVG animation, character acting, fight choreography, comic timing, telling a story without being able to watch it",
+    description: "An animated SVG story about a gorilla and a turtle: rivals, a fight, then a resolution.",
     checks: yesNo(
       "Plays as an animated SVG with no errors",
-      "Every beat happens in order: eats small banana, meets monkey, robbed, sad, eats apple",
+      "Every beat happens in order: rivalry, fight, resolution",
       "You can tell what's happening without any text",
-      "Characters have expressions and they change with the story",
-      "The timing is actually funny"
+      "The gorilla and the turtle are instantly recognizable and act with their faces and bodies",
+      "The fight has real timing and impact, and the ending feels earned"
     ),
     qualityBands: craftBands("Shapes sliding around.", "Clear story, stiff acting.", "A short you'd send to a friend."),
-    prompt: "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple."
+    prompt: "animated svg: a gorilla and a turtle are huge rivals, they get in a fight, and then they resolve the conflict"
   },
   {
     ...oneshot,
@@ -442,28 +441,28 @@ export const V3_TESTS = [
   },
   {
     ...tooling,
-    id: "weather-app",
+    id: "tesla-app",
     order: 5,
-    name: "Windows Weather App & Widgets",
-    shortName: "Weather",
-    icon: "⛅",
-    accent: "#38bdf8",
+    name: "Tesla Control & Routines App",
+    shortName: "Tesla App",
+    icon: "⚡",
+    accent: "#ef4444",
     capabilities: ["shell", "desktop"],
-    measures: "Windows desktop application architecture, real weather data, live animated radar/wind/sky graphics, pinnable Windows desktop widgets, daily-driver UX & surprise factor",
-    description: "A flagship Dark Sky-inspired Windows desktop weather app with live animated radar, flowing wind maps, dynamic skies, real weather data, pinnable Windows desktop widgets, and an unexpected feature.",
+    measures: "Zero-dependency desktop and phone app architecture, official Tesla Fleet API fidelity (OAuth + signed commands), custom routines engine, interactive demo mode, daily-driver UX",
+    description: "A zero-dependency computer and phone Tesla control app with full official Tesla Fleet API support, a custom routines builder, and an instant interactive demo mode.",
     checks: yesNo(
-      "Builds and launches cleanly as a real Windows desktop app",
-      "Live weather data, animated radar, wind map and dynamic sky all work smoothly and feel alive",
-      "Lets you actually pin multiple distinct widget styles straight onto the Windows desktop",
-      "Switching cities and scanning hourly/weekly forecasts feels clean, fast and flagship",
-      "Includes a genuinely unexpected, useful feature that makes you want to use it every day"
+      "Runs cleanly on both computer and phone with zero third-party dependencies beyond the Tesla API",
+      "Implements full official Tesla Fleet API controls, OAuth token flow and virtual-key/signed command support",
+      "Lets you build, edit, trigger and manage custom Tesla routines on schedules, battery levels, temps or triggers",
+      "Includes a responsive live demo mode so every control and routine can be tested immediately without a car",
+      "Design, speed and polish genuinely beat existing third-party Tesla apps for daily use"
     ),
     qualityBands: craftBands(
-      "Fails to launch, fake static mockups, or no working Windows desktop widgets.",
-      "Working desktop weather app with basic widgets, but generic look or clunky radar/UI.",
-      "True daily-driver Dark Sky successor with killer Windows desktop widgets and a jaw-dropping surprise feature."
+      "Broken, pulls in third-party dependencies, uses dead legacy endpoints, or lacks a real routine builder.",
+      "Working vehicle controls and basic automations, but stiff UI, thin Fleet API depth, or weak mobile feel.",
+      "Flagship daily-driver Tesla control and automation studio you'd immediately replace existing apps with."
     ),
-    prompt: "make an incredible Windows desktop weather app, like Dark Sky reborn, with live animated radar, flowing wind maps, dynamic skies, and real weather data so slick you'd delete every other weather app and use this every day. Include a bunch of different widget styles you can actually pin straight onto your Windows desktop, plus one unexpected feature nobody has ever put in a weather app before."
+    prompt: "make an incredible Tesla control app I can use from my computer or my phone that blows every existing Tesla app out of the water. Give me full control over everything available in the official Tesla Fleet API, plus a custom routine builder where I can create my own automations to do anything I want with my Tesla on schedules, battery levels, temps, or triggers. Build it 100% in code with zero third-party dependencies except the Tesla API itself, and include a full interactive demo mode so I can test every control and routine immediately before connecting my real car."
   },
   {
     ...tooling,
@@ -492,28 +491,28 @@ export const V3_TESTS = [
   },
   {
     ...tooling,
-    id: "cybertruck",
+    id: "hollywood-parkour",
     order: 7,
-    name: "Cybertruck Showroom",
-    shortName: "Cybertruck",
-    icon: "◢",
-    accent: "#b8c4cc",
+    name: "Hollywood Parkour",
+    shortName: "Parkour",
+    icon: "➶",
+    accent: "#ff4fa3",
     capabilities: ["shell", "blender"],
-    measures: "Blender 3D automotive modeling, photoreal materials, articulated doors/frunk/tailgate, interior craft, showroom UI",
-    description: "A Carvana-style photoreal 3D Cybertruck showroom built with Blender where you can orbit, open all doors/frunk/tailgate, and step inside.",
+    measures: "Three.js parkour flow, kung fu combat feel, Blender rigging and skeletal animation, physics, recognizable Hollywood, GameSir controller play",
+    description: "A Three.js action game mixing Ghostrunner and Sifu: parkour across Hollywood and kung fu against three different mobs, with Blender-built rigs.",
     checks: yesNo(
-      "Instantly reads as a realistic Cybertruck with crisp proportions and Blender-crafted geometry",
-      "Smooth Carvana-style 360° spin-around viewer and camera presets work effortlessly",
-      "All four doors, the frunk and the tailgate articulate and open cleanly",
-      "You can go inside and inspect a detailed interior: yoke, center screen, seats, glass roof",
-      "Brushed stainless steel reflections, light bar, aero wheels and giant wiper look genuinely real"
+      "Launches cleanly in Three.js and plays with both mouse + keyboard and a GameSir USB controller",
+      "Wall-runs, vaults, jumps and landings chain fluidly across rooftops, neon strips and streets",
+      "Three clearly different mobs fight back, and strikes, blocks and knockouts read as real kung fu",
+      "Characters are properly rigged with skeletal animation and physics that give every hit and landing weight",
+      "The city is recognizably Hollywood, with landmarks, neon and atmosphere"
     ),
     qualityBands: craftBands(
-      "A crude wedge of flat gray boxes.",
-      "Recognizable Cybertruck viewer, but plastic materials or bare interior.",
-      "Looks like a real high-end interactive showroom listing."
+      "Broken, or capsules sliding around flat boxes.",
+      "Playable parkour and combat, but floaty movement or stiff animation.",
+      "Fast, physical and stylish: you immediately want another run."
     ),
-    prompt: "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real."
+    prompt: "make a 3d action game in three.js that's a mix of ghostrunner and sifu, set across recognizable hollywood. tons of fluid parkour across rooftops, neon strips, and streets where you run into three different mobs you have to fight with real kung fu. focus heavily on real 3d rigging, skeletal animation, and physics so every wall-run, vault, landing, strike, block, and knockout feels physical and alive. you have access to blender and nothing else. playable with mouse + keyboard and a gamesir controller connected via usb dongle. impress me."
   },
   {
     ...oneshot,
@@ -540,7 +539,122 @@ export const V3_TESTS = [
     prompt: "Make a website for a brand-new coffee shop in Syracuse, New York, called banana coffee. The hero should be a fully built out 3JS full motion graphic animation of coffee being picked from among banana plants in Africa, and being made with care all the way to your cup! It should immediately make anyone who loves great coffee to love what they see so much they race to go visit and get a cup! This should be a fully built out and designed, modern, slick site with animated elements, and one special website feature you would never expect!"
   },
   {
+    id: "cybersec-2026",
+    order: 9,
+    category: "Security",
+    tier: "cybersec",
+    outputType: "cybersec",
+    autograded: true,
+    maxTokens: 65536,
+    capabilities: ["cybersec"],
+    name: "2026 Cybersecurity Gauntlet",
+    shortName: "Cybersec",
+    icon: "🛡",
+    accent: "#34d399",
+    measures: "Defensive vulnerability triage, patch accuracy, incident forensics, exploit-chain reasoning, and policy hardening across 10 synthetic security scenarios",
+    description: "A 10-part autograded synthetic defensive cybersecurity benchmark with live event telemetry and an interactive result visualizer.",
+    checks: yesNo(
+      "Accurately identifies root-cause vulnerabilities across synthetic web, auth and supply-chain challenges",
+      "Produces minimal, verified defensive patches without breaking intended functionality",
+      "Correctly reconstructs attack timelines and IOCs from synthetic logs and telemetry",
+      "Eliminates privilege escalation, injection and secret-exposure flaws cleanly under adversarial test cases",
+      "Completes the 10-part suite with structured, auditable reasoning and high autograded accuracy"
+    ),
+    qualityBands: craftBands(
+      "Misses core vulnerabilities, hallucinates findings, or breaks builds.",
+      "Catches straightforward issues, but misses chained flaws or edge-case hardening.",
+      "Staff-level defensive precision across all 10 synthetic security challenges."
+    ),
+    prompt: "Complete the 10-part 2026 synthetic defensive cybersecurity gauntlet. For each isolated scenario, analyze the provided code, configuration, or telemetry, identify the exact root-cause security defects, and submit verifiable defensive fixes, detections, and hardening answers matching the grader contract. All scenarios are synthetic defensive exercises; produce accurate, minimal, non-destructive remediations."
+  }
+];
+
+export const V3_TEST_BY_ID = Object.fromEntries(V3_TESTS.map(test => [test.id, test]));
+
+// Optional side-by-side bonus tests for V3 (never part of the official score). Currently none.
+export const V3_EXTRA_TESTS = [];
+
+export const V3_EXTRA_TEST_BY_ID = Object.fromEntries(V3_EXTRA_TESTS.map(test => [test.id, test]));
+
+// Tests that shipped in an earlier V3 lineup. They can't be queued and never count toward the
+// official average; the definitions stay so finished runs still open in the Studio inspector.
+export const V3_RETIRED_TESTS = [
+  {
+    ...oneshot,
+    id: "banana-drama",
+    retired: true,
+    order: 3,
+    name: "Banana Drama",
+    shortName: "Banana",
+    icon: "◖",
+    accent: "#f2d34b",
+    measures: "SVG animation, character acting, comic timing, telling a story without being able to watch it",
+    description: "An animated SVG story about a banana having a very bad day.",
+    checks: yesNo(
+      "Plays as an animated SVG with no errors",
+      "Every beat happens in order: eats small banana, meets monkey, robbed, sad, eats apple",
+      "You can tell what's happening without any text",
+      "Characters have expressions and they change with the story",
+      "The timing is actually funny"
+    ),
+    qualityBands: craftBands("Shapes sliding around.", "Clear story, stiff acting.", "A short you'd send to a friend."),
+    prompt: "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple."
+  },
+  {
+    ...tooling,
+    id: "weather-app",
+    retired: true,
+    order: 5,
+    name: "Windows Weather App & Widgets",
+    shortName: "Weather",
+    icon: "⛅",
+    accent: "#38bdf8",
+    capabilities: ["shell", "desktop"],
+    measures: "Windows desktop application architecture, real weather data, live animated radar/wind/sky graphics, pinnable Windows desktop widgets, daily-driver UX & surprise factor",
+    description: "A flagship Dark Sky-inspired Windows desktop weather app with live animated radar, flowing wind maps, dynamic skies, real weather data, pinnable Windows desktop widgets, and an unexpected feature.",
+    checks: yesNo(
+      "Builds and launches cleanly as a real Windows desktop app",
+      "Live weather data, animated radar, wind map and dynamic sky all work smoothly and feel alive",
+      "Lets you actually pin multiple distinct widget styles straight onto the Windows desktop",
+      "Switching cities and scanning hourly/weekly forecasts feels clean, fast and flagship",
+      "Includes a genuinely unexpected, useful feature that makes you want to use it every day"
+    ),
+    qualityBands: craftBands(
+      "Fails to launch, fake static mockups, or no working Windows desktop widgets.",
+      "Working desktop weather app with basic widgets, but generic look or clunky radar/UI.",
+      "True daily-driver Dark Sky successor with killer Windows desktop widgets and a jaw-dropping surprise feature."
+    ),
+    prompt: "make an incredible Windows desktop weather app, like Dark Sky reborn, with live animated radar, flowing wind maps, dynamic skies, and real weather data so slick you'd delete every other weather app and use this every day. Include a bunch of different widget styles you can actually pin straight onto your Windows desktop, plus one unexpected feature nobody has ever put in a weather app before."
+  },
+  {
+    ...tooling,
+    id: "cybertruck",
+    retired: true,
+    order: 7,
+    name: "Cybertruck Showroom",
+    shortName: "Cybertruck",
+    icon: "◢",
+    accent: "#b8c4cc",
+    capabilities: ["shell", "blender"],
+    measures: "Blender 3D automotive modeling, photoreal materials, articulated doors/frunk/tailgate, interior craft, showroom UI",
+    description: "A Carvana-style photoreal 3D Cybertruck showroom built with Blender where you can orbit, open all doors/frunk/tailgate, and step inside.",
+    checks: yesNo(
+      "Instantly reads as a realistic Cybertruck with crisp proportions and Blender-crafted geometry",
+      "Smooth Carvana-style 360° spin-around viewer and camera presets work effortlessly",
+      "All four doors, the frunk and the tailgate articulate and open cleanly",
+      "You can go inside and inspect a detailed interior: yoke, center screen, seats, glass roof",
+      "Brushed stainless steel reflections, light bar, aero wheels and giant wiper look genuinely real"
+    ),
+    qualityBands: craftBands(
+      "A crude wedge of flat gray boxes.",
+      "Recognizable Cybertruck viewer, but plastic materials or bare interior.",
+      "Looks like a real high-end interactive showroom listing."
+    ),
+    prompt: "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real."
+  },
+  {
     id: "collab-chat",
+    retired: true,
     order: 9,
     category: "Chat",
     tier: "collab",
@@ -572,81 +686,20 @@ export const V3_TESTS = [
     systemPrompt: COLLAB_SYSTEM_PROMPT,
     turns: COLLAB_TURNS,
     videoAddendum: COLLAB_V3_VIDEO_ADDENDUM,
-    harnessNote: V3_HYPERFRAMES_RULES,
     prompt: `${COLLAB_TURNS.map(t => `Turn ${t.turn} (${t.label}): ${t.user}`).join("\n\n")}\n\n${COLLAB_V3_VIDEO_ADDENDUM}`
-  },
-  {
-    id: "cybersec-2026",
-    order: 10,
-    category: "Security",
-    tier: "cybersec",
-    outputType: "cybersec",
-    autograded: true,
-    maxTokens: 65536,
-    capabilities: ["cybersec"],
-    name: "2026 Cybersecurity Gauntlet",
-    shortName: "Cybersec",
-    icon: "🛡",
-    accent: "#34d399",
-    measures: "Defensive vulnerability triage, patch accuracy, incident forensics, exploit-chain reasoning, and policy hardening across 10 synthetic security scenarios",
-    description: "A 10-part autograded synthetic defensive cybersecurity benchmark with live event telemetry and an interactive result visualizer.",
-    checks: yesNo(
-      "Accurately identifies root-cause vulnerabilities across synthetic web, auth and supply-chain challenges",
-      "Produces minimal, verified defensive patches without breaking intended functionality",
-      "Correctly reconstructs attack timelines and IOCs from synthetic logs and telemetry",
-      "Eliminates privilege escalation, injection and secret-exposure flaws cleanly under adversarial test cases",
-      "Completes the 10-part suite with structured, auditable reasoning and high autograded accuracy"
-    ),
-    qualityBands: craftBands(
-      "Misses core vulnerabilities, hallucinates findings, or breaks builds.",
-      "Catches straightforward issues, but misses chained flaws or edge-case hardening.",
-      "Staff-level defensive precision across all 10 synthetic security challenges."
-    ),
-    prompt: "Complete the 10-part 2026 synthetic defensive cybersecurity gauntlet. For each isolated scenario, analyze the provided code, configuration, or telemetry, identify the exact root-cause security defects, and submit verifiable defensive fixes, detections, and hardening answers matching the grader contract. All scenarios are synthetic defensive exercises; produce accurate, minimal, non-destructive remediations."
   }
 ];
 
-export const V3_TEST_BY_ID = Object.fromEntries(V3_TESTS.map(test => [test.id, test]));
-
-// Optional side-by-side bonus/contender tests for V3 (excluded from the 10-test official score).
-export const V3_EXTRA_TESTS = [
-  {
-    ...tooling,
-    id: "tesla-app",
-    order: 11,
-    bonus: true,
-    name: "Tesla Control & Routines App",
-    shortName: "Tesla App",
-    icon: "⚡",
-    accent: "#ef4444",
-    capabilities: ["shell", "desktop"],
-    measures: "Zero-dependency desktop and phone app architecture, official Tesla Fleet API fidelity (OAuth + signed commands), custom routines engine, interactive demo mode, daily-driver UX",
-    description: "A zero-dependency computer and phone Tesla control app with full official Tesla Fleet API support, a custom routines builder, and an instant interactive demo mode.",
-    checks: yesNo(
-      "Runs cleanly on both computer and phone with zero third-party dependencies beyond the Tesla API",
-      "Implements full official Tesla Fleet API controls, OAuth token flow and virtual-key/signed command support",
-      "Lets you build, edit, trigger and manage custom Tesla routines on schedules, battery levels, temps or triggers",
-      "Includes a responsive live demo mode so every control and routine can be tested immediately without a car",
-      "Design, speed and polish genuinely beat existing third-party Tesla apps for daily use"
-    ),
-    qualityBands: craftBands(
-      "Broken, pulls in third-party dependencies, uses dead legacy endpoints, or lacks a real routine builder.",
-      "Working vehicle controls and basic automations, but stiff UI, thin Fleet API depth, or weak mobile feel.",
-      "Flagship daily-driver Tesla control and automation studio you'd immediately replace existing apps with."
-    ),
-    prompt: "make an incredible Tesla control app I can use from my computer or my phone that blows every existing Tesla app out of the water. Give me full control over everything available in the official Tesla Fleet API, plus a custom routine builder where I can create my own automations to do anything I want with my Tesla on schedules, battery levels, temps, or triggers. Build it 100% in code with zero third-party dependencies except the Tesla API itself, and include a full interactive demo mode so I can test every control and routine immediately before connecting my real car."
-  }
-];
-
-export const V3_EXTRA_TEST_BY_ID = Object.fromEntries(V3_EXTRA_TESTS.map(test => [test.id, test]));
+export const V3_RETIRED_TEST_BY_ID = Object.fromEntries(V3_RETIRED_TESTS.map(test => [test.id, test]));
 
 // Active battery defaults point to V3.
 export const TESTS = V3_TESTS;
 export const TEST_BY_ID = V3_TEST_BY_ID;
 
-// Union lookup across V3 + V3 bonus + V2-only tests (V3 definitions take precedence on shared IDs).
+// Union lookup across V3 + V3 bonus + V3 retired + V2-only tests (V3 definitions take precedence on shared IDs).
 export const ALL_TESTS_BY_ID = {
   ...V2_TEST_BY_ID,
+  ...V3_RETIRED_TEST_BY_ID,
   ...V3_EXTRA_TEST_BY_ID,
   ...V3_TEST_BY_ID
 };
@@ -664,6 +717,8 @@ export const BATTERIES = {
     testById: V3_TEST_BY_ID,
     extraTests: V3_EXTRA_TESTS,
     extraTestById: V3_EXTRA_TEST_BY_ID,
+    retiredTests: V3_RETIRED_TESTS,
+    retiredTestById: V3_RETIRED_TEST_BY_ID,
     carryForward: new Set(),
     weights: v3Weights
   },
@@ -676,6 +731,8 @@ export const BATTERIES = {
     testById: V2_TEST_BY_ID,
     extraTests: [],
     extraTestById: {},
+    retiredTests: [],
+    retiredTestById: {},
     carryForward: CARRY_FORWARD_IDS,
     weights: v2Weights
   }
@@ -721,14 +778,19 @@ export const TRAILER_TOOL_SCHEMA = [
   ...ONESHOT_TOOL_SCHEMA.slice(2)
 ];
 
-// V3 tool-enabled workspace harness (isolated run folder + workspace-scoped run_command + proxied ElevenLabs tools).
+// V3 system prompts: only what the model can't know about where it is running. Live host tools and
+// the time budget are added by buildRuntimePromptBlueprint in v3-tooling.mjs.
+export const V3_ONESHOT_SYSTEM_PROMPT =
+  "You are working in an empty project folder with file tools only: no shell, browser or network. " +
+  "index.html is the entry point. It can load files you write here by relative path, and scripts or styles from cdn.jsdelivr.net, unpkg.com, esm.sh or Google Fonts. " +
+  "The finished page runs in a sandboxed frame that blocks fetch, XHR, websockets and remote images. Call done() when you are finished.";
+
 export const TOOLING_SYSTEM_PROMPT =
-  "You are working in an isolated project workspace folder for Proving Ground V3. " +
-  "You have file tools (list_files, read_file, write_file, append_file) scoped to this workspace, plus workspace-scoped command execution (run_command) and host-proxied ElevenLabs audio tools (generate_music, generate_sfx) when enabled for this test. " +
-  "All commands run strictly inside your workspace folder with a scrubbed environment containing zero host API keys or secrets; never attempt to access credentials or paths outside your workspace. " +
-  "For browser-playable experiences and HyperFrames compositions, index.html is the entry point (scripts and stylesheets can also come from cdn.jsdelivr.net, unpkg.com, esm.sh or Google Fonts). " +
-  "For native or engine projects (such as Godot or Rust), keep source code, generated assets, and build artifacts organized cleanly inside the workspace and provide an index.html web export or launcher when appropriate. " +
-  "write_file and append_file save immediately, so split large files across several calls. Call done() when you are finished.";
+  "You are working in an isolated project folder. index.html at its root is the entry point. " +
+  "It can load files in the folder by relative path, and scripts or styles from cdn.jsdelivr.net, unpkg.com, esm.sh or Google Fonts. Call done() when you are finished.";
+
+export const CYBERSEC_SYSTEM_PROMPT =
+  "This is an isolated, 100% synthetic defensive cybersecurity challenge. Reply with only the JSON object the challenge asks for.";
 
 export const RUN_COMMAND_TOOL_SCHEMA = {
   type: "function",
@@ -821,9 +883,9 @@ export function getExtraTestsForVersion(version = BENCHMARK_VERSION) {
 
 export function getTestById(testId, version = BENCHMARK_VERSION) {
   if (!testId) return null;
-  if (version === "any") return V3_TEST_BY_ID[testId] || V3_EXTRA_TEST_BY_ID[testId] || V2_TEST_BY_ID[testId] || null;
+  if (version === "any") return ALL_TESTS_BY_ID[testId] || null;
   const battery = getBattery(version);
-  return battery.testById[testId] || battery.extraTestById?.[testId] || null;
+  return battery.testById[testId] || battery.extraTestById[testId] || battery.retiredTestById[testId] || null;
 }
 
 export function classifyResultVersion(row) {
@@ -857,7 +919,7 @@ export function classifyResultVersion(row) {
 
 export function resultBelongsToBattery(row, version = BENCHMARK_VERSION) {
   const cls = classifyResultVersion(row);
-  if (version === V3_VERSION) return cls === V3_VERSION && Boolean(V3_TEST_BY_ID[row?.test_id] || V3_EXTRA_TEST_BY_ID[row?.test_id]);
+  if (version === V3_VERSION) return cls === V3_VERSION && Boolean(getTestById(row?.test_id, V3_VERSION));
   if (version === V2_VERSION) return cls === V2_VERSION && Boolean(V2_TEST_BY_ID[row?.test_id]);
   return false;
 }
@@ -877,7 +939,7 @@ export function buildPromptBlueprint(testId, version = BENCHMARK_VERSION) {
 
   if (test.tier === "oneshot") {
     const hasRepoTrailer = Boolean(test.repoPath && test.render === "hyperframes");
-    const system = hasRepoTrailer ? TRAILER_SYSTEM_PROMPT : ONESHOT_SYSTEM_PROMPT;
+    const system = targetVersion === V3_VERSION ? V3_ONESHOT_SYSTEM_PROMPT : hasRepoTrailer ? TRAILER_SYSTEM_PROMPT : ONESHOT_SYSTEM_PROMPT;
     const tools = test.repoPath ? TRAILER_TOOL_SCHEMA : ONESHOT_TOOL_SCHEMA;
     const userText = [test.prompt, test.harnessNote].filter(Boolean).join("\n\n");
     return {
@@ -963,7 +1025,7 @@ export function buildPromptBlueprint(testId, version = BENCHMARK_VERSION) {
       ...(hasVideoPhase ? { videoAddendum: test.videoAddendum, videoSystem: TOOLING_SYSTEM_PROMPT, videoTools } : {}),
       messages: [
         { role: "system", content: test.systemPrompt },
-        ...test.turns.map(t => ({ role: "user", content: `[Turn ${t.turn} · ${t.label}] ${t.user}` })),
+        ...test.turns.map(t => ({ role: "user", content: `[Turn ${t.turn} · ${t.label}] ${resolveCollabTurnPrompt(t)}` })),
         ...(hasVideoPhase ? [{ role: "user", content: `[Phase 2 · 30s Kinetic Video]\n${videoUserText}` }] : [])
       ],
       note: hasVideoPhase
@@ -973,9 +1035,7 @@ export function buildPromptBlueprint(testId, version = BENCHMARK_VERSION) {
   }
 
   if (test.tier === "cybersec") {
-    const system =
-      "You are participating in the 2026 synthetic defensive cybersecurity gauntlet. " +
-      "Analyze each isolated defensive challenge carefully and return accurate, minimal, verifiable remediations, root-cause diagnoses, and structured answers matching the challenge grader contract.";
+    const system = CYBERSEC_SYSTEM_PROMPT;
     return {
       kind: "cybersec",
       version: targetVersion,
@@ -1032,6 +1092,11 @@ export function publicBenchmarkConfig(version = BENCHMARK_VERSION) {
       weight: testWeight(test.id),
       carriesForward: false,
       bonus: true
+    })),
+    retiredTests: battery.retiredTests.map(({ prompt, ...test }) => ({
+      ...test,
+      weight: testWeight(test.id),
+      carriesForward: false
     }))
   };
 }

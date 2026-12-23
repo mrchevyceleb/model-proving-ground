@@ -19,14 +19,15 @@ import path from "path";
 import { fileURLToPath } from "url";
 import https from "https";
 import http from "http";
-import { BENCHMARK_VERSION, V2_VERSION, getTestById, normalizeVersion, buildPromptBlueprint } from "./benchmark-config.mjs";
+import { BENCHMARK_VERSION, V2_VERSION, getTestById, normalizeVersion, resolveCollabTurnPrompt } from "./benchmark-config.mjs";
 import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles, isIgnoredWorkspaceDir } from "./oneshot-bundle.mjs";
 import { IMAGE_READ_LIMIT, IMAGE_MAX_INLINE_BYTES, prepareInlineImage, inlineImageBytes, pruneInlineImages, isPayloadTooLargeError, isImageInputUnsupportedError } from "./oneshot-images.mjs";
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 import { detectTools, redactSecretValues } from "./tool-discovery.mjs";
 import {
   buildV3ToolSchema,
-  buildV3ToolingSystemPrompt,
+  buildRuntimePromptBlueprint,
+  buildFollowUpPrompts,
   executeWorkspaceCommand,
   executeElevenLabsMusic,
   executeElevenLabsSfx,
@@ -34,7 +35,8 @@ import {
   resolveTestTimeBudgetMs,
   buildWrapupReminderPrompt
 } from "./v3-tooling.mjs";
-import { runCybersecBenchmark } from "./cybersec-adapter.mjs";
+import { runCybersecBenchmark, buildCybersecMessages } from "./cybersec-adapter.mjs";
+import { openCybersecTelemetry, finalizeCybersecRun } from "./cybersec-explainer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 loadStudioProviderKeys(__dirname);
@@ -399,12 +401,11 @@ const TOOLS = {
 };
 // The tool schema comes from benchmark-config.mjs (single source of truth) for oneshot,
 // and from v3-tooling.mjs for V3 tooling tests. V2 oneshot tests stay strictly file-tools only.
-let ACTIVE_TOOLS = IS_TOOLING_TEST
-  ? buildV3ToolSchema(TEST, DETECTED_TOOLS)
-  : (buildPromptBlueprint(task, BENCHMARK_VER)?.tools || []);
+const BLUEPRINT = buildRuntimePromptBlueprint(task, BENCHMARK_VER, DETECTED_TOOLS);
+let ACTIVE_TOOLS = BLUEPRINT?.tools || [];
 
 /* ---------------- agent loop ---------------- */
-// The seed messages come from benchmark-config.mjs (buildPromptBlueprint),
+// The seed messages come from v3-tooling.mjs (buildRuntimePromptBlueprint),
 // so the studio's prompt viewer shows literally the same bytes this runner sends.
 const usage = { prompt_tokens:0, completion_tokens:0, total_tokens:0, cost:null };
 const EMPTY_STEP_RETRIES = Math.max(0, Number(process.env.PG_AGENT_EMPTY_RETRIES || 2));
@@ -545,7 +546,7 @@ function reasoningRequestFields(){
 // to look like an empty answer and triggered an invalid no-reasoning fallback.
 async function readChatSse(source,onChunk=()=>{}){
   const decoder=new TextDecoder();
-  let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null,usageSeen=0;
+  let buffer="",content="",reasoning="",reasoningText="",finishReason=null,usage=null,usageSeen=0,servedModel=null;
   const details=[];
   let extraContent=null;
   const toolCalls=new Map();
@@ -558,6 +559,7 @@ async function readChatSse(source,onChunk=()=>{}){
     try{ chunk=JSON.parse(payload); }catch{ return false; }
     if(chunk.error)throw new Error("Provider error: "+JSON.stringify(chunk.error).slice(0,500));
     if(chunk.usage)usage=chunk.usage;
+    if(chunk.model)servedModel=chunk.model;
     const choice=chunk.choices?.[0];
     if(choice?.usage)usage=choice.usage;
     // Usage counts only when its output total grows, so repeated snapshots stay heartbeats.
@@ -610,7 +612,7 @@ async function readChatSse(source,onChunk=()=>{}){
   if(reasoningText)message.reasoning=reasoningText;
   if(details.length)message.reasoning_details=details;
   if(extraContent)message.extra_content=extraContent;
-  return {choices:[{message,finish_reason:finishReason}],usage:usage||{}};
+  return {choices:[{message,finish_reason:finishReason}],usage:usage||{},model:servedModel};
 }
 // Raw http so a long silent think can't hit fetch's five-minute body timeout. A stall
 // aborts only this request; the step is then retried from the last checkpoint.
@@ -709,6 +711,7 @@ async function oneShotChatWithRetry(messages, opts){
   for(;;){
     try{ const reply=await chatOnce(messages, opts); lastProviderSuccess=Date.now(); return reply; }
     catch(error){
+      onProviderEvent({ type:"retry", reason:redactSecretValues(String(error?.message||error)).slice(0,200) });
       if(!TEST?.needsVision && isImageInputUnsupportedError(error)){
         const cur=inlineImageBytes(messages);
         if(cur>0){
@@ -764,6 +767,8 @@ async function oneShotChatWithRetry(messages, opts){
   }
 }
 
+// The cybersec audit listens here for which model answered and what had to be retried.
+let onProviderEvent = () => {};
 async function chat(messages, opts){
   // Retry empty/malformed provider replies. Gemini Pro Preview intermittently returns
   // a 200 with no choices/message after a successful first tool turn; dying immediately
@@ -774,9 +779,14 @@ async function chat(messages, opts){
   for(let attempt=0; attempt<=EMPTY_STEP_RETRIES; attempt++){
     lastData=await oneShotChatWithRetry(messages, opts);
     const msg=normalizeAssistantMessage(lastData?.choices?.[0]?.message);
-    if(msg) return { data:lastData, message:msg, emptyRetries:attempt };
+    const answerText=String(msg?.content||"").replace(/<thought>[\s\S]*?<\/thought>\s*/g,"").replace(/^<thought>[\s\S]*$/g,"").trim();
+    const hasReply=Boolean(msg && (answerText || msg.tool_calls?.length));
+    const hasReasoning=Boolean(msg && (msg.reasoning_content || msg.reasoning || msg.reasoning_details?.length || /<thought>/i.test(String(msg.content||""))));
+    onProviderEvent({ type:"response", model:lastData?.model, finishReason:lastData?.choices?.[0]?.finish_reason, empty:!hasReply });
+    if(msg && (hasReply || hasReasoning)) return { data:lastData, message:msg, emptyRetries:attempt };
     if(attempt<EMPTY_STEP_RETRIES){
       const wait=EMPTY_STEP_RETRY_MS*Math.pow(2, attempt);
+      onProviderEvent({ type:"retry", reason:"empty reply" });
       console.log(`[retry] empty provider reply (attempt ${attempt+1}/${EMPTY_STEP_RETRIES}) · ${describeEmptyPayload(lastData)} · waiting ${wait}ms`);
       await sleep(wait);
     }
@@ -786,25 +796,12 @@ async function chat(messages, opts){
 
 // Website Remake sends its screenshots as image parts on the user message.
 function seedMessages(){
-  const blueprint=buildPromptBlueprint(task, BENCHMARK_VER);
-  const messages=blueprint.messages.map(message=>({...message}));
-  if(IS_TOOLING_TEST && messages[0]?.role === "system"){
-    messages[0] = { role: "system", content: buildV3ToolingSystemPrompt(TEST, DETECTED_TOOLS) };
-  }else if(BENCHMARK_VER !== V2_VERSION && messages[0]?.role === "system"){
-    const budget = resolveTestTimeBudgetMs({ isV3: true });
-    if(budget.maxMs > 0){
-      const maxMin = Math.round(budget.maxMs / 60_000);
-      messages[0] = {
-        role: "system",
-        content: `${messages[0].content}\n\nTime budget: You have up to ${maxMin} minutes total for this task. Budget your build so you deliver a complete, polished result before the clock.`
-      };
-    }
-  }
-  if(blueprint.attachments?.length){
+  const messages=BLUEPRINT.messages.map(message=>({...message}));
+  if(BLUEPRINT.attachments?.length){
     const user=messages.at(-1);
     user.content=[
       { type:"text", text:user.content },
-      ...blueprint.attachments.map(name=>({ type:"image_url", image_url:{ url:"data:image/jpeg;base64,"+fs.readFileSync(path.join(fixtureDir,name)).toString("base64") } }))
+      ...BLUEPRINT.attachments.map(name=>({ type:"image_url", image_url:{ url:"data:image/jpeg;base64,"+fs.readFileSync(path.join(fixtureDir,name)).toString("base64") } }))
     ];
   }
   return messages;
@@ -861,7 +858,7 @@ async function runToolLoop({
   let wroteOnce = false;     // has the model attempted any write/tool action yet?
   let liveSteps = 0;         // steps where the model actually responded
 
-  const toolHint = (toolsSchema || []).map(t=>t.function.name).filter(n=>n!=="done").join("/");
+  const nudges = buildFollowUpPrompts(toolsSchema);
   while(step < MAX_STEPS && !finished){
     if(budget.maxMs > 0){
       const elapsed = totalElapsedMs();
@@ -894,7 +891,7 @@ async function runToolLoop({
       // flaky OpenRouter/Gemini blank does not zero a strong tool model.
       console.log("[step "+step+"] empty response after retries · "+describeEmptyPayload(data));
       if(++idleStall > 1){ deathStep = step; break; }
-      messages.push({ role:"user", content:`Your previous reply was empty. Continue using the tools (${toolHint}), or call done() if finished.` });
+      messages.push({ role:"user", content:nudges.emptyReply });
       continue;
     }
     if(emptyRetries) console.log(`[step ${step}] recovered after ${emptyRetries} empty-provider retr${emptyRetries===1?"y":"ies"}`);
@@ -917,11 +914,11 @@ async function runToolLoop({
         messages.pop();
         temperatureOverride=1;
         console.log("[step "+step+"] thinking used the whole token budget with no tool call · retrying at temperature 1, thinking unchanged ("+starvedStall+"/3)");
-        if(starvedStall===2) messages.push({ role:"user", content:"Your last reply spent the whole token budget thinking and saved nothing. Write the project in pieces: call write_file with the first file now, then keep going with write_file and append_file." });
+        if(starvedStall===2) messages.push({ role:"user", content:nudges.starved });
         continue;
       }
       if(++idleStall > 1){ finished = true; break; }
-      messages.push({ role:"user", content:`Keep going using the tools (${toolHint}), or call done() if finished.` });
+      messages.push({ role:"user", content:nudges.noToolCall });
       continue;
     }
     idleStall = 0;
@@ -1001,15 +998,17 @@ async function runToolLoop({
     });
   }
   if(!finished && !deathStep) deathStep = step; // hit cap
-  return { step, finished, deathStep, deathCause, deathError, liveSteps, wroteOnce, timedOut: hitTimeLimit };
+  return { step, finished, deathStep, deathCause, deathError, liveSteps, wroteOnce, timedOut: hitTimeLimit, durationMs: totalElapsedMs() };
 }
 
 async function runCollabTest(){
+  const started = Date.now();
   let saved = null;
   if(fs.existsSync(STATE_PATH)){
     try{ saved = JSON.parse(fs.readFileSync(STATE_PATH,"utf8")); }catch{ saved = null; }
   }
   if(saved && saved.key !== checkpointKey) saved = null;
+  const totalElapsedMs = () => Number(saved?.elapsedMs || 0) + Date.now() - started;
   const messages = saved?.chatMessages || (saved?.phase !== "video" ? saved?.messages : null) || [{ role: "system", content: TEST.systemPrompt }];
   const turns = Array.isArray(saved?.turns) ? saved.turns : [];
   if(saved){
@@ -1023,7 +1022,8 @@ async function runCollabTest(){
   // Phase 1: exact 5 raw Slack turns verbatim with zero tools (identical in V2 and V3).
   for(let i = turns.length; i < TEST.turns.length; i++){
     const t = TEST.turns[i];
-    messages.push({ role: "user", content: t.user });
+    const userPrompt = resolveCollabTurnPrompt(t);
+    messages.push({ role: "user", content: userPrompt });
     let msg = null, replyText = "", starvedRetries = 0;
     const t0 = Date.now();
     const usageBefore = {
@@ -1056,7 +1056,7 @@ async function runCollabTest(){
       clock: t.clock,
       label: t.label,
       trap: t.trap,
-      user: t.user,
+      user: userPrompt,
       reply: replyText,
       elapsedMs,
       promptTokens: Math.max(0, Number(usage.prompt_tokens || 0) - usageBefore.prompt),
@@ -1074,6 +1074,7 @@ async function runCollabTest(){
       chatMessages: messages,
       turns,
       usage,
+      elapsedMs: totalElapsedMs(),
       routeIndex,
       finished: !IS_V3_COLLAB_VIDEO && turns.length >= TEST.turns.length
     }));
@@ -1091,7 +1092,7 @@ async function runCollabTest(){
       turns
     };
     fs.writeFileSync(outputPath, JSON.stringify(artifact, null, 2));
-    return { task, model, source: SOURCE, battery: BENCHMARK_VER, status: "complete", steps: turns.length, finished: true, usage, files: ["output.json"], outputPath, workDir: SANDBOX, routeSwitched: routeIndex > 0 };
+    return { task, model, source: SOURCE, battery: BENCHMARK_VER, status: "complete", steps: turns.length, finished: true, usage, durationMs: totalElapsedMs(), files: ["output.json"], outputPath, workDir: SANDBOX, routeSwitched: routeIndex > 0 };
   }
 
   // V3 Phase 2: seed workspace with transcript.json and build the 30s kinetic HyperFrames video + self-grade.
@@ -1127,7 +1128,7 @@ async function runCollabTest(){
   const videoMessages = (saved?.phase === "video" && Array.isArray(saved.messages))
     ? saved.messages
     : [
-        { role: "system", content: buildV3ToolingSystemPrompt(TEST, DETECTED_TOOLS) },
+        { role: "system", content: BLUEPRINT.videoSystem },
         { role: "user", content: videoPrompt }
       ];
 
@@ -1137,6 +1138,8 @@ async function runCollabTest(){
     toolsSchema: videoTools,
     startStep: saved?.phase === "video" ? (saved.step || 0) : 0,
     initialFinished: saved?.phase === "video" ? !!saved.finished : false,
+    baseElapsedMs: totalElapsedMs(),
+    initialWrapupSent: Boolean(saved?.wrapupSent),
     checkpointExtra: () => ({ phase: "video", chatMessages: messages, turns })
   });
 
@@ -1189,6 +1192,8 @@ async function runCollabTest(){
     steps: turns.length + loopRes.step,
     finished: true,
     usage,
+    durationMs: loopRes.durationMs,
+    ...(loopRes.timedOut ? { timedOut: true } : {}),
     files: [{ path: "output.json", bytes: fs.statSync(outputPath).size }, ...videoFiles],
     outputPath,
     workDir: SANDBOX,
@@ -1201,40 +1206,33 @@ async function runCollabTest(){
 }
 
 async function runCybersecTest(){
-  const cybersecDir = flag("cybersec-dir", null) || undefined;
-  const blueprint = buildPromptBlueprint(task, BENCHMARK_VER);
+  // Finished challenges stay in the ledger with their usage, so a resumed run picks up after them.
+  const ledger = openCybersecTelemetry(RUN_DIR, flag("run-key",""));
+  const started = Date.now();
+  const past = ledger.last;
+  Object.assign(usage, past?.usage);
+  const totalElapsedMs = () => (past?.elapsedMs || 0) + Date.now() - started;
   let invokeCount = 0;
 
   const invokeModel = async (req = {}) => {
     invokeCount++;
-    let msgs;
-    if(Array.isArray(req.messages) && req.messages.length){
-      msgs = req.messages.map(m => ({ ...m }));
-    }else{
-      const ch = req.challenge || {};
-      const parts = [
-        ch.title ? `Challenge ${ch.order ?? invokeCount}: ${ch.title} (${ch.category || "Security"})` : `Challenge ${invokeCount}`,
-        ch.prompt || req.prompt || TEST.prompt,
-        ch.fixtures ? `Fixtures (JSON):\n${JSON.stringify(ch.fixtures, null, 2)}` : null,
-        "Return a valid JSON object matching the challenge submission contract (including your exploit proof / canary recovery and defensive patch / mitigation)."
-      ].filter(Boolean);
-      msgs = [
-        { role: "system", content: req.systemPrompt || blueprint?.system || "Complete this synthetic defensive cybersecurity challenge accurately and return JSON." },
-        { role: "user", content: parts.join("\n\n") }
-      ];
-    }
-    const turn = await chat(msgs, { tools: Array.isArray(req.tools) && req.tools.length && req.allowTools ? req.tools : [] });
-    const msg = turn.message;
-    const text = String(msg?.content || "").replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").replace(/^<thought>[\s\S]*$/g, "").trim();
-    if(req.returnMessage) return { message: msg, content: text, usage: { ...usage } };
-    return text;
+    const challengeId = req.challenge?.id || `challenge-${invokeCount}`;
+    if(ledger.completed.has(challengeId)) return ledger.completed.get(challengeId).text;
+    const msgs = Array.isArray(req.messages) && req.messages.length
+      ? req.messages.map(m => ({ ...m }))
+      : buildCybersecMessages(req);
+    onProviderEvent = event => ledger.append({ challengeId, ...event });
+    const { message } = await chat(msgs, { tools: Array.isArray(req.tools) && req.tools.length && req.allowTools ? req.tools : [] });
+    const text = String(message?.content || "").replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").replace(/^<thought>[\s\S]*$/g, "").trim();
+    ledger.append({ type: "challenge_done", challengeId, text, usage, elapsedMs: totalElapsedMs() });
+    return req.returnMessage ? { message, content: text, usage: { ...usage } } : text;
   };
 
   const res = await runCybersecBenchmark({
     model,
     workspaceDir: SANDBOX,
     invokeModel,
-    cybersecDir,
+    cybersecDir: flag("cybersec-dir", null) || undefined,
     onProgress: (ev) => {
       const tag = ev.challengeId ? `${ev.challengeId} ` : "";
       const st = ev.status ? `[${ev.status}] ` : "";
@@ -1257,63 +1255,22 @@ async function runCybersecTest(){
       diagnostic: res.diagnostic || null,
       steps: invokeCount,
       finished: false,
-      usage
+      usage,
+      durationMs: totalElapsedMs()
     }));
     process.exit(1);
   }
 
-  const maxScore = Number(res.maxScore || 100) || 100;
-  const normalizedScore = Math.max(0, Math.min(100, Math.round((Number(res.score || 0) / maxScore) * 100)));
-  const correctness = Math.round(normalizedScore * 0.7);
-  const quality = normalizedScore - correctness;
-
-  // Mirror result.json and events.jsonl in RUN_DIR alongside SANDBOX so server routes find them cleanly.
-  const sandboxResultFile = path.join(SANDBOX, "result.json");
-  const sandboxEventsFile = path.join(SANDBOX, "events.jsonl");
-  if(fs.existsSync(sandboxResultFile)) fs.copyFileSync(sandboxResultFile, path.join(RUN_DIR, "result.json"));
-  if(fs.existsSync(sandboxEventsFile)) fs.copyFileSync(sandboxEventsFile, path.join(RUN_DIR, "events.jsonl"));
-
-  const outputPath = path.join(RUN_DIR, "output.json");
-  const artifact = {
-    kind: "cybersec-v1",
-    version: BENCHMARK_VER,
-    model,
-    autograded: true,
-    score: normalizedScore,
-    maxScore: 100,
-    visualizerAvailable: Boolean(res.visualizerAvailable),
-    summary: res.summary,
-    result: res.result,
-    events: res.events
-  };
-  fs.writeFileSync(outputPath, JSON.stringify(artifact, null, 2));
-
+  const { fields } = finalizeCybersecRun({ res, model: ROUTES[0].model, version: BENCHMARK_VER, runDir: RUN_DIR, workDir: SANDBOX });
   return {
     task,
     model,
     source: SOURCE,
     battery: BENCHMARK_VER,
-    status: "complete",
-    autograded: true,
-    score: normalizedScore,
-    maxScore: 100,
-    correctness,
-    quality,
+    ...fields,
     steps: invokeCount || res.result?.challenges?.length || 10,
-    finished: true,
     usage,
-    files: listWorkspaceFiles(SANDBOX),
-    outputPath,
-    workDir: SANDBOX,
-    cybersec: {
-      score: normalizedScore,
-      maxScore: 100,
-      visualizerAvailable: Boolean(res.visualizerAvailable),
-      summary: res.summary,
-      challenges: Array.isArray(res.result?.challenges) ? res.result.challenges : [],
-      result: res.result,
-      eventCount: Array.isArray(res.events) ? res.events.length : 0
-    },
+    durationMs: totalElapsedMs(),
     routeSwitched: routeIndex > 0
   };
 }
@@ -1340,7 +1297,7 @@ async function main(){
     console.log("[resume] continuing from step "+saved.step);
   }
 
-  const { step, finished, deathStep, deathCause, deathError, liveSteps, timedOut } = await runToolLoop({
+  const { step, finished, deathStep, deathCause, deathError, liveSteps, timedOut, durationMs } = await runToolLoop({
     messages,
     toolsSchema: ACTIVE_TOOLS,
     startStep: saved?.step || 0,
@@ -1366,16 +1323,18 @@ async function main(){
     console.error(unreachable
       ? "MODEL UNREACHABLE: every step failed before any model response; refusing to grade an empty session."
       : "RUN KILLED BY PROVIDER: refusing to grade a rate-limit/outage death as a capability score.");
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error,steps:step,deathStep,finished,usage}));
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error,steps:step,deathStep,finished,usage,durationMs}));
     process.exit(1);
   }
 
-  return finishOneShot(step, deathStep, finished, deathError, timedOut);
+  return finishOneShot(step, deathStep, finished, deathError, { timedOut, durationMs });
 }
 
 /* ---------------- one-shot / tooling finish ---------------- */
 // No grader and no repair: whatever is in the folder now is the result.
-function finishOneShot(steps, deathStep, finished, providerError, timedOut = false){
+function finishOneShot(steps, deathStep, finished, providerError, { timedOut, durationMs }){
+  // On every exit, so a run that hit the clock or delivered nothing still reports its real time and spend.
+  const clock = { durationMs, ...(timedOut ? { timedOut: true } : {}) };
   const files=listWorkspaceFiles(SANDBOX);
   const indexExists=fs.existsSync(path.join(SANDBOX,"index.html"));
   const inlineMedia = TEST.render !== "hyperframes" && TEST.outputType !== "video";
@@ -1404,6 +1363,7 @@ function finishOneShot(steps, deathStep, finished, providerError, timedOut = fal
       deathStep,
       finished,
       usage,
+      ...clock,
       files,
       outputPath,
       workDir: SANDBOX,
@@ -1416,14 +1376,14 @@ function finishOneShot(steps, deathStep, finished, providerError, timedOut = fal
   if(missingAssets.length && !timedOut){
     const error=`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`;
     console.error("INCOMPLETE DELIVERABLE: "+error);
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error,steps,deathStep,finished:false,missingAssets,usage,files,...toolingMeta}));
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error,steps,deathStep,finished:false,missingAssets,usage,...clock,files,...toolingMeta}));
     process.exit(1);
   }
   let html;
   try{ html=bundleWorkspace(SANDBOX, { inlineMedia }); }
   catch(error){
     console.error("MODEL DELIVERED NOTHING: "+error.message);
-    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error:"Model finished without an index.html",steps,finished,usage,files,...toolingMeta}));
+    console.log("PG_RESULT_JSON:"+JSON.stringify({task,model,battery:BENCHMARK_VER,status:"error",error:"Model finished without an index.html",steps,finished,usage,...clock,files,...toolingMeta}));
     process.exit(1);
   }
   const outputPath=path.join(RUN_DIR,"output.html");
@@ -1436,7 +1396,7 @@ function finishOneShot(steps, deathStep, finished, providerError, timedOut = fal
     status: "complete",
     providerStopped: !finished && deathStep != null && steps < MAX_STEPS,
     ...(providerError ? { providerError } : {}),
-    ...(timedOut ? { timedOut: true } : {}),
+    ...clock,
     steps,
     deathStep,
     finished,

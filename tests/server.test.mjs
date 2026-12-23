@@ -375,7 +375,7 @@ test("paused peers mirror live job updates without claiming or requeueing work",
   const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["elden-ring"]})});
   assert.equal(created.response.status,202);
   const jobId=created.body.id,resultId=created.body.items[0].resultId;
-  const sentinel=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["cybertruck"]})});
+  const sentinel=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["hollywood-parkour"]})});
   const sentinelId=sentinel.body.id;
   const providerCalls=lmCallCounts.get("local/qwen-test")||0;
   await stopServer();
@@ -457,7 +457,7 @@ test("queued jobs survive a restart, reconcile running work, and can be cancelle
   // Cancellation, deterministically on a paused queue.
   await stopServer();
   await startServer();
-  const second=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["cybertruck"]})});
+  const second=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["hollywood-parkour"]})});
   assert.equal(second.response.status,202);
   const cancelled=await request(`/api/jobs/${second.body.id}/cancel`,{method:"POST",body:"{}"});
   assert.equal(cancelled.body.status,"cancelled");
@@ -493,7 +493,7 @@ test("a retryable provider error backs off and continues the one-shot run",async
   const model=added.body;
   await stopServer();
   await startServer({pauseQueue:false});
-  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["banana-drama"]})});
+  const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["gorilla-turtle"]})});
   assert.equal(created.response.status,202);
   let job=created.body;
   const deadline=Date.now()+30000;
@@ -581,14 +581,14 @@ test("jobs queue one run per test even if a client asks for buildRuns:3; season 
   assert.deepEqual(rows.map(row=>row.run_index),[1]);
   assert.equal(rows[0].run_total,1);
   // Catch-up queues only the requested test. Existing rows remain untouched.
-  const catchupJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["cybertruck"]})});
+  const catchupJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["hollywood-parkour"]})});
   assert.equal(catchupJob.body.total,1);
-  assert.equal(catchupJob.body.items[0].testId,"cybertruck");
+  assert.equal(catchupJob.body.items[0].testId,"hollywood-parkour");
   database=new DatabaseSync(dbPath);
   assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='elden-ring'").get(model.body.id).count),priorCount);
-  assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='cybertruck'").get(model.body.id).count),1);
+  assert.equal(Number(database.prepare("SELECT COUNT(*) count FROM results WHERE model_id=? AND test_id='hollywood-parkour'").get(model.body.id).count),1);
   database.close();
-  const thirdJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["banana-drama"],buildRuns:3})});
+  const thirdJob=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.body.id],testIds:["gorilla-turtle"],buildRuns:3})});
   assert.equal(thirdJob.body.total,1);
 });
 

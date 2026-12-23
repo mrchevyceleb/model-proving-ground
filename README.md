@@ -1,25 +1,32 @@
 # Stone Labs Proving Ground
 
-> **V2 ONLY:** V1 is retired. "The battery" always means the latest active eight-test V2 (`v2.0`) battery in `benchmark-config.mjs`. Historical records in `archive/` are not runnable instructions.
+> **V3 (`v3.0`) is the active battery.** V2 (`v2.0`) stays available as a historical battery with its prompts, rules and scoring unchanged. V1 is retired.
 
-A local, repeatable benchmarking studio for open AI models. Every model runs the same fixed eight-test one-shot battery: it gets an empty folder and file tools only - nothing it writes is run, previewed, tested, or repaired - and Matt grades each result with one 0-100 score.
+A local, repeatable benchmarking studio for open AI models. Every V3 model runs the same nine tests, once each. Nothing is repaired afterwards, and Matt grades each result with one 0-100 score; the cybersecurity gauntlet grades itself.
 
 The studio is intentionally lightweight. There is no framework, bundler, or build step. The interface is one self-contained `tester.html` file backed by a small Node server and SQLite database.
 
-## The eight tests
+## The nine V3 tests
 
-| # | Test | Measures |
+| # | Test | Tools |
 |---|---|---|
-| 1 | Margit Boss Fight | Elden Ring boss clone: combat feel, dodge timing, lock-on, boss patterns |
-| 2 | Cybertruck Showroom | Carvana-style 3D viewer: modeling from code, moving parts, interior |
-| 3 | Banana Drama | SVG animation, character acting, comic timing |
-| 4 | Comic Page Studio | App building: parsing, layout engine, procedural art, PNG export |
-| 5 | Website Remake | Vision: rebuilds stonelabsstudio.com from 10 screenshots and a description of the motion |
-| 6 | Fifth Avenue Drone | First-person 3D flight, procedural Manhattan, landmarks, atmosphere and control feel |
-| 7 | NBA 2K Clone | Team AI, ball physics, shot timing, game feel |
-| 8 | Pengi Trailer | 45-second HyperFrames game trailer on fixed music |
+| 1 | NBA 2K Clone | Shell, Blender, ElevenLabs |
+| 2 | Creation of the Universe | Shell, Blender, ElevenLabs, HyperFrames |
+| 3 | Gorilla vs Turtle | Pure one-shot |
+| 4 | Fifth Avenue Drone | Pure one-shot |
+| 5 | Tesla Control & Routines App | Shell, Desktop |
+| 6 | Margit Boss Fight | Shell, Blender, Godot, ElevenLabs |
+| 7 | Hollywood Parkour | Shell, Blender |
+| 8 | Banana Coffee | Pure one-shot |
+| 9 | 2026 Cybersecurity Gauntlet | Autograded |
 
-The canonical definitions and prompts live in [`benchmark-config.mjs`](benchmark-config.mjs). All eight run at the `oneshot` tier through the same harness: OpenRouter or direct-provider API via [`agent-runner.mjs`](agent-runner.mjs), or subscription CLIs (Claude Code for Anthropic, Pi for OpenAI) via [`oneshot-cli.mjs`](oneshot-cli.mjs). The finished folder is bundled into one HTML document by [`oneshot-bundle.mjs`](oneshot-bundle.mjs); the Pengi Trailer is then rendered with `npx hyperframes render`.
+The canonical definitions and prompts for both batteries live in [`benchmark-config.mjs`](benchmark-config.mjs). Banana Drama, Weather App, Cybertruck and Collab Chat are retired V3 tests: old runs still open, but they can't be queued and never count toward the V3 average. The Studio's prompt viewer shows the exact system and user messages each V3 run gets, including the tools found on this host and the time budget.
+
+Runs go through the OpenRouter or direct-provider API via [`agent-runner.mjs`](agent-runner.mjs). V2 can also use subscription CLIs via [`oneshot-cli.mjs`](oneshot-cli.mjs); V3 does so only with `PG_V3_ALLOW_SUBSCRIPTION_CLI=1`.
+
+### Cybersec audit and explainer video
+
+Each cybersecurity run records which model really answered every challenge, including refusal fallbacks and silent downgrades. It then gets a 1920x1080 explainer video written by Gemini Helium and rendered with HyperFrames. The video needs `OPENROUTER_API_KEY` (or `GOOGLE_API_KEY`), `npx` and `ffprobe`. A failed video never fails the run and can be retried from the inspector.
 
 ## Launch
 
@@ -29,7 +36,7 @@ Double-click **`start.bat`**, or run:
 npm start
 ```
 
-The studio opens at `http://127.0.0.1:8777`. `start.bat` checks that the server belongs to this checkout and runs current V2 code. It restarts an outdated server, resumes checkpointed benchmarks, then opens the browser. `start-studio.ps1` is the single startup coordinator; `launch-studio.ps1` runs the server. The desktop shortcut and old launcher aliases use this same path.
+The studio opens at `http://127.0.0.1:8777`. `start.bat` checks that the server belongs to this checkout and runs current code. It restarts an outdated server, resumes checkpointed benchmarks, then opens the browser. `start-studio.ps1` is the single startup coordinator; `launch-studio.ps1` runs the server. The desktop shortcut and old launcher aliases use this same path.
 
 If an older installation has a protected startup task, `install-studio-startup.ps1` repairs it once with Windows administrator approval. The server itself then runs as your normal user, so ordinary launches and stale-code refreshes do not need elevation.
 
@@ -69,8 +76,8 @@ If port 8777 belongs to another app or data directory, the launcher reports it a
 1. Select **+** beside Model roster.
 2. Choose **OpenRouter catalog** for hosted models, or **LM Studio local** to discover models available in LM Studio.
 3. Select the model in the left sidebar. For local models, make sure the model is loaded in LM Studio before running it.
-4. Run one test, or choose **Run all 8 tests**.
-5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart. One-shot runs checkpoint every step to `C:/pg-arena/v2/r<resultId>/` (existing V3 rows keep using their original `v3` folder).
+4. Run one test, or run the whole battery.
+5. Leave the browser open or go AFK. The SQLite-backed queue saves each output as it completes and safely resumes unfinished work after a server restart. One-shot runs checkpoint every step to `C:/pg-arena/v3/r<resultId>/` (V2 runs use the `v2` folder).
 6. Open completed test cards to inspect artifacts and give the run its 0-100 score.
 7. Mark two or more models for **Compare** to see score shapes and outputs side by side.
 8. Use **Ranks** for the season leaderboard.

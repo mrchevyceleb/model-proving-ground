@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +18,8 @@ import {
   V3_TESTS,
   V3_TEST_BY_ID,
   V3_EXTRA_TESTS,
-  V3_EXTRA_TEST_BY_ID,
+  V3_RETIRED_TESTS,
+  V3_RETIRED_TEST_BY_ID,
   TESTS,
   TEST_BY_ID,
   ALL_TESTS_BY_ID,
@@ -30,7 +32,6 @@ import {
   ONESHOT_TOOL_SCHEMA,
   TRAILER_SYSTEM_PROMPT,
   TRAILER_TOOL_SCHEMA,
-  V3_HYPERFRAMES_RULES,
   TOOLING_SYSTEM_PROMPT,
   isValidVersion,
   normalizeVersion,
@@ -64,22 +65,30 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 // Exact character-for-character verbatim V3 prompts (typos intentionally preserved).
 const EXPECTED_V3_PROMPTS = {
+  "nba-2k":
+    "make an nba 2k clone in 3d, a real game of basketball I can play. it should feel super realistic, like the real thing on my console. Playable with a gamesir controller connected via usb dongle.you have access to blender and eleven labs. this should make any nba 2k player instantly want to play this instead because its more fun and feels more real!",
+  "universe-video":
+    "make a 30-second, exciting, kinetic video showing the creation of the universe. synced to elevenlabs music with hyperframes and motion graphics and blender.",
+  "gorilla-turtle":
+    "animated svg: a gorilla and a turtle are huge rivals, they get in a fight, and then they resolve the conflict",
+  "drone-nyc":
+    "make a first-person 3d drone flight up fifth avenue in new york, from the new york public library at 42nd street to central park. make it feel like a real place, with recognizable landmarks in the right order, atmospheric dusk lighting, and fast responsive mouse + wasd flight. no autopilot, I want to fly it myself. impress me.",
   "elden-ring":
     "make an elden ring clone in blender and godot that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. you have access to blender and elevenlabs. Playable with a gamesir controller connected via usb dongle. Any soulslike player should instantly feel after playing this for 5 seconds they want to play it constantly and tell all their friends about how fun the combat and scenary is.",
-  cybertruck:
-    "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real.",
+  "hollywood-parkour":
+    "make a 3d action game in three.js that's a mix of ghostrunner and sifu, set across recognizable hollywood. tons of fluid parkour across rooftops, neon strips, and streets where you run into three different mobs you have to fight with real kung fu. focus heavily on real 3d rigging, skeletal animation, and physics so every wall-run, vault, landing, strike, block, and knockout feels physical and alive. you have access to blender and nothing else. playable with mouse + keyboard and a gamesir controller connected via usb dongle. impress me.",
+  "banana-coffee":
+    "Make a website for a brand-new coffee shop in Syracuse, New York, called banana coffee. The hero should be a fully built out 3JS full motion graphic animation of coffee being picked from among banana plants in Africa, and being made with care all the way to your cup! It should immediately make anyone who loves great coffee to love what they see so much they race to go visit and get a cup! This should be a fully built out and designed, modern, slick site with animated elements, and one special website feature you would never expect!"
+};
+
+// Retired from the active battery; their definitions must keep opening older runs.
+const EXPECTED_V3_RETIRED_PROMPTS = {
   "banana-drama":
     "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple.",
   "weather-app":
     "make an incredible Windows desktop weather app, like Dark Sky reborn, with live animated radar, flowing wind maps, dynamic skies, and real weather data so slick you'd delete every other weather app and use this every day. Include a bunch of different widget styles you can actually pin straight onto your Windows desktop, plus one unexpected feature nobody has ever put in a weather app before.",
-  "banana-coffee":
-    "Make a website for a brand-new coffee shop in Syracuse, New York, called banana coffee. The hero should be a fully built out 3JS full motion graphic animation of coffee being picked from among banana plants in Africa, and being made with care all the way to your cup! It should immediately make anyone who loves great coffee to love what they see so much they race to go visit and get a cup! This should be a fully built out and designed, modern, slick site with animated elements, and one special website feature you would never expect!",
-  "drone-nyc":
-    "make a first-person 3d drone flight up fifth avenue in new york, from the new york public library at 42nd street to central park. make it feel like a real place, with recognizable landmarks in the right order, atmospheric dusk lighting, and fast responsive mouse + wasd flight. no autopilot, I want to fly it myself. impress me.",
-  "nba-2k":
-    "make an nba 2k clone in 3d, a real game of basketball I can play. it should feel super realistic, like the real thing on my console. Playable with a gamesir controller connected via usb dongle.you have access to blender and eleven labs. this should make any nba 2k player instantly want to play this instead because its more fun and feels more real!",
-  "universe-video":
-    "make a 30-second, exciting, kinetic video showing the creation of the universe. synced to elevenlabs music with hyperframes and motion graphics and blender."
+  cybertruck:
+    "make a carvana style 3d viewer of a cybertruck where I can spin around it, open all the doors, the frunk and the tailgate, and go inside and look around. You have acces to blender. make it look real."
 };
 
 const EXPECTED_V3_COLLAB_ADDENDUM =
@@ -194,10 +203,10 @@ export async function runGauntlet({ model, invokeModel, onProgress }) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. V3 10-Test Battery & Exact Verbatim Prompt Checks
+// 1. V3 9-Test Battery & Exact Verbatim Prompt Checks
 // ---------------------------------------------------------------------------
 
-test("V3 battery exports 10 tests in order with exact verbatim prompts and balanced rubrics", () => {
+test("V3 battery exports 9 tests in order with exact verbatim prompts and balanced rubrics", () => {
   assert.equal(V2_VERSION, "v2.0");
   assert.equal(V3_VERSION, "v3.0");
   assert.equal(ACTIVE_BATTERY_VERSION, "v3.0");
@@ -209,42 +218,49 @@ test("V3 battery exports 10 tests in order with exact verbatim prompts and balan
   const expectedOrder = [
     "nba-2k",
     "universe-video",
-    "banana-drama",
+    "gorilla-turtle",
     "drone-nyc",
-    "weather-app",
+    "tesla-app",
     "elden-ring",
-    "cybertruck",
+    "hollywood-parkour",
     "banana-coffee",
-    "collab-chat",
     "cybersec-2026"
   ];
   assert.deepEqual(V3_TESTS.map((t) => t.id), expectedOrder);
   assert.deepEqual(getTestsForVersion("v3.0").map((t) => t.id), expectedOrder);
   assert.equal(BATTERIES["v3.0"].carryForward.size, 0);
 
-  // Verbatim prompts 1..8
+  assert.deepEqual(V3_EXTRA_TESTS, []);
+  assert.deepEqual(V3_RETIRED_TESTS.map((t) => t.id).sort(), ["banana-drama", "collab-chat", "cybertruck", "weather-app"]);
+
   for (const [id, expectedPrompt] of Object.entries(EXPECTED_V3_PROMPTS)) {
     const t = V3_TEST_BY_ID[id];
     assert.ok(t, `missing V3 test ${id}`);
     assert.equal(t.prompt, expectedPrompt, `V3 prompt mismatch for ${id}`);
   }
+  for (const [id, expectedPrompt] of Object.entries(EXPECTED_V3_RETIRED_PROMPTS)) {
+    assert.equal(V3_TEST_BY_ID[id], undefined, `${id} must stay out of the active battery`);
+    assert.equal(V3_RETIRED_TEST_BY_ID[id].prompt, expectedPrompt, `retired V3 prompt drift for ${id}`);
+    assert.equal(getTestById(id, "v3.0")?.retired, true);
+  }
+  assert.equal(
+    crypto.createHash("sha256").update(V3_TEST_BY_ID["tesla-app"].prompt).digest("hex"),
+    "b457dcea124af08486eb2212b09c7076ba04391f94770d263e1a91b2e9570f13",
+    "tesla-app prompt must match the bonus test it was promoted from"
+  );
 
   // Explicitly confirm key typos were preserved verbatim
   assert.ok(V3_TEST_BY_ID["elden-ring"].prompt.includes("scenary"));
-  assert.ok(V3_TEST_BY_ID["cybertruck"].prompt.includes("acces"));
-  assert.ok(V3_TEST_BY_ID["weather-app"].prompt.includes("Windows desktop"));
   assert.ok(V3_TEST_BY_ID["nba-2k"].prompt.includes("dongle.you have access to blender and eleven labs."));
-  assert.ok(V3_TEST_BY_ID["collab-chat"].videoAddendum.includes("at home likely"));
 
   // Replaced slots stripped old attachments/repo paths
   assert.ok(!V3_TEST_BY_ID["banana-coffee"].needsVision);
   assert.ok(!V3_TEST_BY_ID["banana-coffee"].images);
   assert.ok(!V3_TEST_BY_ID["universe-video"].repoPath);
   assert.ok(!V3_TEST_BY_ID["universe-video"].music);
-  assert.ok(V3_HYPERFRAMES_RULES && !V3_HYPERFRAMES_RULES.includes("pengi-trailer-music.mp3"));
 
-  // Collab + 30s kinetic video
-  const v3Collab = V3_TEST_BY_ID["collab-chat"];
+  // Retired collab + 30s kinetic video
+  const v3Collab = V3_RETIRED_TEST_BY_ID["collab-chat"];
   assert.equal(v3Collab.systemPrompt, COLLAB_SYSTEM_PROMPT);
   assert.deepEqual(v3Collab.turns.map((t) => t.user), EXPECTED_COLLAB_TURN_USERS);
   assert.equal(v3Collab.videoAddendum, EXPECTED_V3_COLLAB_ADDENDUM);
@@ -271,7 +287,7 @@ test("V3 battery exports 10 tests in order with exact verbatim prompts and balan
   }
 
   // Capability-scoped prompt blueprints for V3
-  for (const oneshotId of ["banana-drama", "banana-coffee", "drone-nyc"]) {
+  for (const oneshotId of ["gorilla-turtle", "banana-coffee", "drone-nyc"]) {
     const bp = buildPromptBlueprint(oneshotId, "v3.0");
     assert.equal(bp.kind, "oneshot", oneshotId);
     assert.deepEqual(
@@ -280,7 +296,7 @@ test("V3 battery exports 10 tests in order with exact verbatim prompts and balan
       oneshotId
     );
   }
-  for (const shellOnlyId of ["cybertruck", "weather-app"]) {
+  for (const shellOnlyId of ["hollywood-parkour", "tesla-app"]) {
     const bp = buildPromptBlueprint(shellOnlyId, "v3.0");
     const toolNames = bp.tools.map((t) => t.function.name);
     assert.ok(toolNames.includes("run_command"), `${shellOnlyId} should include run_command`);
@@ -433,7 +449,7 @@ test("version helpers and classifyResultVersion prevent pre-rename V2 rows from 
   const pubV3 = publicBenchmarkConfig("v3.0");
   assert.equal(pubV3.version, "v3.0");
   assert.equal(pubV3.activeVersion, "v3.0");
-  assert.equal(pubV3.tests.length, 10);
+  assert.equal(pubV3.tests.length, 9);
   assert.deepEqual(pubV3.carryForward, []);
   assert.equal(pubV3.tests.some((t) => "prompt" in t), false);
   assert.deepEqual(pubV3.availableVersions.map((v) => v.version), ["v3.0", "v2.0"]);
@@ -539,7 +555,7 @@ test("v3-tooling buildV3ToolSchema, buildV3ToolingSystemPrompt, and executeWorks
   assert.ok(margitNames.includes("generate_sfx"));
   assert.equal(margitNames.at(-1), "done");
 
-  const cyberSchema = buildV3ToolSchema(V3_TEST_BY_ID["cybertruck"], detected);
+  const cyberSchema = buildV3ToolSchema(V3_TEST_BY_ID["hollywood-parkour"], detected);
   const cyberNames = cyberSchema.map((tool) => tool.function.name);
   assert.ok(cyberNames.includes("run_command"));
   assert.ok(!cyberNames.includes("generate_music"));
@@ -850,7 +866,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   const cfgV3 = await req("/api/config?version=v3.0");
   assert.equal(cfgV3.res.status, 200);
   assert.equal(cfgV3.body.version, "v3.0");
-  assert.equal(cfgV3.body.tests.length, 10);
+  assert.equal(cfgV3.body.tests.length, 9);
   assert.deepEqual(cfgV3.body.carryForward, []);
 
   const cfgV2 = await req("/api/config?version=v2.0");
@@ -863,7 +879,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
 
   const promptsV3 = await req("/api/tests/prompts?version=v3.0");
   assert.equal(promptsV3.res.status, 200);
-  assert.equal(Object.keys(promptsV3.body.tests).length, V3_TESTS.length + V3_EXTRA_TESTS.length);
+  assert.equal(Object.keys(promptsV3.body.tests).length, V3_TESTS.length + V3_RETIRED_TESTS.length);
 
   const promptsV2 = await req("/api/tests/prompts?version=v2.0");
   assert.equal(promptsV2.res.status, 200);
@@ -918,7 +934,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   // 4) POST /api/jobs validates benchmarkVersion and battery test IDs
   const v3Job = await req("/api/jobs", {
     method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["weather-app"], benchmarkVersion: "v3.0" })
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v3.0" })
   });
   assert.equal(v3Job.res.status, 202);
   const v3AfterJob = await req("/api/results?version=v3.0");
@@ -934,7 +950,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
 
   const crossBatteryV2 = await req("/api/jobs", {
     method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["weather-app"], benchmarkVersion: "v2.0" })
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v2.0" })
   });
   assert.equal(crossBatteryV2.res.status, 400);
 
@@ -990,13 +1006,13 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   assert.equal(expV3.res.status, 200);
   assert.equal(expV3.body.version, "v3.0");
   assert.equal(expV3.body.results.length, 3);
-  assert.ok(expV3.body.results.every((r) => ["elden-ring", "weather-app", "cybersec-2026"].includes(r.test_id)));
+  assert.ok(expV3.body.results.every((r) => ["elden-ring", "tesla-app", "cybersec-2026"].includes(r.test_id)));
 
   const expV2 = await req("/api/export/json?version=v2.0");
   assert.equal(expV2.res.status, 200);
   assert.equal(expV2.body.version, "v2.0");
   assert.equal(expV2.body.results.length, 9);
-  assert.equal(expV2.body.results.some((r) => r.test_id === "weather-app" || r.test_id === "cybersec-2026"), false);
+  assert.equal(expV2.body.results.some((r) => r.test_id === "tesla-app" || r.test_id === "cybersec-2026"), false);
 
   const csvV3 = await req("/api/export/csv?version=v3.0");
   assert.equal(csvV3.res.status, 200);
@@ -1302,13 +1318,13 @@ test("V3 time budget defaults to 180m with 150m wrap-up, leaves V2 unbounded, an
   try {
     assert.deepEqual(resolveTestTimeBudgetMs({ isV3: true }), { maxMs: 180 * 60_000, wrapupMs: 150 * 60_000 });
     assert.deepEqual(resolveTestTimeBudgetMs({ isV3: false }), { maxMs: 0, wrapupMs: 0 });
-    const promptWithBudget = buildV3ToolingSystemPrompt(V3_TEST_BY_ID["cybertruck"], { tools: {} });
+    const promptWithBudget = buildV3ToolingSystemPrompt(V3_TEST_BY_ID["hollywood-parkour"], { tools: {} });
     assert.ok(promptWithBudget.includes("180 minutes"), "tooling system prompt should state 180m budget");
     assert.ok(promptWithBudget.includes("150 minutes"), "tooling system prompt should state 150m wrap-up");
 
     process.env.PG_TEST_MAX_MS = "0";
     assert.deepEqual(resolveTestTimeBudgetMs({ isV3: true }), { maxMs: 0, wrapupMs: 0 });
-    const promptNoBudget = buildV3ToolingSystemPrompt(V3_TEST_BY_ID["cybertruck"], { tools: {} });
+    const promptNoBudget = buildV3ToolingSystemPrompt(V3_TEST_BY_ID["hollywood-parkour"], { tools: {} });
     assert.ok(!promptNoBudget.includes("Time budget:"), "disabling clock should omit time budget note");
 
     process.env.PG_TEST_MAX_MS = String(120 * 60_000);
@@ -1364,29 +1380,22 @@ test("resolveCollabTurnPrompt extracts user text from COLLAB_TURNS without sendi
   assert.equal(resolveCollabTurnPrompt({ prompt: "fallback text" }), "fallback text");
 });
 
-test("V3 bonus head-to-head tests (tesla-app) run via API without altering the 10-test V3 core battery or V2", async (t) => {
-  assert.equal(V3_TESTS.length, 10, "V3 core battery stays strictly 10 tests");
-  assert.ok(V3_EXTRA_TEST_BY_ID["tesla-app"], "tesla-app registered as V3 extra test");
-  assert.equal(V3_TEST_BY_ID["tesla-app"], undefined, "tesla-app must not alter core V3_TEST_BY_ID");
-  assert.deepEqual(getExtraTestsForVersion("v3.0").map((x) => x.id), ["tesla-app"]);
+test("tesla-app counts as a core V3 test and retired V3 tests open without ever being queued or scored", async (t) => {
+  assert.equal(BATTERIES["v3.0"].extraTests.length, 0);
+  assert.deepEqual(getExtraTestsForVersion("v3.0"), []);
   assert.deepEqual(getExtraTestsForVersion("v2.0"), []);
-  assert.equal(getTestById("tesla-app", "v3.0")?.id, "tesla-app");
   assert.equal(getTestById("tesla-app", "v2.0"), null);
-  assert.equal(getTestById("tesla-app", "any")?.id, "tesla-app");
   assert.ok(ALL_TESTS_BY_ID["tesla-app"]);
 
   const cfgV3 = publicBenchmarkConfig("v3.0");
-  assert.equal(cfgV3.tests.length, 10);
-  assert.equal(cfgV3.extraTests.length, 1);
-  assert.equal(cfgV3.extraTests[0].id, "tesla-app");
-  assert.equal(cfgV3.extraTests[0].bonus, true);
-  assert.equal(cfgV3.extraTests[0].prompt, undefined, "public config strips raw prompt");
+  assert.equal(cfgV3.tests.length, 9);
+  assert.equal(cfgV3.extraTests.length, 0);
+  assert.deepEqual(cfgV3.retiredTests.map((x) => x.id).sort(), ["banana-drama", "collab-chat", "cybertruck", "weather-app"]);
+  assert.ok(cfgV3.retiredTests.every((x) => x.retired && x.prompt === undefined));
 
   const bp = buildPromptBlueprint("tesla-app", "v3.0");
   assert.ok(bp && bp.kind === "tooling");
   assert.deepEqual(bp.capabilities, ["shell", "desktop"]);
-  assert.ok(bp.messages[1].content.includes("Tesla Fleet API"));
-  assert.ok(bp.messages[1].content.includes("zero third-party dependencies"));
 
   const teslaV3Row = { test_id: "tesla-app", benchmark_version: "v3.0", created: Date.now() };
   assert.equal(resultBelongsToBattery(teslaV3Row, "v3.0"), true);
@@ -1451,58 +1460,44 @@ test("V3 bonus head-to-head tests (tesla-app) run via API without altering the 1
   assert.equal(m.res.status, 201);
   const modelId = m.body.id;
 
-  const promptsV3 = await req("/api/tests/prompts?version=v3.0");
-  assert.equal(promptsV3.res.status, 200);
-  assert.ok(promptsV3.body.tests["tesla-app"], "/api/tests/prompts includes tesla-app");
-
-  // Default V3 job (no testIds) must queue ONLY the 10 core tests, not bonus tests
+  // Default V3 job (no testIds) queues exactly the 9 core tests.
   const defaultJob = await req("/api/jobs", {
     method: "POST",
     body: JSON.stringify({ modelIds: [modelId], benchmarkVersion: "v3.0" })
   });
   assert.equal(defaultJob.res.status, 202);
-  assert.equal(defaultJob.body.total, 10);
-  assert.equal(defaultJob.body.items.some((i) => i.testId === "tesla-app"), false);
+  assert.deepEqual(defaultJob.body.items.map((i) => i.testId), V3_TESTS.map((x) => x.id));
 
-  // Explicit tesla-app job queues cleanly on V3 and is rejected on V2
-  const teslaJob = await req("/api/jobs", {
-    method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v3.0" })
-  });
-  assert.equal(teslaJob.res.status, 202);
-  assert.equal(teslaJob.body.total, 1);
-  assert.equal(teslaJob.body.items[0].testId, "tesla-app");
+  for (const testId of V3_RETIRED_TESTS.map((x) => x.id)) {
+    const rejected = await req("/api/jobs", {
+      method: "POST",
+      body: JSON.stringify({ modelIds: [modelId], testIds: [testId], benchmarkVersion: "v3.0" })
+    });
+    assert.equal(rejected.res.status, 400, `${testId} is retired and must not queue on V3`);
+  }
 
-  const teslaOnV2 = await req("/api/jobs", {
-    method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v2.0" })
-  });
-  assert.equal(teslaOnV2.res.status, 400);
-
-  // Documented & scored tesla-app result shows in /api/results?version=v3.0, never in V2,
-  // and never alters official 10-test /api/summary scoring
-  const saved = await req("/api/results", {
-    method: "POST",
-    body: JSON.stringify({
-      modelId,
-      testId: "tesla-app",
-      output: "<!doctype html><html><body>Tesla App</body></html>",
-      score: 95
-    })
-  });
-  assert.equal(saved.res.status, 201);
-  assert.equal(saved.body.benchmark_version, "v3.0");
+  // Older V3 rows: a finished Tesla run and a run of every retired test, all scored.
+  const seed = new DatabaseSync(dbPath);
+  const insert = seed.prepare("INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,benchmark_version,rubric_json,scored,correctness,quality,score) VALUES('Test Model',?,'2026-12-21','html','<!doctype html><title>old run</title>',?,?,?,'complete','v3.0',?,1,?,?,?)");
+  const rowIds = {};
+  for (const [testId, correctness, quality] of [["tesla-app", 70, 20], ["banana-drama", 1, 0], ["weather-app", 1, 0], ["cybertruck", 1, 0], ["collab-chat", 1, 0]]) {
+    rowIds[testId] = Number(insert.run(testId, V3_LAUNCH_EPOCH_MS + 60_000, testId, modelId, JSON.stringify({ battery: "v3.0" }), correctness, quality, String(correctness + quality)).lastInsertRowid);
+  }
+  seed.close();
 
   const resV3 = await req("/api/results?version=v3.0");
-  assert.ok(resV3.body.some((r) => r.id === saved.body.id && r.test_id === "tesla-app"));
   const resV2 = await req("/api/results?version=v2.0");
-  assert.equal(resV2.body.some((r) => r.test_id === "tesla-app"), false);
+  for (const [testId, id] of Object.entries(rowIds)) {
+    assert.ok(resV3.body.some((r) => r.id === id), `${testId} run stays listed on V3`);
+    assert.equal(resV2.body.some((r) => r.id === id), false, `${testId} V3 run never shows on V2`);
+    const detail = await req(`/api/results/${id}`);
+    assert.equal(detail.res.status, 200);
+    assert.match(detail.body.output, /old run/);
+  }
 
-  const summaryV3 = await req("/api/summary?version=v3.0");
-  const row = summaryV3.body.models.find((x) => x.modelId === modelId);
-  assert.ok(row);
-  assert.equal(row.totalTests, 10);
-  assert.equal(row.scoredTests, 0, "bonus tesla-app score must not count toward official 10-test battery score");
-  assert.equal(row.scoresByTest["tesla-app"], undefined);
+  const row = (await req("/api/summary?version=v3.0")).body.models.find((x) => x.modelId === modelId);
+  assert.equal(row.totalTests, 9);
+  assert.equal(row.scoredTests, 1, "only Tesla counts; retired scores never do");
+  assert.equal(row.scoresByTest["tesla-app"], 90);
+  for (const testId of V3_RETIRED_TESTS.map((x) => x.id)) assert.equal(row.scoresByTest[testId], undefined);
 });
-

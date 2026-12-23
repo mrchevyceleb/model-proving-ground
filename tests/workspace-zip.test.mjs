@@ -144,6 +144,35 @@ test("collectWorkspaceZipFiles skips harness files when no work/ subdir exists a
   }
 });
 
+test("only builds that load local files at runtime are routed to work-play", () => {
+  const cases = [
+    ["location URL in a script file", true, { "index.html": '<script src="a.js"></script>', "a.js": 'fetch(new URL("d.json", location.href))', "d.json": "{}" }],
+    ["document.baseURI", true, { "index.html": '<script>new URL("d.json", document.baseURI)</script>', "d.json": "{}" }],
+    ["import.meta.url in an imported module", true, { "index.html": '<script type="module" src="./a.js"></script>', "a.js": 'import "./b.js"', "b.js": 'new Worker(new URL("w.js", import.meta.url))', "w.js": "" }],
+    ["script tag added at runtime", true, { "index.html": '<script>const s=document.createElement("script");s.src="levels/one.js";document.head.append(s)</script>', "levels/one.js": "" }],
+    ["relative Web Worker", true, { "index.html": '<script>new Worker("./physics-worker.js")</script>', "physics-worker.js": "" }],
+    ["computed Web Worker path", true, { "index.html": '<script>const w="./workers/"+"sim.js";new Worker(w)</script>', "workers/sim.js": "" }],
+    ["local audio fetch", true, { "index.html": '<script>fetch("./audio/jump.ogg")</script>', "audio/jump.ogg": "OggS" }],
+    ["inline Blob Worker stays single-file", false, { "index.html": '<script>new Worker(URL.createObjectURL(new Blob(["1"])))</script>', "notes.txt": "" }],
+    ["dynamic import of a local file", true, { "index.html": '<script>import("./m.js")</script>', "m.js": "" }],
+    ["dynamic import with a computed path", true, { "index.html": "<script type=module>await import(`./levels/${n}.js`)</script>", "levels/a.js": "" }],
+    ["static local scripts bundle fine", false, { "index.html": '<script src="a.js"></script>', "a.js": "let a=1" }],
+    ["CDN import", false, { "index.html": '<script type=module>await import("https://esm.sh/three")</script>', "m.css": "" }],
+    ["dev server beside the page", false, { "index.html": '<script src="a.js"></script>', "a.js": "let a=1", "server.mjs": "import.meta.url" }],
+    ["single file", false, { "index.html": '<script>new URL("?level=2", location.href)</script>' }],
+    ["only .scratch files beside the page", false, { "index.html": '<script>new URL("a", location.href)</script>', ".scratch/x.js": "1" }]
+  ];
+  for (const [name, expected, files] of cases) {
+    const runDir = mkTmpDir();
+    try {
+      for (const [file, content] of Object.entries(files)) writeFile(path.join(runDir, "work", file), content);
+      assert.equal(hasMultiFileWorkWebApp(runDir), expected, name);
+    } finally {
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts reports hasWorkspaceZip", async () => {
   const tmpDir = mkTmpDir("pg-wzip-srv-");
   const dbPath = path.join(tmpDir, "results.db");
@@ -192,6 +221,7 @@ test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts re
   writeFile(path.join(workDir, "LaunchWeatherApp.bat"), "@echo off\r\necho Running Weather App\r\n");
   writeFile(path.join(workDir, "widgets", "radar.py"), "print('radar')\n");
   writeFile(path.join(workDir, ".env"), "SHOULD_NOT_BE_ZIPPED=1");
+  writeFile(path.join(workDir, ".scratch", "shot.png"), "scratch");
 
   const proc = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
     cwd: REPO_ROOT,
@@ -225,6 +255,8 @@ test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts re
     assert.equal(art1.hasWorkspaceZip, true);
     assert.ok(Array.isArray(art1.files) && art1.files.length >= 3);
 
+    assert.ok(!JSON.stringify(art1.files).includes(".scratch"), "scratch files are not artifacts");
+
     const art2 = await (await fetch(`${base}/api/results/9200902/artifacts`)).json();
     assert.equal(art2.hasWorkspaceZip, false);
 
@@ -237,6 +269,13 @@ test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts re
     assert.equal(zipRes.headers.get("x-workspace-truncated"), "0");
 
     const buf = Buffer.from(await zipRes.arrayBuffer());
+    const zipHead = await fetch(`${base}/api/results/9200901/workspace.zip`, { method: "HEAD" });
+    assert.equal(zipHead.status, 200);
+    assert.equal(zipHead.headers.get("content-length"), String(buf.length));
+    for (const name of ["content-type", "content-disposition", "x-workspace-files", "x-workspace-truncated"]) {
+      assert.equal(zipHead.headers.get(name), zipRes.headers.get(name), name);
+    }
+    assert.equal((await zipHead.arrayBuffer()).byteLength, 0);
     const zipFile = path.join(tmpDir, "dl.zip");
     fs.writeFileSync(zipFile, buf);
     const listed = JSON.parse(
@@ -261,6 +300,7 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     // 3. /workspace.zip returns 404 when no workspace exists
     const missingRes = await fetch(`${base}/api/results/9200902/workspace.zip`);
     assert.equal(missingRes.status, 404);
+    assert.equal((await fetch(`${base}/api/results/9200902/workspace.zip`, { method: "HEAD" })).status, 404);
 
     // 4. Single-file HTML build stays on opaque srcdoc /play (hasMultiFileWebApp === false)
     assert.equal(art1.hasMultiFileWebApp, false);
@@ -290,11 +330,22 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     assert.equal(playRedirect.status, 302);
     assert.equal(playRedirect.headers.get("location"), "/api/results/9200903/work-play/index.html");
 
+    // A script-driven build with no engine files is routed the same way.
+    writeFile(path.join(godotWork, "..", "..", "r9200902", "work", "index.html"), '<!doctype html><script src="game.js"></script>');
+    writeFile(path.join(godotWork, "..", "..", "r9200902", "work", "game.js"), 'import("./levels/one.js")');
+    writeFile(path.join(godotWork, "..", "..", "r9200902", "work", "levels", "one.js"), "");
+    const scriptPlay = await fetch(`${base}/api/results/9200902/play`, { redirect: "manual" });
+    assert.equal(scriptPlay.headers.get("location"), "/api/results/9200902/work-play/index.html");
+
     const wpHtml = await fetch(`${base}/api/results/9200903/work-play/index.html`);
     assert.equal(wpHtml.status, 200);
     assert.equal(wpHtml.headers.get("cross-origin-opener-policy"), "same-origin");
     assert.equal(wpHtml.headers.get("cross-origin-embedder-policy"), "require-corp");
     assert.match(wpHtml.headers.get("content-security-policy") || "", /wasm-unsafe-eval/);
+    const wpScript = await fetch(`${base}/api/results/9200903/work-play/index.js`);
+    for (const res of [wpHtml, wpScript]) {
+      assert.ok(res.headers.get("content-security-policy").includes(`connect-src 127.0.0.1:${port}/api/results/9200903/work-play/ blob:`), "a build can only fetch its own files");
+    }
 
     const wpWasm = await fetch(`${base}/api/results/9200903/work-play/index.wasm`);
     assert.equal(wpWasm.status, 200);

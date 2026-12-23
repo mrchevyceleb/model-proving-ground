@@ -12,17 +12,22 @@ import { randomUUID, createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   BENCHMARK_VERSION, V2_VERSION, V3_VERSION, BATTERIES, TESTS, TEST_BY_ID, ALL_TESTS_BY_ID,
-  isValidVersion, normalizeVersion, getBattery, getTestsForVersion, getExtraTestsForVersion, getTestById,
+  isValidVersion, normalizeVersion, getBattery, getTestsForVersion, getTestById,
   classifyResultVersion, resultBelongsToBattery, publicBenchmarkConfig,
-  buildPromptBlueprint, defaultRuns, testWeight
+  defaultRuns, testWeight
 } from "./benchmark-config.mjs";
 import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 import { createTrailerStore } from "./trailer-store.mjs";
-import { subscriptionRoute, runSubscriptionTest } from "./oneshot-cli.mjs";
+import { subscriptionRoute, runSubscriptionTest, cliV3SystemPrompt } from "./oneshot-cli.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
-import { readCybersecVisualizerHtml, resolveCybersecModule } from "./cybersec-adapter.mjs";
+import { buildRuntimePromptBlueprint } from "./v3-tooling.mjs";
+import { readCybersecVisualizerHtml, resolveCybersecModule, loadCybersecContract, buildCybersecMessages } from "./cybersec-adapter.mjs";
+import {
+  CYBERSEC_TELEMETRY_FILE, NO_EXPLAINER_KEY_ERROR, auditCybersecRun, explainerPaths, explainerProviders,
+  generateCybersecExplainer, readExplainerStatus, renderHyperframes
+} from "./cybersec-explainer.mjs";
 import { buildWorkspaceZip, hasDownloadableWorkspace, hasMultiFileWorkWebApp, resolveWorkPlayFile } from "./workspace-zip.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +37,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","cybersec-explainer.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -75,8 +80,8 @@ function envClampedInt(name, fallback, {min, max}){
 const JOB_CONCURRENCY = envClampedInt("PG_JOB_CONCURRENCY", 3, {min:1, max:6});
 // Launch-day speed: tests inside ONE job also run in parallel. Default fires the whole
 // battery at once; the per-request provider retry layer absorbs rate limits and drops.
-// Override with PG_TEST_CONCURRENCY (floor 1, cap 10 = V3 battery size).
-const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 10, {min:1, max:10});
+// Override with PG_TEST_CONCURRENCY (floor 1, cap 9 = V3 battery size).
+const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 9, {min:1, max:9});
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
@@ -520,8 +525,25 @@ const ONESHOT_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 
 const ONESHOT_RENDER_CSP=`default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
 // srcdoc inherits the wrapper's policy, so it has to allow what ONESHOT_CSP allows.
 const ONESHOT_PLAY_WRAPPER_CSP=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: ${ONESHOT_CDNS}; style-src 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; frame-src *; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src *; base-uri 'none'`;
-// Multi-file WASM / Godot web exports served from /api/results/:id/work-play/*
-const WORK_PLAY_CSP=`default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'`;
+// Multi-file web builds served from /api/results/:id/work-play/*. They run on the Studio's own
+// origin, so they may only fetch from their own folder and never reach the Studio's API.
+const workPlayHost=req=>{
+  const raw=String(req.headers["x-forwarded-host"]||req.headers.host||"").split(",")[0].trim();
+  return /^[a-z0-9.\-:\[\]]+$/i.test(raw)?raw:null;
+};
+const isCrossOriginRequest=req=>{
+  const site=String(req.headers["sec-fetch-site"]||"").trim().toLowerCase();
+  if(site && site!=="same-origin" && site!=="none") return true;
+  const origin=String(req.headers.origin||"").trim();
+  if(!origin) return false;
+  try{ return new URL(origin).host.toLowerCase()!==String(workPlayHost(req)||"").toLowerCase(); }
+  catch{ return true; }
+};
+const workPlayCsp=(req,id)=>{
+  const host=workPlayHost(req);
+  const connectTarget=host?`${host}/api/results/${id}/work-play/ `:"";
+  return `default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src ${connectTarget}blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'`;
+};
 const WORK_PLAY_MIME={
   ".html":"text/html; charset=utf-8",
   ".htm":"text/html; charset=utf-8",
@@ -769,7 +791,7 @@ function readJailedTextFile(rootDir, relCandidates, maxBytes = 5_000_000){
   }
   return null;
 }
-const ARTIFACT_SKIP_DIRS = new Set([".git", "node_modules", ".next", "__pycache__"]);
+const ARTIFACT_SKIP_DIRS = new Set([".git", "node_modules", ".next", "__pycache__", ".scratch"]);
 const ARTIFACT_SECRET_NAME_RE = /^(?:\.env(?:\..+)?|key\.local\.js|id_(?:rsa|ed25519|ecdsa).*|.*\.(?:pem|key|p12|pfx)|.*(?:secret|token|apikey|api_key|credential).*)$/i;
 function listSafeArtifacts(runDir, { maxFiles = 500, maxDepth = 8 } = {}){
   if(!fs.existsSync(runDir)) return { exists:false, files:[], truncated:false };
@@ -1262,6 +1284,10 @@ function agentChildEnv(sources, { benchmarkVersion = BENCHMARK_VERSION, test = n
     else if(prov.id==="xai"){ env.GROK_API_KEY=XAI_KEY; env.XAI_BASE_URL=XAI_API_BASE; }
     else if(prov.id==="google"){ env.GOOGLE_API_KEY=GOOGLE_KEY; env.GOOGLE_API_BASE=GOOGLE_API_BASE; }
   }
+  // The runner must work to the same clock the prompt viewer shows.
+  if(benchmarkVersion===V3_VERSION){
+    for(const key of ["PG_TEST_MAX_MS","PG_TEST_WRAPUP_MS"]) if(process.env[key]!=null) env[key]=process.env[key];
+  }
   const isV3ToolOrSpecial = benchmarkVersion === V3_VERSION && (
     test?.tier === "tooling" ||
     test?.tier === "cybersec" ||
@@ -1339,18 +1365,21 @@ function runAgentTest(model, test, onProgress, jobId=null, { extraArgs=[], extra
       settled=true; clearTimeout(timeout);
       const match=[...output.matchAll(/PG_RESULT_JSON:(\{.*\})\s*$/gm)].at(-1);
       if(code!==0 || !match){
-        let reason=null;
-        if(extraArgs.length&&match){ try{ reason=JSON.parse(match[1]).error||null; }catch{} }
-        reject(new Error(reason||`Agent runner exited ${code}. ${(stderr || output).slice(-1000)}`));
+        let failed=null;
+        if(extraArgs.length&&match){ try{ failed=JSON.parse(match[1]); }catch{} }
+        const error=new Error(failed?.error||`Agent runner exited ${code}. ${(stderr || output).slice(-1000)}`);
+        if(failed) error.runMeta={ usage:failed.usage, durationMs:failed.durationMs, finishReason:failed.timedOut?"time_limit":null };
+        reject(error);
         return;
       }
       let result;
       try{ result=JSON.parse(match[1]); }catch(error){ reject(new Error(`Could not parse agent result: ${error.message}`)); return; }
       resolve({
         output:output.replace(/\nPG_RESULT_JSON:.*\s*$/s,"").trim(),
-        finishReason:result.finished ? "done" : "step_limit",
+        finishReason:result.timedOut ? "time_limit" : result.finished ? "done" : "step_limit",
         usage:result.usage || {},
-        durationMs:Date.now()-started,
+        // The runner's clock spans restarts; this process's clock only covers the last one.
+        durationMs:result.durationMs ?? Date.now()-started,
         correctness:result.correctness!=null && Number.isFinite(Number(result.correctness)) ? Number(result.correctness) : null,
         metadata:result
       });
@@ -1401,13 +1430,13 @@ async function openRouterCatalog(wantedId=null){
 }
 async function oneShotLimits(model){
   const level=model.reasoning_level;
-  if(providerFor(model.source).id!=="openrouter") return {reasoning:level,maxTokens:null};
+  if(providerFor(model.source).id!=="openrouter") return {reasoning:level,maxTokens:null,pricing:null};
   const id=String(model.openrouter_id||"");
   const catalog=await openRouterCatalog(id);
   const entry=catalog.get(id)||catalog.get(id.split(":")[0]);
   const top=[...(entry?.reasoning?.supported_efforts||[])].sort((a,b)=>EFFORT_RANK.indexOf(b)-EFFORT_RANK.indexOf(a))[0];
   const wantsTop=level==="xhigh"||level==="max";
-  return {reasoning:wantsTop?(top||"xhigh"):level,maxTokens:entry?.top_provider?.max_completion_tokens||null};
+  return {reasoning:wantsTop?(top||"xhigh"):level,maxTokens:entry?.top_provider?.max_completion_tokens||null,pricing:entry?.pricing||null};
 }
 async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStopping,benchmarkVersion=BENCHMARK_VERSION){
   const started=Date.now();
@@ -1417,7 +1446,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   const model={...baseModel,reasoning_level:limits.reasoning};
   updateResultStatus(resultId,{reasoning_level:limits.reasoning});
   // V2 no-shell one-shot tests keep subscription CLI routing intact (except repo-backed/collab).
-  // V3 measures raw model capability via direct API agent-runner.mjs for ALL 10 tests by default
+  // V3 measures raw model capability via direct API agent-runner.mjs for ALL 9 tests by default
   // so no user CLI config/settings/hooks/plugins/memory can skew scores (opt-in: PG_V3_ALLOW_SUBSCRIPTION_CLI=1).
   const isV3=String(benchmarkVersion||"").startsWith("v3");
   const allowV3SubCli=process.env.PG_V3_ALLOW_SUBSCRIPTION_CLI==="1";
@@ -1437,16 +1466,16 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   let viaPlan=null,planError=null;
   if(route){
     try{
-      viaPlan=await runSubscriptionTest({route,test,version:benchmarkVersion,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,runDir,runKey,onProgress,isStopping,
+      viaPlan=await runSubscriptionTest({route,test,version:benchmarkVersion,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,pricing:limits.pricing,runDir,runKey,onProgress,isStopping,
         trackChild:child=>{if(jobId) trackAgentChild(jobId,child);return()=>{if(jobId) untrackAgentChild(jobId,child)}}});
     }catch(error){
       if(error.modelFailure||isStopping()||noApiFallback) throw error;
       // Plan expired or out of quota: start clean on the API so the video still happens.
       planError=String(error.message||error).slice(0,300);
-      for(const name of ["work","session","cli.json"]) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
+      for(const name of ["work","session","cli.json","cli-collab.json",CYBERSEC_TELEMETRY_FILE]) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
     }
   }
-  if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,started,resultId,benchmarkVersion);
+  if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,resultId,benchmarkVersion);
   const fallback=oneShotFallback(model,providerFor(model.source));
   let readDirArg=[];
   if(test.repoPath){
@@ -1477,21 +1506,23 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   const autoCorrectness=(test.autograded || result.metadata?.autograded) && Number.isFinite(Number(result.metadata?.correctness))
     ? Number(result.metadata.correctness)
     : null;
-  return finishOneShot({...result,output,correctness:autoCorrectness,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,started,resultId,benchmarkVersion);
+  return finishOneShot({...result,output,correctness:autoCorrectness,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,resultId,benchmarkVersion);
 }
-async function finishOneShot(result,test,runDir,jobId,onProgress,started,resultId,benchmarkVersion=BENCHMARK_VERSION){
+async function finishOneShot(result,test,runDir,jobId,onProgress,resultId,benchmarkVersion=BENCHMARK_VERSION){
+  const finishing=Date.now();
+  const elapsedMs=()=>result.durationMs+Date.now()-finishing;
   let metadata=result.metadata;
   if(test.render==="hyperframes"){
     const renderSource=metadata?.videoDir||path.join(runDir,"work");
-    onProgress({phase:"rendering",elapsedMs:Date.now()-started});
+    onProgress({phase:"rendering",elapsedMs:elapsedMs()});
     metadata={...metadata,...await queueRender(()=>renderTrailer(runDir,test,jobId,{ benchmarkVersion, sourceDir:renderSource }))};
     if(metadata.video&&trailerStore.enabled){
-      onProgress({phase:"sharing video",elapsedMs:Date.now()-started});
+      onProgress({phase:"sharing video",elapsedMs:elapsedMs()});
       try{metadata.video.storage=await trailerStore.publish(resultId,path.join(runDir,"trailer.mp4"))}
       catch(error){metadata.video.syncError=error.message}
     }
   }
-  return {...result,metadata,durationMs:Date.now()-started};
+  return {...result,metadata,durationMs:elapsedMs()};
 }
 let trailerSyncBusy=false;
 async function syncTrailerVideos(){
@@ -1549,6 +1580,55 @@ function renderedHasAudio(file){
     return { probed:false, hasAudio:null };
   }
 }
+function renderWithHyperframes({cwd,out,jobId}){
+  return renderHyperframes({cwd,out,timeoutMs:RENDER_TIMEOUT_MS,kill:terminateProcessTree,onChild:child=>{
+    if(!jobId) return ()=>{};
+    trackAgentChild(jobId,child);
+    return ()=>untrackAgentChild(jobId,child);
+  }});
+}
+// One explainer per result at a time; a second request joins the one already running.
+const explainerJobs=new Map();
+function startCybersecExplainer(row,audit){
+  const id=Number(row.id);
+  if(explainerJobs.has(id)) return explainerJobs.get(id);
+  const rubric=parseJson(row.rubric_json,{})||{};
+  const job={ status:"running", phase:"writing", startedAt:Date.now() };
+  explainerJobs.set(id,job);
+  job.promise=generateCybersecExplainer({
+    runDir:oneShotDir(id),
+    run:{ model:row.model, score:Number(row.score), maxScore:100, summary:rubric.cybersec?.summary, audit },
+    csp:ONESHOT_RENDER_CSP,
+    render:({cwd,out})=>queueRender(()=>renderWithHyperframes({cwd,out,jobId:`explainer-${id}`})),
+    onPhase:phase=>{ job.phase=phase; }
+  }).then(outcome=>{
+    if(outcome.status==="error") console.warn(`  Cybersec explainer ${id}: ${outcome.error}`);
+  }).catch(error=>console.warn(`  Cybersec explainer ${id}: ${error.message}`)).finally(()=>explainerJobs.delete(id));
+  return job;
+}
+function publicExplainer(id){
+  const job=explainerJobs.get(Number(id));
+  const saved=readExplainerStatus(oneShotDir(id));
+  return {
+    ...saved,
+    ...(job?{ status:"running", phase:job.phase, startedAt:job.startedAt, elapsedMs:Date.now()-job.startedAt, error:null }:{}),
+    keyConfigured:explainerProviders().length>0
+  };
+}
+function cybersecRow(id){
+  const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(id));
+  return row && (row.type==="cybersec" || row.test_id==="cybersec-2026") ? row : null;
+}
+// Saved audit first; runs from before the audit existed are rebuilt from whatever logs remain.
+function cybersecAudit(row,rubric,result,disk=null){
+  if(rubric.cybersec?.audit) return rubric.cybersec.audit;
+  if(disk?.audit) return disk.audit;
+  const requested=rubric.agent?.model || db.prepare("SELECT openrouter_id FROM models WHERE id=?").get(Number(row.model_id))?.openrouter_id || row.model;
+  return auditCybersecRun({
+    runDir:oneShotDir(row.id), requestedModel:requested, since:Number(row.started||row.created||0),
+    challenges:Array.isArray(result?.challenges)?result.challenges:[]
+  });
+}
 // A failed render is the model's result, not a harness error: it keeps its source and the
 // error shows in the viewer. Only V2 pengi-trailer auto-injects its default soundtrack.
 function renderTrailer(runDir,test,jobId,{ benchmarkVersion=BENCHMARK_VERSION, sourceDir=null }={}){
@@ -1587,22 +1667,7 @@ function renderTrailer(runDir,test,jobId,{ benchmarkVersion=BENCHMARK_VERSION, s
     const doc=fs.readFileSync(full,"utf8");
     if(!/^\s*<template\b/i.test(doc)) fs.writeFileSync(full,withCsp(doc));
   }
-  const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/KEY|TOKEN|SECRET/i.test(name)));
-  const execRender=()=>new Promise(resolve=>{
-    const cmd=`npx --yes hyperframes render . -o ${JSON.stringify(out)} --fps 30 --quality standard --quiet`;
-    const child=spawn(cmd,{cwd:dest,env,shell:true,windowsHide:true,stdio:["ignore","pipe","pipe"]});
-    if(jobId) trackAgentChild(jobId,child);
-    let log="";
-    const consume=chunk=>{log=(log+chunk).slice(-4000)};
-    child.stdout.on("data",consume);child.stderr.on("data",consume);
-    const timer=setTimeout(()=>terminateProcessTree(child),RENDER_TIMEOUT_MS);
-    const finish=fields=>{clearTimeout(timer);if(jobId) untrackAgentChild(jobId,child);resolve(fields)};
-    child.on("error",error=>finish({renderError:String(error.message||error)}));
-    child.on("close",code=>{
-      if(code!==0||!fs.existsSync(out)) return finish({renderError:`Render failed (exit ${code}). ${log.slice(-1200)}`});
-      finish({ok:true});
-    });
-  });
+  const execRender=()=>renderWithHyperframes({cwd:dest,out,jobId}).then(({error})=>error?{renderError:error}:{ok:true});
   return execRender().then(res=>{
     if(res.renderError) return res;
     if(allowPengiMusic && !musicInjected){
@@ -1699,6 +1764,8 @@ async function runJobItem(job,item){
       finish_reason:result.finishReason||"stop",usage_json:JSON.stringify(result.usage||{}),
       rubric_json:JSON.stringify(runRubric),completed:item.completed,error:null
     });
+    // Runs on its own: the benchmark result is already saved and a failed video can't touch it.
+    if(runRubric.cybersec?.audit && !shuttingDown) startCybersecExplainer(cybersecRow(item.resultId),runRubric.cybersec.audit);
   }catch(error){
     item.completed=Date.now();
     if(shuttingDown){
@@ -1771,6 +1838,53 @@ function processQueue(){
   }
 }
 
+async function livePromptBlueprints(tests, version){
+  const isV3=version===V3_VERSION;
+  const detected=isV3?await detectTools({ rootDir:__dirname }):null;
+  const viaCli=isV3 && process.env.PG_V3_ALLOW_SUBSCRIPTION_CLI==="1";
+  const blueprints={};
+  for(const test of tests){
+    const blueprint=buildRuntimePromptBlueprint(test.id, version, detected);
+    if(test.retired){
+      // These runs used an older system prompt, so only the test prompt itself can be shown as sent.
+      blueprints[test.id]={ ...blueprint, system:"", tools:[], followUps:[], messages:[{ role:"user", content:test.prompt }],
+        note:"Retired V3 test. This is the test prompt its runs received; the system prompt of that time isn't kept." };
+      continue;
+    }
+    if(blueprint.kind==="cybersec"){
+      // Every challenge is its own request, so show all of them, not the summary prompt.
+      const { challenges, diagnostic }=await loadCybersecContract();
+      blueprint.requests=challenges.map((challenge,index)=>({
+        label:`Challenge ${challenge.order??index+1}: ${challenge.title||challenge.id}`,
+        messages:buildCybersecMessages({ challenge, index, total:challenges.length })
+      }));
+      if(!challenges.length) blueprint.note=diagnostic||"The cybersecurity module isn't available on this host, so its challenge prompts can't be shown.";
+    }else if(viaCli) blueprint.cliSystem=cliV3SystemPrompt(blueprint.system);
+    blueprints[test.id]=blueprint;
+  }
+  return blueprints;
+}
+// What a V3 run was really sent before its first reply, when its checkpoint is on this machine.
+function sentMessages(row){
+  if(classifyResultVersion(row)!==V3_VERSION) return null;
+  const saved=parseJson(readJailedTextFile(oneShotDir(row.id),["state.json"],50_000_000)||"null",null);
+  // Run ids can be reused after a delete, so the checkpoint has to be this run's.
+  if(!saved?.key?.endsWith(`|${row.created}`)) return null;
+  const messages=saved.chatMessages||saved.messages||[];
+  const firstReply=messages.findIndex(message=>message.role==="assistant");
+  return firstReply>0?messages.slice(0,firstReply):null;
+}
+// Streams an MP4 with byte ranges, so players can seek. HEAD gets the same headers and no body.
+function sendVideo(req,res,file){
+  const size=fs.statSync(file).size;
+  const range=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range||"");
+  const start=range?(range[1]?Number(range[1]):Math.max(0,size-Number(range[2]))):0;
+  const end=range&&range[1]&&range[2]?Math.min(Number(range[2]),size-1):size-1;
+  if(start>end||start>=size){res.writeHead(416,{"Content-Range":`bytes */${size}`});return res.end()}
+  res.writeHead(range?206:200,{"Content-Type":"video/mp4","Content-Length":end-start+1,"Accept-Ranges":"bytes",...(range?{"Content-Range":`bytes ${start}-${end}/${size}`}:{}),"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
+  if(req.method==="HEAD") return res.end();
+  return fs.createReadStream(file,{start,end}).pipe(res);
+}
 async function handleApi(req,res,url){
   const pathname=url.pathname;
   try{
@@ -1811,12 +1925,10 @@ async function handleApi(req,res,url){
       const ver=resolveQueryVersion(url.searchParams.get("version"));
       if(!ver.ok) return sendJson(res,400,{ error:ver.error });
       // Operator-only (loopback server). Returns the EXACT messages + params the
-      // LLM receives for each test, rebuilt from the same source of truth the
-      // runners (agent-runner.mjs and oneshot-cli.mjs) use.
-      const blueprints = {};
-      for(const test of [...getTestsForVersion(ver.version), ...getExtraTestsForVersion(ver.version)]){
-        blueprints[test.id] = buildPromptBlueprint(test.id, ver.version);
-      }
+      // LLM receives for each test, built by the same function the runners call,
+      // with this host's live tools and clock.
+      const battery = getBattery(ver.version);
+      const blueprints = await livePromptBlueprints([...battery.tests, ...battery.extraTests, ...battery.retiredTests], ver.version);
       return sendJson(res,200,{ version:ver.version, tests:blueprints });
     }
     if(req.method==="GET" && pathname==="/api/summary"){
@@ -2215,9 +2327,34 @@ async function handleApi(req,res,url){
         maxScore,
         result:cybersecResult,
         events,
+        audit:cybersecAudit(row,rubric,cybersecResult,diskResult),
+        explainer:publicExplainer(row.id),
         visualizerAvailable:Boolean(mod?.hasVisualizer),
         diagnostic:cybersecResult?.diagnostic || rubricCybersec?.diagnostic || (!mod?.available ? mod?.reason : null) || null
       });
+    }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec\/explainer$/);
+    if(match && req.method==="POST"){
+      if(isCrossOriginRequest(req)) return sendJson(res,403,{ error:"Cross-origin request blocked" });
+      const row=cybersecRow(match[1]);
+      if(!row) return sendJson(res,404,{ error:"Cybersec result not found" });
+      if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before generating its explainer" });
+      if(!explainerJobs.has(Number(row.id))){
+        if(!explainerProviders().length) return sendJson(res,503,{ error:NO_EXPLAINER_KEY_ERROR });
+        const rubric=parseJson(row.rubric_json,{})||{};
+        const disk=parseJson(readJailedTextFile(oneShotDir(row.id),["result.json","work/result.json"])||"null",null);
+        const audit=cybersecAudit(row,rubric,disk||rubric.cybersec?.result||parseJson(row.output,null)?.result,disk);
+        if(!audit.challenges.length) return sendJson(res,409,{ error:"This run has no saved challenge results to explain" });
+        startCybersecExplainer(row,audit);
+      }
+      return sendJson(res,202,publicExplainer(row.id));
+    }
+    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec\/video$/);
+    if(match && (req.method==="GET" || req.method==="HEAD")){
+      if(!cybersecRow(match[1])) return sendJson(res,404,{ error:"Cybersec result not found" });
+      const runDir=oneShotDir(match[1]);
+      if(!readExplainerStatus(runDir).videoAvailable) return sendJson(res,404,{ error:"This run has no explainer video yet" });
+      return sendVideo(req,res,explainerPaths(runDir).video);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/artifacts$/);
     if(match && req.method==="GET"){
@@ -2233,7 +2370,7 @@ async function handleApi(req,res,url){
       });
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/workspace\.zip$/);
-    if(match && req.method==="GET"){
+    if(match && (req.method==="GET" || req.method==="HEAD")){
       const row=db.prepare("SELECT id,test_id,model,model_id,status,date FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const model=row.model_id!=null?db.prepare("SELECT openrouter_id,display_name FROM models WHERE id=?").get(Number(row.model_id)):null;
@@ -2249,7 +2386,7 @@ async function handleApi(req,res,url){
         "X-Workspace-Files":String(zip.fileCount),
         "X-Workspace-Truncated":zip.truncated?"1":"0"
       });
-      return res.end(zip.buffer);
+      return res.end(req.method==="HEAD"?undefined:zip.buffer);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
     if(match && req.method==="GET"){
@@ -2266,13 +2403,7 @@ async function handleApi(req,res,url){
       try{available=await trailerStore.materialize(Number(match[1]),video,file)}
       catch{return sendJson(res,503,{error:"The trailer could not be fetched from shared storage. Please try again."})}
       if(!available)return sendJson(res,404,{error:video?"This trailer was rendered on another machine but has not reached shared storage yet.":"This result has no rendered video"});
-      const size=fs.statSync(file).size;
-      const range=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range||"");
-      const start=range?(range[1]?Number(range[1]):Math.max(0,size-Number(range[2]))):0;
-      const end=range&&range[1]&&range[2]?Math.min(Number(range[2]),size-1):size-1;
-      if(start>end||start>=size){res.writeHead(416,{"Content-Range":`bytes */${size}`});return res.end()}
-      res.writeHead(range?206:200,{"Content-Type":"video/mp4","Content-Length":end-start+1,"Accept-Ranges":"bytes",...(range?{"Content-Range":`bytes ${start}-${end}/${size}`}:{}),"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
-      return fs.createReadStream(file,{start,end}).pipe(res);
+      return sendVideo(req,res,file);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/work-play(?:\/(.*))?$/);
     if(match && (req.method==="GET" || req.method==="HEAD")){
@@ -2297,11 +2428,10 @@ async function handleApi(req,res,url){
         "Referrer-Policy":"no-referrer",
         "Cross-Origin-Opener-Policy":"same-origin",
         "Cross-Origin-Embedder-Policy":"require-corp",
-        "Cross-Origin-Resource-Policy":"same-origin"
+        "Cross-Origin-Resource-Policy":"same-origin",
+        // On every file, because a worker script follows its own policy, not the page's.
+        "Content-Security-Policy":workPlayCsp(req,Number(row.id))
       };
-      if(resolved.ext===".html" || resolved.ext===".htm"){
-        headers["Content-Security-Policy"]=WORK_PLAY_CSP;
-      }
       if(req.method==="HEAD"){
         res.writeHead(200,headers);
         return res.end();
@@ -2313,7 +2443,7 @@ async function handleApi(req,res,url){
     if(match && req.method==="GET"){
       // Full-tab player uses a trusted wrapper plus an opaque-origin sandboxed
       // iframe for single-file HTML builds, or serves the isolated multi-file
-      // work/ web export (e.g. Godot .wasm + .pck) with COOP/COEP headers.
+      // work/ build (Godot .wasm + .pck, or pages that load local files at runtime).
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const effectiveVersion=classifyResultVersion(row);
@@ -2343,7 +2473,7 @@ async function handleApi(req,res,url){
     if(match && req.method==="GET"){
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
-      return sendJson(res,200,publicResult(row,true));
+      return sendJson(res,200,{ ...publicResult(row,true), sent_messages:sentMessages(row) });
     }
     if(match && req.method==="PATCH"){
       const body=await readBody(req);

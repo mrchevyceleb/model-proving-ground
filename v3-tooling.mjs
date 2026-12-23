@@ -8,7 +8,10 @@ import {
   ONESHOT_TOOL_SCHEMA,
   RUN_COMMAND_TOOL_SCHEMA,
   ELEVENLABS_TOOL_SCHEMA,
-  TOOLING_SYSTEM_PROMPT
+  TOOLING_SYSTEM_PROMPT,
+  V3_VERSION,
+  buildPromptBlueprint,
+  getTestById
 } from "./benchmark-config.mjs";
 import { detectTools, scrubChildEnv, redactSecretValues } from "./tool-discovery.mjs";
 
@@ -131,151 +134,107 @@ export function buildV3ToolSchema(test, _detectedTools) {
   return tools;
 }
 
-/**
- * Builds the V3 tooling system prompt describing host tool availability,
- * honest fallbacks for missing tools, and expected output formats.
- */
+/** What the runner says when a model stalls mid-run. The prompt viewer lists these too. */
+export function buildFollowUpPrompts(tools) {
+  const hint = (tools || []).map(tool => tool.function.name).filter(name => name !== "done").join("/");
+  return {
+    emptyReply: `Your previous reply was empty. Continue using the tools (${hint}), or call done() if finished.`,
+    noToolCall: `Keep going using the tools (${hint}), or call done() if finished.`,
+    starved: "Your last reply spent the whole token budget thinking and saved nothing. Write the project in pieces: call write_file with the first file now, then keep going with write_file and append_file."
+  };
+}
+
+/** The one time-budget line every clocked V3 prompt carries. Empty when the clock is off. */
+export function buildTimeBudgetLine() {
+  const { maxMs, wrapupMs } = resolveTestTimeBudgetMs({ isV3: true });
+  if (maxMs <= 0) return "";
+  const reminder = wrapupMs > 0 ? `, with a wrap-up reminder at ${Math.round(wrapupMs / 60_000)} minutes` : "";
+  return `Time budget: ${Math.round(maxMs / 60_000)} minutes total${reminder}.`;
+}
+
+/** V3 tooling system prompt: where the model is, which host tools exist, and the clock. */
 export function buildV3ToolingSystemPrompt(test, detectedTools) {
   const tools = detectedTools || detectTools();
   const caps = new Set(Array.isArray(test?.capabilities) ? test.capabilities : []);
   const needsShell = [...caps].some(cap => SHELL_CAPABILITIES.has(cap));
+  const usesHyperframes = caps.has("hyperframes") || test?.render === "hyperframes";
+  const describe = (label, tool) => tool?.available
+    ? `- ${label}: installed (${tool.version?.replace(/ Copyright.*$/, "") || "version unknown"}). Command: ${tool.command}`
+    : `- ${label}: not installed on this host.`;
 
-  const lines = [
-    TOOLING_SYSTEM_PROMPT,
-    "",
-    "HOST TOOL ENVIRONMENT (detected at run start):"
-  ];
-
-  if (caps.has("blender")) {
-    if (tools.blender?.available) {
-      lines.push(
-        `- Blender: INSTALLED (${tools.blender.version || "available"}). Invoke via run_command with command "${tools.blender.command}" ` +
-        `(e.g. headless scripting: args ["--background", "--python", "script.py"]). Export generated .glb/.gltf/textures/renders into your workspace.`
-      );
-    } else {
-      lines.push(
-        `- Blender: NOT INSTALLED on this host. Do not invoke blender; fall back cleanly to rich procedural 3D geometry, shaders, and materials in code (Three.js / WebGL / Godot scripts) so the deliverable still works out of the box.`
-      );
-    }
-  }
-
-  if (caps.has("godot")) {
-    if (tools.godot?.available) {
-      lines.push(
-        `- Godot: INSTALLED (${tools.godot.version || "available"}). Invoke via run_command with command "${tools.godot.command}" ` +
-        `(e.g. args ["--headless", "--path", ".", ...]). You can build the full Godot project (project.godot, scenes, scripts, Blender assets) and export/bundle an interactive index.html preview if export templates are available.`
-      );
-    } else {
-      lines.push(
-        `- Godot: NOT INSTALLED on this host. You may include complete Godot project files (project.godot, scenes, GDScript) if helpful, AND you should also provide a playable browser index.html (Three.js/WebGL with gamepad/controller support) so the game runs immediately in the studio.`
-      );
-    }
-  }
-
-  if (caps.has("rust")) {
-    if (tools.cargo?.available) {
-      const ver = [tools.cargo.version, tools.rustc?.version].filter(Boolean).join(" / ");
-      lines.push(
-        `- Rust / Cargo: INSTALLED (${ver || "available"}). Invoke via run_command with command "${tools.cargo.command}" ` +
-        `(e.g. args ["check"], ["test"], ["build"]). Verify compilation inside your workspace.`
-      );
-    } else {
-      lines.push(
-        `- Rust / Cargo: NOT INSTALLED on this host. Do not invoke cargo; write complete, clean Rust source files (Cargo.toml, src/*) plus the complete browser Web UI (index.html) so the project compiles on a Rust machine and previews immediately in the studio.`
-      );
-    }
-  }
-
-  if (caps.has("hyperframes") || test?.render === "hyperframes") {
-    if (tools.hyperframes?.available) {
-      if (tools.hyperframes.viaNpx) {
-        lines.push(
-          `- HyperFrames: AVAILABLE via npx (command "npx", args ["hyperframes", ...]). The studio also runs the final video render after you call done().`
-        );
-      } else {
-        lines.push(
-          `- HyperFrames: INSTALLED (${tools.hyperframes.version || "available"}). Invoke via run_command with command "${tools.hyperframes.command}". The studio also runs the final video render after you call done().`
-        );
-      }
-    } else {
-      lines.push(
-        `- HyperFrames: NOT INSTALLED on this host. Still author a valid HyperFrames composition at index.html (with data-composition-id="main" and window.__timelines["main"]) so it renders cleanly when HyperFrames is available.`
-      );
-    }
-    if (tools.ffmpeg?.available) {
-      lines.push(`- ffmpeg: INSTALLED (${tools.ffmpeg.version || "available"}). Invoke via run_command with command "${tools.ffmpeg.command}".`);
-    } else {
-      lines.push(`- ffmpeg: NOT INSTALLED on this host.`);
-    }
-  }
-
-  if (caps.has("elevenlabs")) {
-    lines.push(
-      `- ElevenLabs Audio Proxy: API keys are proxied host-side and are NEVER exposed in the shell environment.`
-    );
-    if (tools.elevenlabsConfigured) {
-      lines.push(
-        `  Status: CONFIGURED. Call generate_music and generate_sfx directly to synthesize real .mp3 audio files into your workspace (e.g. "audio/music.mp3", "audio/sfx.mp3") and reference them by relative path.`
-      );
-    } else {
-      lines.push(
-        `  Status: NOT CONFIGURED on this host (ELEVENLABS_API_KEY is unset). Calling generate_music/generate_sfx will return an unavailable error; fall back cleanly to Web Audio API synthesis or visual/motion polish without failing.`
-      );
-    }
-  }
-
+  const lines = [];
   if (needsShell) {
-    const helpers = [];
-    if (tools.node?.available) helpers.push(`node (${tools.node.version || "available"})`);
-    if (tools.python?.available) helpers.push(`${tools.python.command} (${tools.python.version || "available"})`);
-    if (!caps.has("hyperframes") && test?.render !== "hyperframes" && tools.ffmpeg?.available) {
-      helpers.push(`ffmpeg (${tools.ffmpeg.version || "available"})`);
+    lines.push("- Shell: run_command runs installed programs inside the project folder. Its environment holds no API keys.");
+    lines.push("- Dependencies: the shell has network access, so npm and pip can install packages into the project folder.");
+  }
+  if (caps.has("blender")) lines.push(describe("Blender", tools.blender));
+  if (caps.has("godot")) lines.push(describe("Godot", tools.godot));
+  if (caps.has("rust")) lines.push(describe("Rust / Cargo", tools.cargo));
+  if (usesHyperframes) {
+    lines.push(tools.hyperframes?.available && tools.hyperframes.viaNpx
+      ? "- HyperFrames: available through npx. Command: npx hyperframes"
+      : describe("HyperFrames", tools.hyperframes));
+    lines.push("- The studio renders index.html to video with HyperFrames after done().");
+  }
+  if (caps.has("elevenlabs")) {
+    lines.push(tools.elevenlabsConfigured
+      ? "- ElevenLabs: available through generate_music and generate_sfx, which save audio files into the project folder."
+      : "- ElevenLabs: not configured on this host. generate_music and generate_sfx will return an error.");
+  }
+  if (needsShell) {
+    for (const [label, tool] of [["Node", tools.node], ["Python", tools.python], ["ffmpeg", tools.ffmpeg]]) {
+      if (tool) lines.push(describe(label, tool));
     }
-    if (helpers.length) {
-      lines.push(`- Additional scripting tools via run_command: ${helpers.join(", ")}.`);
-    }
   }
 
-  lines.push("");
-  lines.push("EXPECTED OUTPUT:");
-  if (test?.render === "hyperframes" || test?.outputType === "video") {
-    lines.push(
-      "- Write a complete HyperFrames composition rooted at index.html (with any generated .mp3 tracks, Blender renders, textures, or scripts saved inside your workspace and referenced by relative path)."
-    );
-  } else if (caps.has("desktop")) {
-    lines.push(
-      "- Build a real, runnable Windows desktop application with real pinnable Windows desktop widgets inside your workspace (with a clear one-click launcher script or built executable at the workspace root), AND include an interactive index.html preview or launcher at the workspace root so the studio inspector can preview it immediately."
-    );
-  } else if (caps.has("rust")) {
-    lines.push(
-      "- Write the complete Rust project (Cargo.toml, src/, static/ or frontend/) AND include an interactive index.html at the workspace root (or Web UI preview + launcher/build guide) so the studio inspector can preview the UI immediately."
-    );
-  } else if (caps.has("godot")) {
-    lines.push(
-      "- Produce a playable interactive index.html (either a Godot web export or a playable WebGL/Three.js build) alongside any Godot project files (project.godot, scenes, GDScript) and Blender assets in your workspace."
-    );
-  } else {
-    lines.push(
-      "- Write index.html as the entry point at the workspace root, referencing any scripts, styles, 3D assets, textures, or audio files you created inside your workspace by relative path."
+  const budget = buildTimeBudgetLine();
+  return [
+    TOOLING_SYSTEM_PROMPT,
+    `Host tools (detected at run start):\n${lines.join("\n")}`,
+    ...(budget ? [budget] : [])
+  ].join("\n\n");
+}
+
+/**
+ * The exact prompts a run sends, with live host tools and the clock filled in. The runners send
+ * these messages and /api/tests/prompts shows them, so the viewer can't drift from the model's view.
+ * V2 blueprints pass through untouched.
+ */
+export function buildRuntimePromptBlueprint(testId, version, detectedTools) {
+  const blueprint = buildPromptBlueprint(testId, version);
+  if (!blueprint || blueprint.version !== V3_VERSION) return blueprint;
+  const test = getTestById(testId, blueprint.version);
+  // Cybersec challenges run without a clock, so their prompt doesn't claim one.
+  if (blueprint.kind === "cybersec") return blueprint;
+
+  const budget = buildTimeBudgetLine();
+  const system = blueprint.kind === "tooling"
+    ? buildV3ToolingSystemPrompt(test, detectedTools)
+    : blueprint.kind === "oneshot" && budget
+      ? `${blueprint.system}\n\n${budget}`
+      : blueprint.system;
+  const { maxMs, wrapupMs } = resolveTestTimeBudgetMs({ isV3: true });
+  const followUps = [];
+  if (wrapupMs > 0) followUps.push({
+    when: `Once, at ${Math.round(wrapupMs / 60_000)} minutes`,
+    content: buildWrapupReminderPrompt({ maxMs, remainMs: maxMs - wrapupMs })
+  });
+  if (blueprint.kind !== "collab") {
+    const nudges = buildFollowUpPrompts(blueprint.tools);
+    followUps.push(
+      { when: "Only if a reply comes back empty", content: nudges.emptyReply },
+      { when: "Only if a reply uses no tool", content: nudges.noToolCall },
+      { when: "Only if thinking uses the whole token budget twice", content: nudges.starved }
     );
   }
-
-  lines.push(
-    "- All run_command calls execute strictly inside your isolated workspace with a scrubbed environment (no host API keys or secrets). Call done() when finished."
-  );
-
-  const budget = resolveTestTimeBudgetMs({ isV3: true });
-  if (budget.maxMs > 0) {
-    const maxMin = Math.round(budget.maxMs / 60_000);
-    const wrapMin = budget.wrapupMs > 0 ? Math.round(budget.wrapupMs / 60_000) : 0;
-    lines.push(
-      wrapMin > 0
-        ? `- Time budget: You have up to ${maxMin} minutes total for this task (with a wrap-up reminder at ${wrapMin} minutes). Budget your design, asset baking, coding, and verification so you deliver a complete, polished build before the clock instead of expanding scope indefinitely or looping on minor tweaks.`
-        : `- Time budget: You have up to ${maxMin} minutes total for this task. Budget your design, asset baking, coding, and verification so you deliver a complete, polished build before the clock.`
-    );
-  }
-
-  return lines.join("\n");
+  return {
+    ...blueprint,
+    system,
+    ...(blueprint.videoSystem ? { videoSystem: buildV3ToolingSystemPrompt(test, detectedTools) } : {}),
+    messages: blueprint.messages.map((message, index) => index === 0 ? { ...message, content: system } : message),
+    timeBudget: { maxMs, wrapupMs },
+    followUps
+  };
 }
 
 function resolveLogicalCommand(command, args, detectedTools) {

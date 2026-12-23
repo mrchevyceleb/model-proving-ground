@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { listWorkspaceFiles, resolveLocalFile } from "./oneshot-bundle.mjs";
 
 export const WORKSPACE_ZIP_SKIP_DIRS = new Set([
   ".git",
@@ -51,6 +52,8 @@ const TARGET_SKIP_SUBDIRS = new Set(["incremental", "deps", "build", ".fingerpri
 // Harness metadata files kept out of downloadable workspace bundles.
 const HARNESS_META_FILES = new Set([
   "cli.json",
+  "cli-collab.json",
+  "cybersec-telemetry.jsonl",
   "mcp.json",
   "events.jsonl",
   "prompt.txt",
@@ -354,10 +357,71 @@ export function buildWorkspaceZip(
 
 const MULTI_FILE_WEB_RUNTIME_EXTS = new Set([".wasm", ".pck"]);
 
+// Code that only works when the page has a real URL. Inside srcdoc the location is about:srcdoc,
+// so relative URLs built at runtime throw or never load.
+const NEEDS_PAGE_URL_RE = /\bimport\.meta\.url\b|\bnew\s+URL\s*\(\s*(?!["'`][a-z][a-z0-9+.-]*:)[^;]*?,\s*(?:(?:window|document|self|globalThis)\s*\.\s*)?(?:location\b|baseURI\b)/i;
+const RUNTIME_SCRIPT_RE = /createElement\s*\(\s*["'`]script["'`]\s*\)|document\.write\s*\([^)]*<script|\b(?:Shared)?Worker\s*\(|\bimportScripts\s*\(|\baddModule\s*\(/i;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*([^)]*)/g;
+const RUNTIME_LOADER_RE = /\b(?:(?:Shared)?Worker|importScripts|addModule)\s*\(\s*([^,)]+)/g;
+const LOCAL_LITERAL_RE = /["'`]([^"'`\n]+\.(?:m?js|glb|gltf|fbx|hdr|exr|ktx2|mp3|wav|ogg|m4a|flac|webm|mp4|png|jpe?g|webp|gif|svg|woff2?|ttf|otf|bin|wasm))(?:[?#][^"'`\n]*)?["'`]/gi;
+const STATIC_IMPORT_RE = /(?:\bfrom\s*|\bimport\s+)["']([^"'\n]+)["']/g;
+
 /**
- * Returns true when `<runDir>/work/index.html` exists alongside external
- * WebAssembly / Godot `.pck` runtime files that cannot be served inside a
- * single-file opaque `srcdoc` iframe (`connect-src 'none'`).
+ * Follows index.html through its local scripts and reports whether any of them load more local
+ * files at runtime. Only reachable scripts count: a Node server file in the folder says nothing
+ * about how the page runs.
+ */
+function loadsLocalFilesAtRuntime(workDir) {
+  // A lone index.html has nothing else to load.
+  if (listWorkspaceFiles(workDir).length < 2) return false;
+  const read = rel => fs.readFileSync(path.join(workDir, rel), "utf8");
+  const html = read("index.html");
+  const seen = new Set();
+  const queue = [];
+  const enqueue = (ref, from) => {
+    const rel = resolveLocalFile(workDir, ref, from);
+    if (rel && !seen.has(rel)) { seen.add(rel); queue.push(rel); }
+  };
+  const needsServer = (code, from) => {
+    if (NEEDS_PAGE_URL_RE.test(code)) return true;
+    for (const [, arg] of code.matchAll(DYNAMIC_IMPORT_RE)) {
+      const literal = arg.match(/^["'`]([^"'`$]+)["'`]/)?.[1];
+      // A computed path can only point at files in this folder; a literal has to exist here.
+      if (literal ? resolveLocalFile(workDir, literal, from) : arg.trim() && !/^["'`][a-z][a-z0-9+.-]*:/i.test(arg)) return true;
+    }
+    for (const [, arg] of code.matchAll(RUNTIME_LOADER_RE)) {
+      const trimmed = arg.trim();
+      if (!trimmed || /^(?:URL\s*\.\s*createObjectURL\b|["'`](?:blob|data|[a-z][a-z0-9+.-]*):)/i.test(trimmed)) continue;
+      const literal = trimmed.match(/^["'`]([^"'`$]+)["'`]/)?.[1];
+      if (literal ? (resolveLocalFile(workDir, literal) || resolveLocalFile(workDir, literal, from)) : true) return true;
+    }
+    const injectsScripts = RUNTIME_SCRIPT_RE.test(code);
+    for (const [, ref] of code.matchAll(LOCAL_LITERAL_RE)) {
+      if (/\.m?js$/i.test(ref) && !injectsScripts) continue;
+      // Loaders resolve against the page, imports against the script.
+      if ((resolveLocalFile(workDir, ref) || resolveLocalFile(workDir, ref, from)) && !new RegExp(`(?:from|import)\\s*["']${ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(code)) return true;
+    }
+    for (const [, ref] of code.matchAll(STATIC_IMPORT_RE)) if (/^\.{0,2}\//.test(ref)) enqueue(ref, from);
+    return false;
+  };
+  for (const [, attrs, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const src = attrs.match(/(?:^|\s)src\s*=\s*["']?([^"'\s>]+)/i)?.[1];
+    if (src) enqueue(src, "index.html");
+    else if (/type\s*=\s*["']?importmap/i.test(attrs)) {
+      try { for (const target of Object.values(JSON.parse(body).imports || {})) enqueue(target, "index.html"); } catch {}
+    } else if (needsServer(body, "index.html")) return true;
+  }
+  while (queue.length) {
+    const rel = queue.shift();
+    if (needsServer(read(rel), rel)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when `<runDir>/work/index.html` is a build that only runs from real URLs:
+ * WebAssembly / Godot `.pck` runtimes, or pages that load more local files while running.
+ * The single-file opaque `srcdoc` player would hang on these.
  */
 export function hasMultiFileWorkWebApp(runDir) {
   const resolved = resolveWorkspaceRoot(runDir);
@@ -389,7 +453,7 @@ export function hasMultiFileWorkWebApp(runDir) {
     }
     return false;
   };
-  return scanDir(workDir, 0);
+  return scanDir(workDir, 0) || loadsLocalFilesAtRuntime(workDir);
 }
 
 /**
