@@ -20,6 +20,7 @@ import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 import { createTrailerStore, TRAILER_SYNC_QUERY } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest, cliV3SystemPrompt } from "./oneshot-cli.mjs";
+import { shouldFallbackFromSubscription } from "./subscription-cli-ext.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
 import { buildRuntimePromptBlueprint } from "./v3-tooling.mjs";
@@ -37,7 +38,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","cybersec-explainer.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","subscription-cli-ext.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","cybersec-explainer.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -82,7 +83,7 @@ const JOB_CONCURRENCY = envClampedInt("PG_JOB_CONCURRENCY", 3, {min:1, max:6});
 // battery at once; the per-request provider retry layer absorbs rate limits and drops.
 // Override with PG_TEST_CONCURRENCY (floor 1, cap 9 = V3 battery size).
 const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 9, {min:1, max:9});
-const OPENROUTER_API = "https://openrouter.ai/api/v1";
+const OPENROUTER_API = (process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
 // Hard cap for a runner child when a caller asks for one. One-shot runs pass
@@ -1209,7 +1210,7 @@ function loadPersistedJob(id){
     cancelRequested:row.status==="cancelling",items
   };
 }
-const VALID_REASONING_LEVELS=new Set(["none","minimal","low","medium","high","xhigh","max"]);
+const VALID_REASONING_LEVELS=new Set(["none","minimal","low","medium","high","xhigh","max","ultra"]);
 function normalizeReasoningLevel(level){
   if(level==null||level==="") return null;
   const value=String(level).trim().toLowerCase();
@@ -1417,7 +1418,7 @@ function oneShotFallback(model,prov){
 }
 // Top levels differ by model (max, xhigh or high) and OpenRouter's labels can differ from the
 // vendor's, so read the real ones. Picking xhigh or max in the roster means "as far as it goes".
-const EFFORT_RANK=["none","minimal","low","medium","high","xhigh","max"];
+const EFFORT_RANK=["none","minimal","low","medium","high","xhigh","max","ultra"];
 let openRouterModels=null;
 // A model released after the last fetch forces a refresh, so new models work right away.
 async function openRouterCatalog(wantedId=null){
@@ -1464,16 +1465,29 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
     ))
   );
   const route=needsAgentRunner?null:subscriptionRoute(baseModel);
-  let viaPlan=null,planError=null;
+  let viaPlan=null,planError=null,planFallbackReason=null;
   if(route){
     try{
       viaPlan=await runSubscriptionTest({route,test,version:benchmarkVersion,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,pricing:limits.pricing,runDir,runKey,onProgress,isStopping,
         trackChild:child=>{if(jobId) trackAgentChild(jobId,child);return()=>{if(jobId) untrackAgentChild(jobId,child)}}});
     }catch(error){
-      if(error.modelFailure||isStopping()||noApiFallback) throw error;
-      // Plan expired or out of quota: start clean on the API so the video still happens.
+      const decision=shouldFallbackFromSubscription(error,{isV3,noApiFallback,isStopping:isStopping()});
+      if(!decision.fallback) throw error;
+      // Subscription CLI unauthenticated, missing day-0 model slug, or out of quota: start clean on OpenRouter/API.
       planError=String(error.message||error).slice(0,300);
-      for(const name of ["work","session","cli.json","cli-collab.json",CYBERSEC_TELEMETRY_FILE]) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
+      planFallbackReason=decision.reason;
+      console.log(`[subscription-fallback] ${route.via} (${decision.reason}) -> ${providerFor(model.source).label}: ${planError.slice(0,160)}`);
+      // Keep cybersec-telemetry.jsonl intact on cybersec fallback so completed/blocked challenges resume without losing disclosures or double-billing.
+      const cleanupNames=["work","session","cli.json","cli-collab.json","codex-home","events.jsonl","el-tool.mjs"];
+      if(test.tier!=="cybersec") cleanupNames.push(CYBERSEC_TELEMETRY_FILE);
+      for(const name of cleanupNames) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
+      try{
+        for(const name of fs.readdirSync(runDir)){
+          if(/^(?:cybersec-tool-\d+\.mjs|codex-cybersec-\d+|mcp-cybersec-\d+\.json)$/.test(name)){
+            fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
+          }
+        }
+      }catch{}
     }
   }
   if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,resultId,benchmarkVersion);
@@ -1507,7 +1521,7 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   const autoCorrectness=(test.autograded || result.metadata?.autograded) && Number.isFinite(Number(result.metadata?.correctness))
     ? Number(result.metadata.correctness)
     : null;
-  return finishOneShot({...result,output,correctness:autoCorrectness,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError}:{})}},test,runDir,jobId,onProgress,resultId,benchmarkVersion);
+  return finishOneShot({...result,output,correctness:autoCorrectness,metadata:{...result.metadata,via:providerFor(model.source).label,...(planError?{planError,planFallbackReason}:{})}},test,runDir,jobId,onProgress,resultId,benchmarkVersion);
 }
 async function finishOneShot(result,test,runDir,jobId,onProgress,resultId,benchmarkVersion=BENCHMARK_VERSION){
   const finishing=Date.now();
@@ -2118,7 +2132,7 @@ async function handleApi(req,res,url){
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
       const source=["lm-studio","manual","qwen","zai","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
-      const VALID_REASONING=["none","minimal","low","medium","high","xhigh","max"];
+      const VALID_REASONING=["none","minimal","low","medium","high","xhigh","max","ultra"];
       let reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       const hasTags=body.tags!==undefined;
       const tags=hasTags?normalizeTags(body.tags):[];
@@ -2176,7 +2190,7 @@ async function handleApi(req,res,url){
       if(body.color!=null){ updates.push("color=?"); values.push(String(body.color).slice(0,20)); }
       if(body.sortOrder!=null){ updates.push("sort_order=?"); values.push(clampInt(body.sortOrder,0,10000)); }
       if(body.reasoningLevel!==undefined){
-        const VALID=["none","minimal","low","medium","high","xhigh","max"];
+        const VALID=["none","minimal","low","medium","high","xhigh","max","ultra"];
         const level=VALID.includes(body.reasoningLevel)?body.reasoningLevel:null;
         updates.push("reasoning_level=?"); values.push(level);
       }

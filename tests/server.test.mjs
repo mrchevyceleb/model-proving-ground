@@ -764,7 +764,7 @@ test("collaboration test runs five raw chat turns with zero tools and stores col
   assert.ok(model,"local/qwen-test fixture model must exist");
   const callsBefore=Number(lmCallCounts.get("local/qwen-test")||0);
   await stopServer();
-  await startServer({pauseQueue:false});
+  await startServer({pauseQueue:false,env:{PG_QUEUE_BATTERIES:"v2.0"}});
   try{
     const created=await request("/api/jobs",{method:"POST",body:JSON.stringify({modelIds:[model.id],testIds:["collab-chat"],benchmarkVersion:"v2.0"})});
     assert.equal(created.response.status,202);

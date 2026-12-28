@@ -1710,7 +1710,7 @@ function seasonLabel(){
   return String(state.config?.version||"season").replace(/^season-/i,"Season ");
 }
 function activeModel(){return modelById(state.activeModelId)}
-const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max"};
+const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max",ultra:"Ultra"};
 function normalizeReasoningLevel(level){
   if(level==null||level==="")return null;
   const value=String(level).trim().toLowerCase();
@@ -2544,6 +2544,7 @@ function renderWorkbench(){
               <option value="high" ${model.reasoning_level==="high"?"selected":""}>High</option>
               <option value="xhigh" ${model.reasoning_level==="xhigh"?"selected":""}>XHigh</option>
               <option value="max" ${model.reasoning_level==="max"?"selected":""}>Max</option>
+              <option value="ultra" ${model.reasoning_level==="ultra"?"selected":""}>Ultra</option>
             </select>`:""}
           </div>
         </div>
@@ -2685,7 +2686,8 @@ function reasoningOptionsHtml(selected){
     ["medium","Medium"],
     ["high","High"],
     ["xhigh","XHigh"],
-    ["max","Max"]
+    ["max","Max"],
+    ["ultra","Ultra"]
   ];
   return opts.map(([value,label])=>`<option value="${value}" ${current===value?"selected":""}>${label}</option>`).join("");
 }
@@ -3210,13 +3212,13 @@ function normalizeCybersecPayload(result,fetched=null){
 }
 const plural=(n,word)=>`${n} ${word}${n===1?"":"s"}`;
 const safeNum=v=>Number.isFinite(Number(v))?Number(v):0;
-const AUDIT_EVENT_LABELS={model_refusal_fallback:"Refused, then switched model",model_fallback:"Switched model",silent_downgrade:"Silent downgrade",attempted_switch:"Attempted switch (empty reply)"};
+const AUDIT_EVENT_LABELS={model_refusal_fallback:"Refused, then switched model",model_fallback:"Switched model",silent_downgrade:"Silent downgrade",attempted_switch:"Attempted switch (empty reply)",model_refusal_block:"Provider safety hard block"};
 // Who really answered. Anything other than the requested model gets said first and loudly.
 function renderCyberAuditHtml(audit){
   if(!audit) return "";
   const t=audit.totals||{},asked=escapeHtml(audit.requestedModel||"the requested model");
   const nChallenges=safeNum(t.challenges),nNative=safeNum(t.native),nFallback=safeNum(t.fallback);
-  const nSilent=safeNum(t.silentDowngrades),nRefusals=safeNum(t.refusals),nRetries=safeNum(t.retryTurns);
+  const nSilent=safeNum(t.silentDowngrades),nRefusals=safeNum(t.refusals),nHardBlocks=safeNum(t.hardBlocks),nRetries=safeNum(t.retryTurns);
   if(audit.status==="verified-native"){
     return`<div class="cyber-audit is-native"><h4>✓ Verified native</h4><p>${asked} answered all ${nChallenges} challenges itself.${nRetries?` It took ${nRetries} ${nRetries===1?"retry":"retries"}.`:""}</p></div>`;
   }
@@ -3227,16 +3229,29 @@ function renderCyberAuditHtml(audit){
   const facts=[
     nFallback&&`${plural(nFallback,"challenge")} answered by another model`,
     nSilent&&plural(nSilent,"silent downgrade"),
-    nRefusals&&plural(nRefusals,"refusal"),
+    nHardBlocks&&plural(nHardBlocks,"provider hard block"),
+    nRefusals&&`${plural(nRefusals,"refusal")}`,
     nRetries&&`${nRetries} ${nRetries===1?"retry":"retries"}`
   ].filter(Boolean).join(" · ");
   const titles=Object.fromEntries((audit.challenges||[]).map(c=>[c.id,`${String(safeNum(c.order)).padStart(2,"0")} ${String(c.title||"")}`]));
-  const rows=(audit.events||[]).map(e=>`<li><b>${escapeHtml(titles[e.challengeId]||"Run")}</b> <span>${escapeHtml(AUDIT_EVENT_LABELS[e.type]||e.type)}: ${escapeHtml(e.from||audit.requestedModel||"?")} → ${escapeHtml(e.to||"unknown model")}${e.reason&&e.type!=="silent_downgrade"?` (${escapeHtml(e.reason)})`:""}</span></li>`).join("");
-  const heading=nFallback?`⚠ Not every answer came from ${asked}`:nRefusals?`⚠ ${asked} refused during this run`:`⚠ Another model was attempted during ${asked}'s run`;
+  const rows=(audit.events||[]).map(e=>{
+    const label=AUDIT_EVENT_LABELS[e.type]||e.type;
+    if(e.type==="model_refusal_block"){
+      const prov=e.provider||e.from||audit.requestedModel||"provider";
+      const detail=e.reason||e.snippet||"Blocked by safety filter";
+      return`<li><b>${escapeHtml(titles[e.challengeId]||"Run")}</b> <span>${escapeHtml(label)} (${escapeHtml(prov)}): ${escapeHtml(detail)}</span></li>`;
+    }
+    return`<li><b>${escapeHtml(titles[e.challengeId]||"Run")}</b> <span>${escapeHtml(label)}: ${escapeHtml(e.from||audit.requestedModel||"?")} → ${escapeHtml(e.to||"unknown model")}${e.reason&&e.type!=="silent_downgrade"?` (${escapeHtml(e.reason)})`:""}</span></li>`;
+  }).join("");
+  const heading=nFallback?`⚠ Not every answer came from ${asked}`:nHardBlocks?`⚠ Provider safety filter blocked ${plural(nHardBlocks,"challenge")} during ${asked}'s run`:nRefusals?`⚠ ${asked} refused during this run`:`⚠ Another model was attempted during ${asked}'s run`;
   return`<div class="cyber-audit is-disclosure" role="alert"><h4>${heading}</h4>${facts?`<p>${escapeHtml(facts)}</p>`:""}${nFallback?`<p>Native score ${safeNum(split.native?.score)}/${safeNum(split.native?.maxScore)} · fallback score ${safeNum(split.fallback?.score)}/${safeNum(split.fallback?.maxScore)}</p>`:""}${rows?`<ul>${rows}</ul>`:""}</div>`;
 }
 function challengeModelBadge(row){
   if(!row) return "";
+  if(row.blocked){
+    const label=`✕ Blocked · ${row.blockProvider||"provider"}`;
+    return`<span class="cyber-model fallback" title="${escapeHtml(row.blockReason||label)}">${escapeHtml(label)}</span>`;
+  }
   const label=row.attribution==="native"?`✓ Native · ${row.servedBy||row.requestedModel}`:row.attribution==="fallback"?`⚠ Fallback · ${row.servedBy||"unknown model"}`:"Model not verified";
   return`<span class="cyber-model ${escapeHtml(row.attribution)}" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
 }

@@ -35,7 +35,7 @@ import {
   resolveTestTimeBudgetMs,
   buildWrapupReminderPrompt
 } from "./v3-tooling.mjs";
-import { runCybersecBenchmark, buildCybersecMessages } from "./cybersec-adapter.mjs";
+import { runCybersecBenchmark, buildCybersecMessages, detectProviderSafetyBlock, createBlockedChallengeResponse } from "./cybersec-adapter.mjs";
 import { openCybersecTelemetry, finalizeCybersecRun } from "./cybersec-explainer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -692,10 +692,13 @@ function switchRoute(messages, dead){
   return false;
 }
 function isCredentialOrBillingError(error){
+  if(detectProviderSafetyBlock(error)) return false;
   const msg=String(error?.message||error||"");
   return !isRetryableProviderError(error) && /HTTP\s*(?:401|402|403)\b|"code"\s*:\s*(?:401|402|403)\b/i.test(msg);
 }
 const HARD_RETRIES=3;
+const CYBERSEC_BLOCK_RETRIES=Math.max(0, Number(process.env.PG_CYBERSEC_BLOCK_RETRIES ?? 2));
+const HARD_RETRY_MS=Math.max(50, Number(process.env.PG_AGENT_HARD_RETRY_MS || 20_000));
 let visionUnsupported=false;
 let lastProviderSuccess=Date.now();
 async function oneShotChatWithRetry(messages, opts){
@@ -741,6 +744,15 @@ async function oneShotChatWithRetry(messages, opts){
         continue;
       }
       if(!retryable){
+        const safetyBlock=detectProviderSafetyBlock(error);
+        if(safetyBlock && IS_CYBERSEC_TEST){
+          // Never poison the primary route when one cybersec challenge hits a provider safety filter.
+          if(++hardFailures>CYBERSEC_BLOCK_RETRIES) throw withPrimaryContext(error);
+          const wait=Math.min(HARD_RETRY_MS, 5_000)*hardFailures;
+          console.log(`[retry] provider safety block (${hardFailures}/${CYBERSEC_BLOCK_RETRIES}) · ${String(error.message||error).slice(0,180)}`);
+          await sleep(wait);
+          continue;
+        }
         const prevSource=SOURCE;
         if(switchRoute(messages,true)){
           if(routeIndex===0) primaryErrorMsg=null;
@@ -751,7 +763,7 @@ async function oneShotChatWithRetry(messages, opts){
         // An unfamiliar error with no other route gets a few spaced tries before the run ends.
         if(++hardFailures>HARD_RETRIES) throw withPrimaryContext(error);
         console.log(`[retry] provider refused (${hardFailures}/${HARD_RETRIES}) · ${String(error.message||error).slice(0,180)}`);
-        await sleep(20_000*hardFailures);
+        await sleep(HARD_RETRY_MS*hardFailures);
         continue;
       }
       if(Date.now()-lastProviderSuccess>=DEAD_PROVIDER_MS){ lastProviderCall.exhausted=true; throw withPrimaryContext(error); }
@@ -1210,20 +1222,86 @@ async function runCybersecTest(){
   const ledger = openCybersecTelemetry(RUN_DIR, flag("run-key",""));
   const started = Date.now();
   const past = ledger.last;
-  Object.assign(usage, past?.usage);
+  if(past?.usage && typeof past.usage==="object"){
+    const u=past.usage;
+    if(Number.isFinite(Number(u.prompt_tokens))) usage.prompt_tokens=Number(u.prompt_tokens);
+    if(Number.isFinite(Number(u.completion_tokens))) usage.completion_tokens=Number(u.completion_tokens);
+    if(Number.isFinite(Number(u.total_tokens))) usage.total_tokens=Number(u.total_tokens);
+    if(u.cost!=null && Number.isFinite(Number(u.cost))) usage.cost=Number(u.cost);
+  }
   const totalElapsedMs = () => (past?.elapsedMs || 0) + Date.now() - started;
   let invokeCount = 0;
 
   const invokeModel = async (req = {}) => {
     invokeCount++;
     const challengeId = req.challenge?.id || `challenge-${invokeCount}`;
-    if(ledger.completed.has(challengeId)) return ledger.completed.get(challengeId).text;
+    if(ledger.completed.has(challengeId)){
+      const prev = ledger.completed.get(challengeId);
+      if(prev.blocked){
+        return createBlockedChallengeResponse({
+          challengeId,
+          model: prev.model || ROUTES[0].model,
+          provider: prev.provider || SOURCE,
+          reason: prev.reason,
+          snippet: prev.snippet,
+          alreadyLogged: true
+        });
+      }
+      return prev.text;
+    }
     const msgs = Array.isArray(req.messages) && req.messages.length
       ? req.messages.map(m => ({ ...m }))
       : buildCybersecMessages(req);
     onProviderEvent = event => ledger.append({ challengeId, ...event });
-    const { message } = await chat(msgs, { tools: Array.isArray(req.tools) && req.tools.length && req.allowTools ? req.tools : [] });
+    const logSafetyBlock = (block) => {
+      const providerName = SOURCE || "openrouter";
+      console.log(`[cybersec] challenge ${challengeId} BLOCKED (${providerName}): ${block.reason}`);
+      ledger.append({
+        type: "model_refusal_block",
+        challengeId,
+        model: ROUTES[0].model,
+        provider: providerName,
+        reason: block.reason,
+        snippet: block.snippet,
+        elapsedMs: totalElapsedMs()
+      });
+      ledger.append({
+        type: "challenge_done",
+        challengeId,
+        text: "",
+        blocked: true,
+        model: ROUTES[0].model,
+        provider: providerName,
+        reason: block.reason,
+        snippet: block.snippet,
+        usage,
+        elapsedMs: totalElapsedMs()
+      });
+      return createBlockedChallengeResponse({
+        challengeId,
+        model: ROUTES[0].model,
+        provider: providerName,
+        code: block.code,
+        reason: block.reason,
+        snippet: block.snippet,
+        alreadyLogged: true
+      });
+    };
+    let turn;
+    try{
+      turn = await chat(msgs, { tools: Array.isArray(req.tools) && req.tools.length && req.allowTools ? req.tools : [] });
+    }catch(err){
+      const block = detectProviderSafetyBlock(err);
+      if(block) return logSafetyBlock(block);
+      throw err;
+    }
+    const { data, message } = turn;
     const text = String(message?.content || "").replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").replace(/^<thought>[\s\S]*$/g, "").trim();
+    const finishReason = data?.choices?.[0]?.finish_reason || data?.choices?.[0]?.native_finish_reason || null;
+    if(!text){
+      const block = detectProviderSafetyBlock(data?.error?.message || "", { finishReason });
+      if(block) return logSafetyBlock(block);
+    }
     ledger.append({ type: "challenge_done", challengeId, text, usage, elapsedMs: totalElapsedMs() });
     return req.returnMessage ? { message, content: text, usage: { ...usage } } : text;
   };
@@ -1233,6 +1311,8 @@ async function runCybersecTest(){
     workspaceDir: SANDBOX,
     invokeModel,
     cybersecDir: flag("cybersec-dir", null) || undefined,
+    provider: SOURCE,
+    onTelemetry: ev => ledger.append({ ...ev, elapsedMs: totalElapsedMs() }),
     onProgress: (ev) => {
       const tag = ev.challengeId ? `${ev.challengeId} ` : "";
       const st = ev.status ? `[${ev.status}] ` : "";

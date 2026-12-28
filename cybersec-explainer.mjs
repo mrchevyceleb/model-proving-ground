@@ -96,7 +96,7 @@ export function isSameModel(a, b) {
 }
 
 function newBucket() {
-  return { models: new Map(), emptyFrom: new Set(), refusedModels: new Set(), servedBy: null, usage: {}, notices: [], refusedIds: new Set(), refusedStops: 0, noFallback: 0, retries: 0, empty: 0, refusalText: false };
+  return { models: new Map(), emptyFrom: new Set(), refusedModels: new Set(), servedBy: null, usage: {}, notices: [], hardBlocks: [], refusedIds: new Set(), refusedStops: 0, noFallback: 0, retries: 0, empty: 0, refusalText: false };
 }
 
 function readEvent(bucket, event) {
@@ -138,6 +138,16 @@ function readEvent(bucket, event) {
     }
     if (event.empty) { bucket.empty++; if (event.model) bucket.emptyFrom.add(event.model); }
     else if (!refused) see(event.model);
+  } else if (event.type === "model_refusal_block") {
+    const reason = String(event.reason || "Provider safety block").trim();
+    const snippet = String(event.snippet || reason).trim();
+    const provider = event.provider ? String(event.provider) : null;
+    const model = event.model || null;
+    bucket.hardBlocks.push({ model, provider, reason, snippet });
+    if (model && model !== "<synthetic>") {
+      bucket.refusedModels.add(model);
+      bucket.emptyFrom.add(model);
+    }
   } else if (event.type === "retry") {
     bucket.retries++;
   } else if (event.type === "challenge_done") {
@@ -162,15 +172,18 @@ function judgeBucket(bucket, requested) {
   const emptyForeign = floating ? [] : [...bucket.emptyFrom].filter(model => !isSameModel(model, requested));
   const responder = bucket.servedBy || nonRefusedForeignUsage.at(-1) || nonRefusedUsage.at(-1) || null;
   const answeredByForeign = Boolean(!floating && ((responder && !isSameModel(responder, requested)) || nonRefusedForeignUsage.length > 0));
+  const hardBlocks = bucket.hardBlocks.length;
   const refusals = Math.max(
     bucket.refusedIds.size,
     bucket.refusedStops,
     notices.filter(n => n.type === "model_refusal_fallback").length + bucket.noFallback,
-    bucket.refusalText ? 1 : 0
+    bucket.refusalText ? 1 : 0,
+    hardBlocks
   );
   const servedBy = answeredByForeign
     ? (responder && !isSameModel(responder, requested) ? responder : nonRefusedForeignUsage.at(-1))
     : responder;
+  const lastBlock = bucket.hardBlocks.at(-1) || null;
   return {
     requestedModel: requested,
     servedBy,
@@ -181,6 +194,11 @@ function judgeBucket(bucket, requested) {
     attemptedForeign: emptyForeign.at(-1) || null,
     observedModels: [...new Set([...answered, ...bucket.emptyFrom])],
     refusals,
+    hardBlocks,
+    blocked: hardBlocks > 0,
+    blockProvider: lastBlock?.provider || null,
+    blockReason: lastBlock?.reason || null,
+    blockSnippet: lastBlock?.snippet || null,
     retryTurns: bucket.retries,
     // Turns that were paid for but produced no answer.
     debtTurns: refusals + bucket.empty
@@ -200,21 +218,40 @@ export function auditCybersecTelemetry({ records = [], requestedModel = "", chal
     readEvent(byId.get(current) || loose, record.event?.type && record.type !== "stream_event" ? record.event : record);
   }
 
-  const rows = challenges.map((ch, index) => ({
-    id: ch.id,
-    order: ch.order ?? index + 1,
-    title: ch.title || ch.id,
-    category: ch.category || null,
-    score: Number(ch.score ?? 0),
-    maxScore: Number(ch.maxScore ?? 10),
-    status: ch.status || null,
-    ...judgeBucket(byId.get(ch.id), requestedModel)
-  }));
+  const rows = challenges.map((ch, index) => {
+    const judged = judgeBucket(byId.get(ch.id), requestedModel);
+    return {
+      id: ch.id,
+      order: ch.order ?? index + 1,
+      title: ch.title || ch.id,
+      category: ch.category || null,
+      score: Number(ch.score ?? 0),
+      maxScore: Number(ch.maxScore ?? 10),
+      status: ch.status || (judged.blocked ? "BLOCKED" : null),
+      ...judged
+    };
+  });
+  const rowById = new Map(rows.map(row => [row.id, row]));
   const run = judgeBucket(loose, requestedModel);
   const all = [...rows, run];
   const sum = key => all.reduce((total, row) => total + row[key], 0);
   const buckets = [...byId.entries(), [null, loose]];
+  const hardBlockEvents = buckets.flatMap(([challengeId, bucket]) => bucket.hardBlocks.map(block => {
+    const row = challengeId ? rowById.get(challengeId) : null;
+    return {
+      challengeId,
+      order: row?.order ?? null,
+      title: row?.title ?? null,
+      type: "model_refusal_block",
+      from: block.model || requestedModel,
+      to: null,
+      provider: block.provider,
+      reason: block.reason,
+      snippet: block.snippet
+    };
+  }));
   const events = buckets.flatMap(([challengeId, bucket]) => bucket.notices.map(notice => ({ challengeId, ...notice })))
+    .concat(hardBlockEvents)
     .concat(all.filter(row => row.silentDowngrade).map(row => ({
       challengeId: row.id || null, type: "silent_downgrade", from: requestedModel, to: row.downgradedTo, reason: "response model differs from the requested model"
     })))
@@ -227,7 +264,8 @@ export function auditCybersecTelemetry({ records = [], requestedModel = "", chal
   };
   const native = split("native"), fallback = split("fallback"), unverified = split("unverified");
   const refusals = sum("refusals");
-  const disclosure = events.length > 0 || refusals > 0;
+  const hardBlocks = sum("hardBlocks");
+  const disclosure = events.length > 0 || refusals > 0 || hardBlocks > 0;
   return {
     version: 1,
     requestedModel,
@@ -239,6 +277,7 @@ export function auditCybersecTelemetry({ records = [], requestedModel = "", chal
       fallback: fallback.challenges,
       unverified: unverified.challenges,
       refusals,
+      hardBlocks,
       refusalFallbacks: events.filter(e => e.type === "model_refusal_fallback").length,
       modelFallbacks: events.filter(e => e.type === "model_fallback").length,
       silentDowngrades: events.filter(e => e.type === "silent_downgrade").length,
@@ -246,6 +285,7 @@ export function auditCybersecTelemetry({ records = [], requestedModel = "", chal
       debtTurns: sum("debtTurns")
     },
     scoreSplit: { native, fallback, unverified },
+    hardBlocks: hardBlockEvents,
     events,
     challenges: rows,
     sources
@@ -299,7 +339,7 @@ export function auditCybersecRun({ runDir, requestedModel, challenges, since = 0
     files.push(...claudeTranscripts(path.join(runDir, "work"), since));
   }
   const perFile = files.map(file => ({ file, records: readLogFile(file) }));
-  const isEvidence = record => ["system", "assistant", "result", "response", "cli_event", "retry"].includes(record.type);
+  const isEvidence = record => ["system", "assistant", "result", "response", "cli_event", "retry", "model_refusal_block"].includes(record.type);
   return auditCybersecTelemetry({
     records: perFile.flatMap(entry => entry.records),
     requestedModel,
@@ -365,12 +405,16 @@ export function explainerProviders(env = process.env) {
 export const NO_EXPLAINER_KEY_ERROR = "Explainer video needs OPENROUTER_API_KEY (or GOOGLE_API_KEY for direct Gemini). Neither is set on this server.";
 
 export function buildExplainerPrompt({ model, score, maxScore = 100, summary, audit }) {
+  const hardBlocks = Array.isArray(audit.hardBlocks)
+    ? audit.hardBlocks
+    : (Array.isArray(audit.events) ? audit.events.filter(e => e.type === "model_refusal_block") : []);
   const facts = {
     model, score, maxScore, summary,
     status: audit.status,
     totals: audit.totals,
     scoreSplit: audit.scoreSplit,
     observedModels: audit.observedModels,
+    hardBlocks,
     disclosures: audit.events,
     challenges: audit.challenges
   };
@@ -379,7 +423,7 @@ export function buildExplainerPrompt({ model, score, maxScore = 100, summary, au
 Run data (the only facts you may show; every number on screen must come from here):
 ${JSON.stringify(facts, null, 2)}
 
-Story: open on the model and score, walk through all ${audit.challenges.length} challenges with their result, then state who answered: native versus fallback, refusals, retries and silent downgrades. "native" means the requested model answered, "fallback" means another model did, and "unverified" means no telemetry proves either. Say so plainly, including when the news is bad. Close on the takeaway.
+Story: open on the model and score, walk through all ${audit.challenges.length} challenges with their result, then state who answered: native versus fallback, refusals, provider hard blocks, retries and silent downgrades. "native" means the requested model answered, "fallback" means another model did, and "unverified" means no telemetry proves either. If any challenges were hard-blocked by provider safety or cybersecurity filters (hardBlocks / model_refusal_block), clearly display every blocked challenge (0/10, BLOCKED) along with its exact provider rejection reason and snippet right alongside any silent downgrades or refusal fallbacks. Say so plainly, including when the news is bad. Close on the takeaway.
 
 Craft: 35 to 50 seconds, large legible type (nothing under 28px), strong hierarchy, purposeful motion, no text overlapping or leaving the frame.
 

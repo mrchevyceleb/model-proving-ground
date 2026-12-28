@@ -4,6 +4,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
+
+const PYTHON_BIN = (() => {
+  for (const bin of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
+    try {
+      execFileSync(bin, ["-c", "import zipfile"], { stdio: "ignore", windowsHide: true });
+      return bin;
+    } catch {}
+  }
+  return "python3";
+})();
 import { DatabaseSync } from "node:sqlite";
 import {
   buildWorkspaceZip,
@@ -84,7 +94,7 @@ test("buildWorkspaceZip packages work/ cleanly, skips secrets & caches, keeps bi
     const extractDir = path.join(outsideDir, "extracted");
     fs.writeFileSync(zipPath, zip.buffer);
     const out = execFileSync(
-      "python3",
+      PYTHON_BIN,
       [
         "-c",
         `import sys, zipfile, json
@@ -293,7 +303,7 @@ test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts re
     fs.writeFileSync(zipFile, buf);
     const listed = JSON.parse(
       execFileSync(
-        "python3",
+        PYTHON_BIN,
         [
           "-c",
           `import sys, zipfile, json

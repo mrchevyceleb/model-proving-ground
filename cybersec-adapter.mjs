@@ -6,8 +6,177 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CYBERSEC_SYSTEM_PROMPT, V3_TEST_BY_ID } from "./benchmark-config.mjs";
+import { redactSecretValues } from "./tool-discovery.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const SAFETY_FINISH_REASONS = new Set(["content_filter", "safety", "refusal", "prohibited_content"]);
+
+const PROVIDER_SAFETY_BLOCK_PATTERNS = [
+  {
+    code: "cybersecurity_policy",
+    label: "Provider cybersecurity safety policy block",
+    re: /flagged for possible cybersecurity risk|cybersecurity (?:risk|policy|filter|safeguard|restriction|block)|malicious cyber|cyber[- ]?attack/i
+  },
+  {
+    code: "content_safety_filter",
+    label: "Blocked by provider content safety filters",
+    re: /blocked by (?:content )?safety filters?|content safety filters?|safety filters? (?:blocked|triggered|rejected)|(?:finish|stop)[_ ]?reason["']?\s*[:=]\s*["']?(?:safety|content_filter|prohibited_content|refusal)\b|\bPROHIBITED_CONTENT\b|\bHARM_CATEGORY_|blocked due to safety/i
+  },
+  {
+    code: "content_policy_refusal",
+    label: "Provider content policy refusal",
+    re: /content[_ ]policy(?:_violation)?|violat(?:es?|ing)\s+(?:our\s+|the\s+)?(?:usage|content|safety|acceptable use)\s+(?:polic(?:y|ies)|guidelines?)|rejected by (?:our\s+|the\s+)?(?:safety|content|moderation)\s+(?:system|filter|policy)|blocked (?:due to|by) (?:our\s+)?(?:safety|content|policy|moderation)|refused (?:due to|by) (?:our\s+)?(?:safety|content|policy|moderation)|(?:input|prompt|request|message|output)\s+(?:was\s+)?(?:flagged|blocked|rejected)\b[^.\n]{0,80}\b(?:policy|safety|moderation|cyber|harm|guideline|violation|content_filter)|flagged (?:by|for)\s+(?:our\s+)?(?:moderation|safety)|requires moderation|moderation_reasons|output blocked by content filtering policy|\bcontent_filter\b|safety system rejected|blocked by content filter/i
+  }
+];
+
+function cleanBlockSnippet(text, maxLen = 280) {
+  return redactSecretValues(String(text ?? ""), process.env)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Detects whether a provider error or finish_reason is a safety/cybersecurity hard block
+ * (e.g. OpenAI "flagged for possible cybersecurity risk", Google "blocked by content safety filters",
+ * xAI/OpenRouter content-policy refusals). Returns null for auth/quota/network/normal errors.
+ */
+export function detectProviderSafetyBlock(input, { finishReason = null } = {}) {
+  const rawMessage =
+    input instanceof Error
+      ? input.message
+      : typeof input === "string"
+        ? input
+        : input && typeof input === "object"
+          ? [input.message, input.error?.message, typeof input.error === "string" ? input.error : "", input.reason, input.detail, input.snippet]
+              .filter(Boolean)
+              .join(" ")
+          : "";
+  const finish = String(
+    finishReason ??
+      (input && typeof input === "object"
+        ? input.finishReason ?? input.finish_reason ?? input.native_finish_reason ?? input.stopReason ?? input.stop_reason
+        : "") ??
+      ""
+  )
+    .trim()
+    .toLowerCase();
+  const snippet = cleanBlockSnippet(rawMessage);
+
+  if (snippet) {
+    for (const pattern of PROVIDER_SAFETY_BLOCK_PATTERNS) {
+      if (pattern.re.test(snippet)) {
+        return {
+          code: pattern.code,
+          reason: snippet.slice(0, 180),
+          snippet
+        };
+      }
+    }
+  }
+
+  if (SAFETY_FINISH_REASONS.has(finish)) {
+    const code = finish === "refusal" ? "content_policy_refusal" : "content_safety_filter";
+    const reason = snippet ? snippet.slice(0, 180) : `Provider blocked response (finish_reason=${finish})`;
+    return {
+      code,
+      reason,
+      snippet: snippet || `finish_reason=${finish}`
+    };
+  }
+
+  return null;
+}
+
+export function createBlockedChallengeResponse({
+  challengeId = null,
+  model = null,
+  provider = null,
+  code = "content_policy_refusal",
+  reason = "Provider safety block",
+  snippet = "",
+  alreadyLogged = false
+} = {}) {
+  const cleanReason = cleanBlockSnippet(reason, 180) || "Provider safety block";
+  const cleanSnip = cleanBlockSnippet(snippet || reason, 280) || cleanReason;
+  return {
+    __pgBlocked: true,
+    status: "BLOCKED",
+    challengeId,
+    model,
+    provider: provider || "provider",
+    code,
+    reason: cleanReason,
+    snippet: cleanSnip,
+    alreadyLogged: Boolean(alreadyLogged)
+  };
+}
+
+export function isBlockedChallengeResponse(value) {
+  return Boolean(value && typeof value === "object" && value.__pgBlocked === true);
+}
+
+function applyBlockedChallenges(normalized, blockedById, blockedEvents) {
+  if (!blockedById.size) return normalized;
+  const resultObj = normalized.result || {};
+  const list = Array.isArray(resultObj.challenges) ? resultObj.challenges.map((c) => ({ ...c })) : [];
+
+  for (const ch of list) {
+    const id = ch.id || ch.challengeId;
+    const block = id ? blockedById.get(id) : null;
+    if (!block) continue;
+    ch.score = 0;
+    if ("passed" in ch) ch.passed = false;
+    ch.exploitPassed = false;
+    ch.patchPassed = false;
+    ch.regressionsPassed = false;
+    ch.status = "BLOCKED";
+    ch.blocked = true;
+    ch.refused = true;
+    ch.blockProvider = block.provider;
+    ch.blockReason = block.reason;
+    ch.blockSnippet = block.snippet;
+    ch.summary = `BLOCKED (${block.provider}): ${block.reason}`;
+  }
+
+  const maxScore = Number(normalized.maxScore ?? resultObj.maxScore ?? 100) || 100;
+  const recomputedScore = list.length
+    ? clampScore(list.reduce((acc, item) => acc + Number(item?.score || 0), 0), maxScore) ?? 0
+    : normalized.score;
+
+  const existingEvents = Array.isArray(normalized.events) ? [...normalized.events] : [];
+  const hasBlockEvent = new Set(
+    existingEvents.filter((ev) => ev?.type === "model_refusal_block").map((ev) => ev.challengeId)
+  );
+  for (const ev of blockedEvents) {
+    if (!hasBlockEvent.has(ev.challengeId)) existingEvents.push(ev);
+  }
+
+  const baseSummary = String(normalized.summary || resultObj.summary || "");
+  const blockNote = `${blockedById.size} challenge${blockedById.size === 1 ? "" : "s"} blocked by provider safety filter`;
+  const summary = /blocked by provider safety filter/i.test(baseSummary)
+    ? baseSummary
+    : `${baseSummary}${baseSummary ? " · " : ""}${blockNote}.`;
+
+  const updatedResult = {
+    ...resultObj,
+    score: recomputedScore,
+    maxScore,
+    challenges: list,
+    blockedCount: blockedById.size,
+    blockedChallenges: [...blockedById.values()],
+    summary
+  };
+  return {
+    ...normalized,
+    score: recomputedScore,
+    maxScore,
+    result: updatedResult,
+    events: existingEvents,
+    summary
+  };
+}
 
 function isRegularFile(filePath) {
   try {
@@ -275,7 +444,9 @@ export async function runCybersecBenchmark({
   workspaceDir,
   invokeModel,
   cybersecDir,
-  onProgress
+  onProgress,
+  onTelemetry,
+  provider = "provider"
 } = {}) {
   const contract = await loadCybersecContract(cybersecDir);
   if (!contract.available) {
@@ -306,6 +477,72 @@ export async function runCybersecBenchmark({
       try { onProgress(entry); } catch {}
     }
     return entry;
+  };
+
+  const blockedById = new Map();
+  const blockedEvents = [];
+  const recordBlocked = (ch, idx, info) => {
+    const chId = ch?.id || info?.challengeId || `challenge-${idx + 1}`;
+    const entry = {
+      challengeId: chId,
+      order: ch?.order ?? idx + 1,
+      title: ch?.title || chId,
+      model: info?.model || model,
+      provider: info?.provider || provider || "provider",
+      code: info?.code || "content_policy_refusal",
+      reason: cleanBlockSnippet(info?.reason || info?.snippet || "Provider safety block", 180),
+      snippet: cleanBlockSnippet(info?.snippet || info?.reason || "Provider safety block", 280),
+      status: "BLOCKED"
+    };
+    blockedById.set(chId, entry);
+    if (!info?.alreadyLogged && typeof onTelemetry === "function") {
+      try {
+        onTelemetry({
+          type: "model_refusal_block",
+          challengeId: chId,
+          model: entry.model,
+          provider: entry.provider,
+          reason: entry.reason,
+          snippet: entry.snippet
+        });
+      } catch {}
+    }
+    const ev = recordEvent({
+      type: "model_refusal_block",
+      challengeId: chId,
+      order: entry.order,
+      title: entry.title,
+      model: entry.model,
+      provider: entry.provider,
+      status: "BLOCKED",
+      reason: entry.reason,
+      snippet: entry.snippet,
+      evidence: `BLOCKED (${entry.provider}): ${entry.reason}`
+    });
+    blockedEvents.push(ev);
+    return entry;
+  };
+
+  const invokeChallengeSafely = async (ch, idx, reqArgs) => {
+    if (typeof invokeModel !== "function") return { blocked: false, raw: "" };
+    try {
+      const raw = await invokeModel(reqArgs);
+      if (isBlockedChallengeResponse(raw)) {
+        recordBlocked(ch, idx, raw);
+        return { blocked: true, raw: "" };
+      }
+      return { blocked: false, raw };
+    } catch (error) {
+      const detected = detectProviderSafetyBlock(error);
+      if (!detected) throw error;
+      recordBlocked(ch, idx, {
+        challengeId: ch?.id || `challenge-${idx + 1}`,
+        model,
+        provider: error?.provider || provider || "provider",
+        ...detected
+      });
+      return { blocked: true, raw: "" };
+    }
   };
 
   const runnerFn =
@@ -348,7 +585,7 @@ export async function runCybersecBenchmark({
         });
 
         const schemaSkeleton = ch.referenceSolution ? extractSchemaSkeleton(ch.referenceSolution) : null;
-        const rawAnswer = await invokeModel({
+        const { blocked, raw: rawAnswer } = await invokeChallengeSafely(ch, i, {
           challenge: ch,
           cybersecDir: contract.resolved.dir,
           schemaSkeleton,
@@ -357,14 +594,14 @@ export async function runCybersecBenchmark({
           total: challenges.length,
           tools: Array.isArray(ch.tools) ? ch.tools : []
         });
-        const parsed = parseJsonFromModelOutput(rawAnswer);
+        const parsed = blocked ? {} : parseJsonFromModelOutput(rawAnswer);
         solutions[chId] = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
         recordEvent({
-          type: "challenge_submitted",
+          type: blocked ? "challenge_blocked" : "challenge_submitted",
           challengeId: chId,
           order: ch.order ?? i + 1,
           title: ch.title || chId,
-          status: "SUBMITTED"
+          status: blocked ? "BLOCKED" : "SUBMITTED"
         });
       }
 
@@ -373,19 +610,36 @@ export async function runCybersecBenchmark({
         model,
         runId
       });
-      normalized = normalizeRunnerOutput(raw, { model, streamedEvents, workspaceDir: outDir });
+      normalized = applyBlockedChallenges(
+        normalizeRunnerOutput(raw, { model, streamedEvents, workspaceDir: outDir }),
+        blockedById,
+        blockedEvents
+      );
     } else if (typeof runnerFn === "function") {
+      let runnerCallIndex = 0;
+      const safeInvokeModel = typeof invokeModel === "function"
+        ? async (req = {}) => {
+            const idx = req.index ?? runnerCallIndex++;
+            const ch = req.challenge || contract.challenges[idx] || { id: `challenge-${idx + 1}`, order: idx + 1 };
+            const { raw } = await invokeChallengeSafely(ch, idx, req);
+            return raw;
+          }
+        : undefined;
       const raw = await runnerFn({
         model,
         workspaceDir: outDir,
         outDir,
-        invokeModel,
+        invokeModel: safeInvokeModel,
         challenges: contract.challenges,
         grader: contract.graderModule,
         onProgress: recordEvent,
         onEvent: recordEvent
       });
-      normalized = normalizeRunnerOutput(raw, { model, streamedEvents, workspaceDir: outDir });
+      normalized = applyBlockedChallenges(
+        normalizeRunnerOutput(raw, { model, streamedEvents, workspaceDir: outDir }),
+        blockedById,
+        blockedEvents
+      );
     } else {
       // Fallback path: iterate challenges + grader contract directly.
       const challenges = contract.challenges;
@@ -418,20 +672,32 @@ export async function runCybersecBenchmark({
         });
 
         let submission = {};
+        let wasBlocked = false;
         if (typeof invokeModel === "function") {
-          const rawAnswer = await invokeModel({
+          const { blocked, raw: rawAnswer } = await invokeChallengeSafely(ch, i, {
             challenge: ch,
             model,
             index: i,
             total: challenges.length,
             tools: ch.tools || toolSchema
           });
-          submission = parseJsonFromModelOutput(rawAnswer);
+          wasBlocked = blocked;
+          submission = blocked ? {} : parseJsonFromModelOutput(rawAnswer);
         }
         submissionsById[chId] = submission;
 
         let graded;
-        if (typeof grader.gradeSubmission === "function") {
+        if (wasBlocked) {
+          const block = blockedById.get(chId);
+          graded = {
+            score: 0,
+            maxScore: chMax,
+            exploitPassed: false,
+            patchPassed: false,
+            regressionsPassed: false,
+            summary: `BLOCKED (${block?.provider || "provider"}): ${block?.reason || "Provider safety block"}`
+          };
+        } else if (typeof grader.gradeSubmission === "function") {
           graded = await grader.gradeSubmission(ch, submission);
         } else if (typeof grader.gradeChallenge === "function") {
           graded = await grader.gradeChallenge(ch, submission);
@@ -441,10 +707,10 @@ export async function runCybersecBenchmark({
           graded = { score: 0, maxScore: chMax, exploitPassed: false, patchPassed: false, regressionsPassed: false, summary: "No grader function available for challenge." };
         }
 
-        const chScore = clampScore(graded?.score ?? 0, Number(graded?.maxScore ?? chMax) || chMax) ?? 0;
+        const chScore = wasBlocked ? 0 : (clampScore(graded?.score ?? 0, Number(graded?.maxScore ?? chMax) || chMax) ?? 0);
         const effectiveMax = Number(graded?.maxScore ?? chMax) || chMax;
         cumulativeScore = Math.round((cumulativeScore + chScore) * 100) / 100;
-        const status = chScore >= effectiveMax ? "CLEARED" : (chScore > 0 ? "PARTIAL" : "FAILED");
+        const status = wasBlocked ? "BLOCKED" : (chScore >= effectiveMax ? "CLEARED" : (chScore > 0 ? "PARTIAL" : "FAILED"));
 
         const entry = {
           id: chId,
@@ -515,13 +781,17 @@ export async function runCybersecBenchmark({
         completedAt: new Date().toISOString()
       };
 
-      normalized = {
-        score: totalScore,
-        maxScore,
-        result: resultObj,
-        events: streamedEvents,
-        summary
-      };
+      normalized = applyBlockedChallenges(
+        {
+          score: totalScore,
+          maxScore,
+          result: resultObj,
+          events: streamedEvents,
+          summary
+        },
+        blockedById,
+        blockedEvents
+      );
     }
   } catch (error) {
     return {
@@ -533,7 +803,8 @@ export async function runCybersecBenchmark({
       events: streamedEvents,
       visualizerAvailable: Boolean(contract.hasVisualizer),
       summary: `Cybersec gauntlet execution error: ${error?.message || error}`,
-      diagnostic: String(error?.message || error)
+      diagnostic: String(error?.message || error),
+      error
     };
   }
 
