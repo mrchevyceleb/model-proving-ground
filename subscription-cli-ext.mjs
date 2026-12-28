@@ -77,10 +77,19 @@ export function grokExe() {
   return fs.existsSync(bin) ? bin : null;
 }
 
+function grokHomeDir() {
+  return process.env.PG_GROK_HOME || path.join(os.homedir(), ".grok");
+}
+
 function grokAuthPath() {
   if (process.env.PG_GROK_AUTH_FILE) return process.env.PG_GROK_AUTH_FILE;
-  const home = process.env.PG_GROK_HOME || path.join(os.homedir(), ".grok");
-  return path.join(home, "auth.json");
+  return path.join(grokHomeDir(), "auth.json");
+}
+
+function grokModelsCachePath() {
+  if (process.env.PG_GROK_MODELS_CACHE) return process.env.PG_GROK_MODELS_CACHE;
+  if (process.env.PG_GROK_AUTH_FILE) return path.join(path.dirname(process.env.PG_GROK_AUTH_FILE), "models_cache.json");
+  return path.join(grokHomeDir(), "models_cache.json");
 }
 
 function hasNonEmptyCredential(value, depth = 0) {
@@ -118,7 +127,48 @@ export function parseGrokModelsOutput(text) {
   return { authenticated: !unauthenticated, models };
 }
 
+function readGrokModelsCacheFile(cachePath = grokModelsCachePath()) {
+  const models = new Set();
+  const effortsByModel = new Map();
+  let mtimeMs = 0;
+  try {
+    if (!cachePath || !fs.existsSync(cachePath)) return { exists: false, mtimeMs: 0, models, effortsByModel };
+    mtimeMs = fs.statSync(cachePath).mtimeMs;
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    const map = parsed?.models;
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      for (const [slug, entry] of Object.entries(map)) {
+        const info = entry?.info || entry || {};
+        if (info?.hidden === true) continue;
+        const id = String(info?.id || slug || "").trim().toLowerCase();
+        if (!id) continue;
+        models.add(id);
+        if (slug) models.add(String(slug).trim().toLowerCase());
+        if (Array.isArray(info?.reasoning_efforts) && info.reasoning_efforts.length) {
+          const set = new Set(
+            info.reasoning_efforts
+              .map((e) => String(typeof e === "string" ? e : e?.value || e?.id || "").trim().toLowerCase())
+              .filter(Boolean)
+          );
+          if (set.size) {
+            effortsByModel.set(id, set);
+            if (slug) effortsByModel.set(String(slug).trim().toLowerCase(), set);
+          }
+        }
+      }
+    }
+    return { exists: true, mtimeMs, models, effortsByModel };
+  } catch {
+    return { exists: false, mtimeMs: 0, models, effortsByModel };
+  }
+}
+
 let grokModelsCache = null;
+const GROK_MODELS_TTL_MS = 60_000;
+function grokMissCooldownMs() {
+  const raw = process.env.PG_GROK_MODELS_MISS_COOLDOWN_MS;
+  return raw !== undefined && String(raw).trim() !== "" ? Math.max(0, Number(raw) || 0) : 15_000;
+}
 
 function resolveSpawnTarget(bin, args) {
   if (/\.(?:mjs|cjs|js)$/i.test(String(bin || ""))) {
@@ -127,40 +177,89 @@ function resolveSpawnTarget(bin, args) {
   return { cmd: bin, args };
 }
 
-export function grokAvailableModels({ refresh = false } = {}) {
+export function grokAvailableModels({ wantedModel = null, refresh = false } = {}) {
   const bin = grokExe();
   if (!bin) return { authenticated: false, models: new Set() };
   const authPath = grokAuthPath();
+  const hasAuth = grokHasAuth(authPath);
+  if (!hasAuth) return { authenticated: false, models: new Set() };
+
+  const cachePath = grokModelsCachePath();
   let authMtime = 0;
   try { authMtime = fs.statSync(authPath).mtimeMs; } catch {}
+  let cacheMtime = 0;
+  try { cacheMtime = fs.statSync(cachePath).mtimeMs; } catch {}
+
   const overrideRaw = process.env.PG_GROK_MODELS;
-  const cacheKey = `${bin}|${authPath}|${authMtime}|${overrideRaw ?? ""}`;
-  if (!refresh && grokModelsCache && grokModelsCache.key === cacheKey && Date.now() - grokModelsCache.at < 60_000) {
-    return grokModelsCache.value;
-  }
-  let value;
+  const cacheKey = `${bin}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw ?? ""}`;
+  const wanted = wantedModel ? String(wantedModel).trim().toLowerCase() : null;
+  const now = Date.now();
+
   if (overrideRaw !== undefined && String(overrideRaw).trim() !== "") {
     const list = String(overrideRaw).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-    value = { authenticated: grokHasAuth(authPath), models: new Set(list) };
-  } else {
-    try {
-      const target = resolveSpawnTarget(bin, ["models"]);
-      const res = spawnSync(target.cmd, target.args, {
-        encoding: "utf8",
-        timeout: 5_000,
-        windowsHide: true,
-        env: cleanAgentEnv()
-      });
-      const combined = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
-      value = res.error || !combined
-        ? { authenticated: false, models: new Set() }
-        : parseGrokModelsOutput(combined);
-    } catch {
-      value = { authenticated: false, models: new Set() };
+    const value = { authenticated: true, models: new Set(list) };
+    grokModelsCache = { key: cacheKey, at: now, lastLiveAt: now, value };
+    return value;
+  }
+
+  const cacheHit = !refresh && grokModelsCache && grokModelsCache.key === cacheKey && now - grokModelsCache.at < GROK_MODELS_TTL_MS;
+  if (cacheHit) {
+    const missingWanted = Boolean(wanted && !grokModelsCache.value.models.has(wanted));
+    const canProbeMiss = now - (grokModelsCache.lastLiveAt || 0) >= grokMissCooldownMs();
+    if (!missingWanted || !canProbeMiss) {
+      return grokModelsCache.value;
     }
   }
-  grokModelsCache = { key: cacheKey, at: Date.now(), value };
+
+  // Fast path: if models_cache.json already contains the requested model (and we didn't force refresh
+  // or observe an unauthenticated CLI state), use it without spawning a subprocess.
+  const diskCache = readGrokModelsCacheFile(cachePath);
+  const previousUnauth = grokModelsCache?.key === cacheKey && grokModelsCache.value.authenticated === false;
+  if (!refresh && !previousUnauth && diskCache.exists && diskCache.models.size > 0 && (!wanted || diskCache.models.has(wanted))) {
+    const value = { authenticated: true, models: new Set(diskCache.models) };
+    grokModelsCache = { key: cacheKey, at: now, lastLiveAt: grokModelsCache?.lastLiveAt || 0, value };
+    return value;
+  }
+
+  // Live refresh via `grok models` (also updates models_cache.json on disk for newly launched models).
+  let value;
+  try {
+    const target = resolveSpawnTarget(bin, ["models"]);
+    const res = spawnSync(target.cmd, target.args, {
+      encoding: "utf8",
+      timeout: 5_000,
+      windowsHide: true,
+      env: cleanAgentEnv()
+    });
+    const combined = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
+    if (res.error || !combined) {
+      value = diskCache.exists && diskCache.models.size > 0
+        ? { authenticated: true, models: new Set(diskCache.models) }
+        : { authenticated: false, models: new Set() };
+    } else {
+      const parsed = parseGrokModelsOutput(combined);
+      if (parsed.authenticated) {
+        const refreshedDisk = readGrokModelsCacheFile(cachePath);
+        if (parsed.models.size === 0) {
+          for (const m of refreshedDisk.models) parsed.models.add(m);
+        }
+        cacheMtime = refreshedDisk.mtimeMs || cacheMtime;
+      }
+      value = parsed;
+    }
+  } catch {
+    value = diskCache.exists && diskCache.models.size > 0
+      ? { authenticated: true, models: new Set(diskCache.models) }
+      : { authenticated: false, models: new Set() };
+  }
+  const updatedKey = `${bin}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw ?? ""}`;
+  grokModelsCache = { key: updatedKey, at: Date.now(), lastLiveAt: Date.now(), value };
   return value;
+}
+
+export function grokModelsSet({ wantedModel = null, refresh = false } = {}) {
+  const avail = grokAvailableModels({ wantedModel, refresh });
+  return avail.authenticated ? new Set(avail.models) : new Set();
 }
 
 export function classifyCliFallbackError(error) {
@@ -239,8 +338,8 @@ export function resolveExtraSubscriptionRoute(model) {
     return { harness: "agy", model: name, via: "Antigravity CLI · Google AI Ultra" };
   }
   if (id.startsWith("x-ai/") && /^grok-/i.test(name) && grokExe() && grokHasAuth()) {
-    const avail = grokAvailableModels();
-    if (avail.authenticated && avail.models.has(name.toLowerCase())) {
+    const models = grokModelsSet({ wantedModel: name });
+    if (models.has(name.toLowerCase())) {
       return { harness: "grok", model: name, via: "Grok Build CLI · SuperGrok" };
     }
   }
@@ -669,11 +768,22 @@ export function mapAgyModel(baseModel, effort) {
   return { cliModel: raw, cliEffort: String(effort || "high").toLowerCase() };
 }
 
-export function mapGrokEffort(effort) {
+export function mapGrokEffort(effort, model = null) {
   const e = String(effort || "").trim().toLowerCase();
   if (!e || e === "none") return null;
   if (e === "minimal" || e === "low") return "low";
   if (e === "medium") return "medium";
+  if (e === "high") return "high";
+  // Grok 4.6+ / 4.7+ / 4.8 support "xhigh"; cap models that explicitly exclude xhigh (e.g. grok-4.5) at "high".
+  if (e === "xhigh" || e === "max" || e === "ultra") {
+    const key = model ? String(model).trim().toLowerCase() : "";
+    if (key) {
+      if (key === "grok-4.5") return "high";
+      const supported = readGrokModelsCacheFile().effortsByModel.get(key);
+      if (supported && !supported.has("xhigh")) return "high";
+    }
+    return "xhigh";
+  }
   return "high";
 }
 
@@ -690,7 +800,7 @@ export function buildGrokArgs({ model, workDir, effort = null, isTooling = false
     "--no-subagents"
   ];
   if (!isTooling || isCybersec) args.push("--disable-web-search");
-  const mappedEffort = mapGrokEffort(effort);
+  const mappedEffort = mapGrokEffort(effort, model);
   if (mappedEffort) args.push("--reasoning-effort", mappedEffort);
   if (sessionId) args.push("--resume", String(sessionId));
   return args;
@@ -714,8 +824,22 @@ function extractTextFromGrokContent(content) {
   return "";
 }
 
-function consumeGrokStreamEvent(ev, state) {
+export function extractGrokUsage(u) {
+  if (!u || typeof u !== "object") return { input: 0, cached: 0, output: 0, reasoning: 0 };
+  const isCamel = "inputTokens" in u || "outputTokens" in u || "cacheReadTokens" in u || "reasoningTokens" in u;
+  const rawIn = Number(u.inputTokens ?? u.input_tokens ?? u.prompt_tokens ?? 0);
+  const cached = Number(u.cacheReadTokens ?? u.cached_input_tokens ?? u.cache_read_input_tokens ?? u.cache_read_tokens ?? 0);
+  const cacheWrite = Number(u.cacheWriteTokens ?? u.cache_creation_input_tokens ?? 0);
+  const output = Number(u.outputTokens ?? u.output_tokens ?? u.completion_tokens ?? 0);
+  const reasoning = Number(u.reasoningTokens ?? u.reasoning_tokens ?? u.reasoning_output_tokens ?? u.thinking_tokens ?? 0);
+  // Real grok.exe stream-json reports uncached inputTokens separately from cacheReadTokens/cacheWriteTokens.
+  const input = isCamel ? rawIn + cached + cacheWrite : rawIn;
+  return { input, cached, output, reasoning };
+}
+
+export function consumeGrokStreamEvent(ev, state) {
   const type = String(ev?.type || ev?.event || "").toLowerCase();
+  const subtype = String(ev?.subtype || "").toLowerCase();
   const sid = ev?.session_id || ev?.sessionId || ev?.session?.id;
   if (sid && !state.sessionId) {
     state.sessionId = String(sid);
@@ -723,16 +847,19 @@ function consumeGrokStreamEvent(ev, state) {
   }
   const usage = ev?.usage || ev?.message?.usage || ev?.result?.usage;
   if (usage && typeof usage === "object") {
-    state.addUsage?.(usage);
+    state.addUsage?.(extractGrokUsage(usage));
   }
   const served = ev?.model || ev?.message?.model || ev?.result?.model;
   if (served && typeof served === "string") state.servedModel = served;
 
-  if (type === "system" || type === "init") return false;
+  if (type === "system" || type === "init" || type === "user") return false;
   if (type === "retry") return false;
   if (type === "thinking") return true;
   if (type === "tool_call" || type === "tool_use" || type === "tool_result") {
-    if (type !== "tool_result") state.onStep?.();
+    // grok.exe emits tool_call twice (subtype "started" then "completed"); count once per call.
+    if (type === "tool_use" || (type === "tool_call" && (!subtype || subtype === "completed"))) {
+      state.onStep?.();
+    }
     return true;
   }
   if (type === "assistant") {
@@ -742,7 +869,10 @@ function consumeGrokStreamEvent(ev, state) {
       state.onStep?.();
     }
     const text = extractTextFromGrokContent(content) || (typeof ev.text === "string" ? ev.text : "");
-    if (text) state.finalText = text;
+    if (text) {
+      state.lastAssistantText = text;
+      state.finalText = text;
+    }
     if (msg.stop_reason && ["refusal", "content_filter", "safety"].includes(String(msg.stop_reason).toLowerCase())) {
       state.stopReason = String(msg.stop_reason).toLowerCase();
       state.err = `Provider refused response (stop_reason=${state.stopReason})`;
@@ -756,9 +886,16 @@ function consumeGrokStreamEvent(ev, state) {
       typeof ev.result === "string"
         ? ev.result
         : extractTextFromGrokContent(resObj.response ?? resObj.text ?? resObj.content ?? "");
-    if (resText) state.finalText = resText;
-    const status = String(resObj.status || ev.status || "").toLowerCase();
-    const isErr = Boolean(ev.is_error || resObj.is_error || ev.error || resObj.error || (status && !["ok", "success", "completed", "done"].includes(status)));
+    // grok.exe concatenates every assistant turn into result.result without separators; keep the last assistant message when present.
+    if (resText && !state.lastAssistantText) state.finalText = resText;
+    const status = String(resObj.status || ev.status || subtype || "").toLowerCase();
+    const isErr = Boolean(
+      ev.is_error ||
+      resObj.is_error ||
+      ev.error ||
+      resObj.error ||
+      (status && !["ok", "success", "completed", "done"].includes(status))
+    );
     if (isErr) {
       const msg = resObj.error?.message || ev.error?.message || resObj.error || ev.error || resText || status || "Grok CLI error";
       state.err = String(msg).slice(0, 500);
@@ -1793,14 +1930,15 @@ Use ONLY these sandbox tool commands (and do NOT use web search or external netw
           sessionId: null,
           gotResult: false,
           finalText: "",
+          lastAssistantText: "",
           servedModel: null,
           stopReason: null,
           err: null,
           addUsage: (u) => {
-            attemptIn = Math.max(attemptIn, Number(u.input_tokens ?? u.prompt_tokens ?? 0));
-            attemptCache = Math.max(attemptCache, Number(u.cached_input_tokens ?? u.cache_read_input_tokens ?? u.cache_read_tokens ?? 0));
-            attemptOut = Math.max(attemptOut, Number(u.output_tokens ?? u.completion_tokens ?? 0));
-            attemptThink = Math.max(attemptThink, Number(u.reasoning_tokens ?? u.reasoning_output_tokens ?? u.thinking_tokens ?? 0));
+            attemptIn = Math.max(attemptIn, Number(u.input || 0));
+            attemptCache = Math.max(attemptCache, Number(u.cached || 0));
+            attemptOut = Math.max(attemptOut, Number(u.output || 0));
+            attemptThink = Math.max(attemptThink, Number(u.reasoning || 0));
           }
         };
 
@@ -1937,6 +2075,7 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
   const baseElapsedMs = Math.max(0, Number(saved?.elapsedMs || 0));
   const totalElapsedMs = () => baseElapsedMs + (Date.now() - started);
   const grokBin = grokExe() || "grok";
+  const cliEffort = mapGrokEffort(effort, route.model);
   const fallbackPricing = { prompt: 3 / 1e6, completion: 15 / 1e6, input_cache_read: 0.75 / 1e6 };
 
   let sessionId = saved?.sessionId || null;
@@ -1964,7 +2103,7 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
       key,
       harness: "grok",
       model: route.model,
-      effort: mapGrokEffort(effort),
+      effort: cliEffort,
       sessionId,
       steps,
       inTokens,
@@ -2010,7 +2149,7 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
       const args = buildGrokArgs({
         model: route.model,
         workDir,
-        effort,
+        effort: cliEffort,
         isTooling,
         isCybersec: false,
         sessionId
@@ -2024,6 +2163,7 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
         sessionId,
         gotResult: false,
         finalText,
+        lastAssistantText: "",
         servedModel: null,
         err: null,
         onSession: (id) => {
@@ -2036,10 +2176,10 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
           saveState(false);
         },
         addUsage: (u) => {
-          attemptIn = Math.max(attemptIn, Number(u.input_tokens ?? u.prompt_tokens ?? 0));
-          attemptCache = Math.max(attemptCache, Number(u.cached_input_tokens ?? u.cache_read_input_tokens ?? u.cache_read_tokens ?? 0));
-          attemptOut = Math.max(attemptOut, Number(u.output_tokens ?? u.completion_tokens ?? 0));
-          attemptThink = Math.max(attemptThink, Number(u.reasoning_tokens ?? u.reasoning_output_tokens ?? u.thinking_tokens ?? 0));
+          attemptIn = Math.max(attemptIn, Number(u.input || 0));
+          attemptCache = Math.max(attemptCache, Number(u.cached || 0));
+          attemptOut = Math.max(attemptOut, Number(u.output || 0));
+          attemptThink = Math.max(attemptThink, Number(u.reasoning || 0));
         }
       };
 

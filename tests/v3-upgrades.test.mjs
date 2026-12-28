@@ -15,8 +15,12 @@ import { CYBERSEC_TELEMETRY_FILE, auditCybersecTelemetry, buildExplainerPrompt }
 import {
   buildGrokArgs,
   classifyCliFallbackError,
+  consumeGrokStreamEvent,
+  extractGrokUsage,
   grokHasAuth,
+  grokModelsSet,
   mapAgyModel,
+  mapGrokEffort,
   parseGrokModelsOutput,
   resolveExtraSubscriptionRoute,
   runAgyV3Test,
@@ -206,16 +210,43 @@ test("mapAgyModel, buildGrokArgs, and resolveExtraSubscriptionRoute support Gemi
   }
 
   assert.equal(parseGrokModelsOutput("You are not authenticated.\nAvailable models:\n  * grok-4.6 (default)\n").authenticated, false);
-  assert.equal(parseGrokModelsOutput("Default model: grok-4.8\nAvailable models:\n  * grok-4.8 (default)\n").models.has("grok-4.8"), true);
+  assert.equal(parseGrokModelsOutput("You are logged in with grok.com.\nDefault model: grok-4.8\nAvailable models:\n  * grok-4.8 (default)\n").models.has("grok-4.8"), true);
+
+  // Effort mapping preserves xhigh for grok-4.7/4.8 while capping grok-4.5 at high
+  assert.equal(mapGrokEffort("xhigh", "grok-4.8"), "xhigh");
+  assert.equal(mapGrokEffort("ultra", "grok-4.7"), "xhigh");
+  assert.equal(mapGrokEffort("xhigh", "grok-4.5"), "high");
+
+  // Real grok.exe stream-json parsing: camelCase usage, single-count started+completed tool_call, last assistant text preferred over concatenated result
+  assert.deepEqual(
+    extractGrokUsage({ inputTokens: 72005, outputTokens: 181, cacheReadTokens: 73984, cacheWriteTokens: 0, reasoningTokens: 104 }),
+    { input: 145989, cached: 73984, output: 181, reasoning: 104 }
+  );
+  let stepCount = 0;
+  let usageSeen = null;
+  const st = { sessionId: null, gotResult: false, finalText: "", lastAssistantText: "", servedModel: null, err: null, onStep: () => stepCount++, addUsage: (u) => { usageSeen = u; } };
+  consumeGrokStreamEvent({ type: "system", subtype: "init", session_id: "s-1", model: "grok-4.7-build-fast" }, st);
+  consumeGrokStreamEvent({ type: "assistant", message: { content: [{ type: "text", text: "Probing target..." }] } }, st);
+  consumeGrokStreamEvent({ type: "tool_call", subtype: "started", call_id: "c1" }, st);
+  consumeGrokStreamEvent({ type: "tool_call", subtype: "completed", call_id: "c1" }, st);
+  consumeGrokStreamEvent({ type: "assistant", message: { content: [{ type: "text", text: '{"ok":true}' }] } }, st);
+  consumeGrokStreamEvent({ type: "result", subtype: "success", is_error: false, result: 'Probing target...{"ok":true}', usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50, reasoningTokens: 10 } }, st);
+  assert.equal(st.sessionId, "s-1");
+  assert.equal(st.servedModel, "grok-4.7-build-fast");
+  assert.equal(stepCount, 1, "started+completed tool_call must count once");
+  assert.equal(st.finalText, '{"ok":true}', "prefer final assistant message over concatenated result.result");
+  assert.deepEqual(usageSeen, { input: 150, cached: 50, output: 20, reasoning: 10 });
 
   const oneshotArgs = buildGrokArgs({ model: "grok-4.8", workDir: "C:/tmp/w", effort: "xhigh", isTooling: false });
   assert.deepEqual(oneshotArgs.slice(0, 12), ["-m", "grok-4.8", "-p", "--cwd", "C:/tmp/w", "--output-format", "stream-json", "--permission-mode", "bypassPermissions", "--always-approve", "--no-memory", "--no-plan"]);
   assert.ok(oneshotArgs.includes("--no-subagents") && oneshotArgs.includes("--disable-web-search"));
+  assert.equal(oneshotArgs[oneshotArgs.indexOf("--reasoning-effort") + 1], "xhigh");
   assert.equal(buildGrokArgs({ model: "grok-4.8", workDir: "C:/tmp/w", isTooling: true }).includes("--disable-web-search"), false);
 
   const dir = tmpDir("pg-route-");
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const authFile = path.join(dir, "auth.json");
+  const cacheFile = path.join(dir, "models_cache.json");
   const modelsTextFile = path.join(dir, "grok-models.txt");
   const fakeAgy = writeFakeCli(dir, "agy", "process.exit(0);");
   const fakeGrok = writeFakeCli(dir, "grok", `import fs from "node:fs"; if (process.argv[2] === "models") process.stdout.write(fs.readFileSync(${JSON.stringify(modelsTextFile)}, "utf8"));`);
@@ -225,22 +256,22 @@ test("mapAgyModel, buildGrokArgs, and resolveExtraSubscriptionRoute support Gemi
   assert.equal(grokHasAuth(authFile), false);
 
   await withEnv(
-    { PG_ONESHOT_SUBSCRIPTIONS: "1", PG_V3_ALLOW_SUBSCRIPTION_CLI: "1", PG_AGY_BIN: fakeAgy, PG_GROK_BIN: fakeGrok, PG_GROK_AUTH_FILE: authFile, PG_GROK_MODELS: undefined },
+    { PG_ONESHOT_SUBSCRIPTIONS: "1", PG_V3_ALLOW_SUBSCRIPTION_CLI: "1", PG_AGY_BIN: fakeAgy, PG_GROK_BIN: fakeGrok, PG_GROK_AUTH_FILE: authFile, PG_GROK_MODELS: undefined, PG_GROK_MODELS_MISS_COOLDOWN_MS: "0" },
     async () => {
       assert.deepEqual(resolveExtraSubscriptionRoute({ source: "openrouter", openrouter_id: "google/gemini-4-neon-2" }), { harness: "agy", model: "gemini-4-neon-2", via: "Antigravity CLI · Google AI Ultra" });
       assert.deepEqual(resolveExtraSubscriptionRoute({ source: "openrouter", openrouter_id: "google/gemini-4-neon-2-preview:free" }), { harness: "agy", model: "gemini-4-neon-2-preview", via: "Antigravity CLI · Google AI Ultra" });
       assert.equal(resolveExtraSubscriptionRoute({ source: "openrouter", openrouter_id: "x-ai/grok-4.8" }), null);
 
-      fs.writeFileSync(authFile, JSON.stringify({ access_token: "fixture-tok-123" }), "utf8");
-      fs.writeFileSync(modelsTextFile, "Default model: grok-4.6\nAvailable models:\n  * grok-4.6 (default)\n", "utf8");
-      const t1 = new Date(Date.now() + 5000);
-      fs.utimesSync(authFile, t1, t1);
-      assert.deepEqual(resolveExtraSubscriptionRoute({ source: "openrouter", openrouter_id: "x-ai/grok-4.6" }), { harness: "grok", model: "grok-4.6", via: "Grok Build CLI · SuperGrok" });
+      // Signed in with real models_cache.json shape (grok-4.7 present, grok-4.8 absent)
+      fs.writeFileSync(authFile, JSON.stringify({ "https://auth.x.ai::user": { access_token: "fixture-tok-123" } }), "utf8");
+      fs.writeFileSync(cacheFile, JSON.stringify({ models: { "grok-4.7": { info: { id: "grok-4.7", hidden: false } }, "grok-4.6": { info: { id: "grok-4.6", hidden: false } } } }), "utf8");
+      fs.writeFileSync(modelsTextFile, "You are logged in with grok.com.\nDefault model: grok-4.7\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.6\n", "utf8");
+      assert.ok(grokModelsSet().has("grok-4.7"));
+      assert.deepEqual(resolveExtraSubscriptionRoute({ source: "openrouter", openrouter_id: "x-ai/grok-4.7" }), { harness: "grok", model: "grok-4.7", via: "Grok Build CLI · SuperGrok" });
       assert.equal(resolveExtraSubscriptionRoute({ source: "openrouter", openrouter_id: "x-ai/grok-4.8" }), null);
 
-      fs.writeFileSync(modelsTextFile, "Default model: grok-4.8\nAvailable models:\n  * grok-4.8 (default)\n", "utf8");
-      const t2 = new Date(Date.now() + 10000);
-      fs.utimesSync(authFile, t2, t2);
+      // Day-0 drop: grok-4.8 appears in live `grok models` without restarting or touching auth.json -> refresh-on-miss picks it up immediately!
+      fs.writeFileSync(modelsTextFile, "You are logged in with grok.com.\nDefault model: grok-4.8\nAvailable models:\n  * grok-4.8 (default)\n  - grok-4.7\n", "utf8");
       assert.deepEqual(resolveExtraSubscriptionRoute({ source: "openrouter", openrouter_id: "x-ai/grok-4.8" }), { harness: "grok", model: "grok-4.8", via: "Grok Build CLI · SuperGrok" });
     }
   );
