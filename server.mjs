@@ -30,6 +30,7 @@ import {
   generateCybersecExplainer, readExplainerStatus, renderHyperframes
 } from "./cybersec-explainer.mjs";
 import { buildWorkspaceZip, hasDownloadableWorkspace, hasMultiFileWorkWebApp, resolveWorkPlayFile } from "./workspace-zip.mjs";
+import { createGlobalTestPool, runJobItemsWithPool } from "./test-scheduler.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PG_PORT || 8777);
@@ -38,7 +39,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","oneshot-cli.mjs","subscription-cli-ext.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","cybersec-explainer.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","test-scheduler.mjs","oneshot-cli.mjs","subscription-cli-ext.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","cybersec-explainer.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -83,6 +84,10 @@ const JOB_CONCURRENCY = envClampedInt("PG_JOB_CONCURRENCY", 3, {min:1, max:6});
 // battery at once; the per-request provider retry layer absorbs rate limits and drops.
 // Override with PG_TEST_CONCURRENCY (floor 1, cap 9 = V3 battery size).
 const TEST_CONCURRENCY = envClampedInt("PG_TEST_CONCURRENCY", 9, {min:1, max:9});
+// Shared global cap across ALL active jobs so 1 launch-day job uses all 9 slots while
+// multi-model batches share the same pool fairly instead of spawning 27 workers at once.
+const GLOBAL_TEST_CONCURRENCY = envClampedInt("PG_GLOBAL_TEST_CONCURRENCY", 9, {min:1, max:18});
+const globalTestPool = createGlobalTestPool(GLOBAL_TEST_CONCURRENCY);
 const OPENROUTER_API = (process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
 const LM_STUDIO_API = (process.env.PG_LM_STUDIO_URL || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
 const COLORS = ["#8b7cff", "#42d7c8", "#ffb65c", "#ff7890", "#72b7ff", "#6bdc8b", "#f4d35e"];
@@ -1138,6 +1143,7 @@ function untrackAgentChild(jobId, child){
   if(!set.size) jobAgentChildren.delete(jobId);
 }
 function abortJobResources(jobId){
+  globalTestPool.cancelWaiters(jobId);
   const controllers=jobControllers.get(jobId);
   if(controllers) for(const controller of controllers) controller.abort();
   const children=jobAgentChildren.get(jobId);
@@ -1146,6 +1152,7 @@ function abortJobResources(jobId){
   jobAgentChildren.delete(jobId);
 }
 function abortAllJobResources(){
+  globalTestPool.cancelAllWaiters();
   for(const jobId of [...jobControllers.keys(), ...jobAgentChildren.keys()]) abortJobResources(jobId);
 }
 
@@ -1804,23 +1811,23 @@ async function runJobItem(job,item){
   }
   persistItem(job,item);refreshJobCounts(job);persistJob(job);
 }
-// Tests inside one job run in parallel: TEST_CONCURRENCY workers pull the pending items
-// in battery order. Jobs themselves still run up to JOB_CONCURRENCY at a time. Cancel,
-// server shutdown, and crash-resume semantics are unchanged; each item keeps its own
-// result row and the job banner snapshot (job.current) always reflects one live test.
+// Tests inside one job pull from the shared global test-worker pool (fairly across
+// concurrent jobs), capped per job by TEST_CONCURRENCY and server-wide by
+// GLOBAL_TEST_CONCURRENCY. V3 multi-test jobs start slowest outliers first.
 async function processJob(job){
   if(job.cancelRequested||job.status==="cancelled"){finalizeCancellation(job);return;}
   job.status="running";job.started=job.started||Date.now();job.completed=null;job.error=null;
   refreshJobCounts(job);persistJob(job);
   const pending=job.items.filter(item=>!TERMINAL_ITEM_STATUSES.has(item.status));
-  const width=Math.max(1,Math.min(TEST_CONCURRENCY,pending.length));
-  const worker=async()=>{
-    while(pending.length){
-      if(job.cancelRequested||shuttingDown)return;
-      await runJobItem(job,pending.shift());
-    }
-  };
-  await Promise.all(Array.from({length:width},()=>worker()));
+  await runJobItemsWithPool({
+    jobId:job.id,
+    items:pending,
+    benchmarkVersion:job.benchmarkVersion,
+    perJobConcurrency:TEST_CONCURRENCY,
+    pool:globalTestPool,
+    isStopped:()=>job.cancelRequested||shuttingDown,
+    runItem:item=>runJobItem(job,item)
+  });
   if(shuttingDown){job.current=null;job.status="queued";job.started=null;persistJob(job);return;}
   if(job.cancelRequested){finalizeCancellation(job);return;}
   job.current=null;refreshJobCounts(job);
@@ -1912,7 +1919,7 @@ async function handleApi(req,res,url){
         lmStudioUrl:LM_STUDIO_API,
         queueRunning:activeJobCount>0,
         activeJobs:activeJobCount,
-        jobConcurrency:JOB_CONCURRENCY,testConcurrency:TEST_CONCURRENCY,
+        jobConcurrency:JOB_CONCURRENCY,testConcurrency:TEST_CONCURRENCY,globalTestConcurrency:GLOBAL_TEST_CONCURRENCY,
         queuedJobs:jobQueue.length,
         queuePaused:PAUSE_QUEUE,
         queueBatteries:[...QUEUE_BATTERIES],
