@@ -885,15 +885,259 @@ test("score-only PATCH preserves newer notes saved by another client and ?view=m
   const inPlaceholders=v3TestIds.map(()=>"?").join(",");
   const dbCheck=new DatabaseSync(dbPath,{readOnly:true});
   try{
-    const plan=dbCheck.prepare(`EXPLAIN QUERY PLAN SELECT id,created,model_id,status,test_id,model,test,score,corr,qual,date,notes,type,correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,started,completed,benchmark_version,source,run_index,run_total,reasoning_level,output_length,has_output,list_rubric AS rubric_json,meta_version FROM result_index INDEXED BY idx_result_index_list WHERE test_id IN (${inPlaceholders}) AND (instr(benchmark_version,?) OR json_extract(list_rubric,'$.battery')=?) ORDER BY created DESC,id DESC`).all(...v3TestIds,"v3.0","v3.0");
+    const plan=dbCheck.prepare(`EXPLAIN QUERY PLAN SELECT id,created,model_id,status,test_id,model,test,score,corr,qual,date,notes,type,correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,started,completed,benchmark_version,source,run_index,run_total,reasoning_level,output_length,has_output,list_rubric AS rubric_json,row_gen,meta_version,output_version FROM result_index INDEXED BY idx_result_index_list WHERE test_id IN (${inPlaceholders}) AND (instr(benchmark_version,?) OR json_extract(list_rubric,'$.battery')=?) ORDER BY created DESC,id DESC`).all(...v3TestIds,"v3.0","v3.0");
     const details=plan.map(r=>String(r.detail||""));
     assert.ok(details.some(d=>/COVERING INDEX idx_result_index_list/i.test(d)),`expected COVERING INDEX idx_result_index_list, got: ${details.join(" | ")}`);
+    const hasCompletedPlan=dbCheck.prepare("EXPLAIN QUERY PLAN SELECT id,test_id,status,scored,score,benchmark_version,created,list_rubric AS rubric_json FROM result_index WHERE model_id=? AND test_id=? ORDER BY created DESC,id DESC").all(model.body.id,"gorilla-turtle");
+    const hcDetails=hasCompletedPlan.map(r=>String(r.detail||""));
+    assert.ok(hcDetails.some(d=>/COVERING INDEX idx_result_index_model_test/i.test(d)),`expected COVERING INDEX idx_result_index_model_test, got: ${hcDetails.join(" | ")}`);
     const resultIndexes=dbCheck.prepare("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name='results' AND sql IS NOT NULL").all();
     assert.equal(resultIndexes.some(ix=>/\boutput\b/i.test(ix.sql)),false,`unexpected output-touching index on results: ${JSON.stringify(resultIndexes)}`);
     const metaTrigger=dbCheck.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='pg_result_index_au_meta'").get();
     assert.ok(metaTrigger && !/\boutput\b/i.test(metaTrigger.sql),`pg_result_index_au_meta must not touch output: ${metaTrigger?.sql}`);
   }finally{
     dbCheck.close();
+  }
+});
+
+test("Round 9: scoreIfUnscored, row_gen 409, output_version, result_outputs decoupling, Unicode length/ws, sync triggers, tools background mode, and slop-guard", async () => {
+  const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"R9 Guard Model"})});
+  assert.ok([200,201].includes(model.response.status));
+
+  // B1: scoreIfUnscored grades an unscored run, never overwrites an already-scored run, while explicit score still updates.
+  const u=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"gorilla-turtle",benchmarkVersion:"v3.0",output:"<html>r9</html>",autoScore:false})});
+  assert.equal(u.response.status,201);
+  assert.ok(Number(u.body.row_gen)>0);
+  assert.equal(Number(u.body.meta_version),1);
+  assert.equal(Number(u.body.output_version),1);
+
+  // Peer grades it 97 first.
+  const peerGrade=await request(`/api/results/${u.body.id}?view=score`,{method:"PATCH",body:JSON.stringify({score:97,expectedRowGen:u.body.row_gen})});
+  assert.equal(peerGrade.response.status,200);
+  assert.equal(peerGrade.body.score,"97");
+  assert.equal(Number(peerGrade.body.output_version),1,"score PATCH must not bump output_version");
+
+  // Unscored client's untouched default slider sends score:0 + scoreIfUnscored:true + notes -> keeps 97, persists notes!
+  const notesSafe=await request(`/api/results/${u.body.id}?view=score`,{method:"PATCH",body:JSON.stringify({score:0,scoreIfUnscored:true,notes:"peer safe note",expectedRowGen:u.body.row_gen})});
+  assert.equal(notesSafe.response.status,200);
+  assert.equal(notesSafe.body.score,"97");
+  assert.equal(notesSafe.body.notes,"peer safe note");
+
+  // Explicit score:0 without scoreIfUnscored still updates intentionally.
+  const explicitZero=await request(`/api/results/${u.body.id}?view=score`,{method:"PATCH",body:JSON.stringify({score:0,expectedRowGen:u.body.row_gen})});
+  assert.equal(explicitZero.response.status,200);
+  assert.equal(explicitZero.body.score,"0");
+
+  // On a genuinely unscored run, scoreIfUnscored:true applies the initial score.
+  const u2=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"gorilla-turtle",benchmarkVersion:"v3.0",output:"<html>r9-u2</html>",autoScore:false})});
+  const firstGrade=await request(`/api/results/${u2.body.id}?view=score`,{method:"PATCH",body:JSON.stringify({score:0,scoreIfUnscored:true,notes:"initial",expectedRowGen:u2.body.row_gen})});
+  assert.equal(firstGrade.response.status,200);
+  assert.equal(firstGrade.body.score,"0");
+  assert.equal(firstGrade.body.scored,1);
+  assert.equal(firstGrade.body.notes,"initial");
+
+  // Validation: invalid expectedRowGen rejects with 400.
+  for(const bad of [0,-5,1.5,"abc"]){
+    const badRes=await request(`/api/results/${u2.body.id}?view=score`,{method:"PATCH",body:JSON.stringify({score:50,expectedRowGen:bad})});
+    assert.equal(badRes.response.status,400,`expected 400 for expectedRowGen=${bad}`);
+  }
+
+  // B2 + B6 + M1 + N1: result_outputs externalization, delete+ID reuse row_gen bump, output_version bump, Unicode length/ws.
+  const emojiOut="hi 😀";
+  const em=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"collab-chat",benchmarkVersion:"v3.0",output:emojiOut,autoScore:false})});
+  assert.equal(em.response.status,201);
+  assert.equal(em.body.output_length,4,"output_length counts Unicode code points (hi 😀 => 4)");
+  assert.equal(em.body.has_output,true);
+  const emMeta=await request(`/api/results/${em.body.id}?view=meta`);
+  assert.equal(emMeta.body.output_length,4);
+  assert.equal(emMeta.body.has_output,true);
+
+  const nbsp=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"gorilla-turtle",benchmarkVersion:"v3.0",output:"\u00A0\uFEFF\u2000",scoreOnly:true,score:22})});
+  assert.equal(nbsp.response.status,201);
+  const nbspMeta=await request(`/api/results/${nbsp.body.id}?view=meta`);
+  assert.equal(nbspMeta.body.has_output,false,"JS Unicode whitespace alone must have has_output=false");
+
+  const rw=new DatabaseSync(dbPath);
+  try{
+    // M1: results.output is NULL at rest, result_outputs stores the blob.
+    const inline=rw.prepare("SELECT output FROM results WHERE id=?").get(u.body.id);
+    const ext=rw.prepare("SELECT output FROM result_outputs WHERE result_id=?").get(u.body.id);
+    assert.equal(inline.output,null,"results.output must be cleared to NULL after insert");
+    assert.equal(ext.output,"<html>r9</html>");
+
+    // B6: updating output to identical value does NOT bump output_version; updating to different text DOES bump output_version.
+    const beforeOutVer=rw.prepare("SELECT output_version,meta_version FROM result_index WHERE id=?").get(em.body.id);
+    rw.prepare("UPDATE results SET output=? WHERE id=?").run(emojiOut,em.body.id);
+    const afterSame=rw.prepare("SELECT output_version,meta_version FROM result_index WHERE id=?").get(em.body.id);
+    assert.equal(afterSame.output_version,beforeOutVer.output_version,"identical output rewrite must not bump output_version");
+    rw.prepare("UPDATE results SET output=? WHERE id=?").run("replacement 😀",em.body.id);
+    const afterDiff=rw.prepare("SELECT output_version,meta_version,output_length FROM result_index WHERE id=?").get(em.body.id);
+    assert.equal(afterDiff.output_version,beforeOutVer.output_version+1,"changed output must bump output_version");
+    assert.equal(afterDiff.output_length,13);
+    assert.equal(rw.prepare("SELECT output FROM results WHERE id=?").get(em.body.id).output,null);
+    assert.equal(rw.prepare("SELECT output FROM result_outputs WHERE result_id=?").get(em.body.id).output,"replacement 😀");
+
+    // B2: delete + re-insert with the EXACT same id and created timestamp must bump row_gen and reject old expectedRowGen with 409.
+    const oldRow=rw.prepare("SELECT r.*, COALESCE(r.output,ro.output,'') AS out_txt, ri.row_gen FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id LEFT JOIN result_index ri ON ri.id=r.id WHERE r.id=?").get(u.body.id);
+    rw.prepare("DELETE FROM results WHERE id=?").run(u.body.id);
+    assert.equal(rw.prepare("SELECT * FROM result_outputs WHERE result_id=?").get(u.body.id),undefined);
+    rw.prepare("INSERT INTO results(id,model,test,test_id,type,output,date,created,model_id,status,score,scored,notes,benchmark_version,source,rubric_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(oldRow.id,oldRow.model,oldRow.test,oldRow.test_id,oldRow.type,"<html>reused</html>",oldRow.date,oldRow.created,oldRow.model_id,"complete","12",1,"new note",oldRow.benchmark_version,"manual","{}");
+    const newIdx=rw.prepare("SELECT row_gen,meta_version,output_version FROM result_index WHERE id=?").get(oldRow.id);
+    assert.ok(newIdx.row_gen>oldRow.row_gen,`reused id must get higher row_gen (${newIdx.row_gen} > ${oldRow.row_gen})`);
+    assert.equal(newIdx.meta_version,1);
+    assert.equal(newIdx.output_version,1);
+
+    // Stale PATCH using old row_gen gets 409 and never mutates the replacement row.
+    const conflict=await request(`/api/results/${oldRow.id}?view=score`,{method:"PATCH",body:JSON.stringify({score:88,expectedRowGen:oldRow.row_gen})});
+    assert.equal(conflict.response.status,409);
+    assert.match(conflict.body.error,/deleted and replaced/i);
+    const checkReplacement=await request(`/api/results/${oldRow.id}?view=meta`);
+    assert.equal(checkReplacement.body.score,"12");
+    assert.equal(checkReplacement.body.notes,"new note");
+
+    // Current row_gen PATCH succeeds.
+    const okPatch=await request(`/api/results/${oldRow.id}?view=score`,{method:"PATCH",body:JSON.stringify({score:76,expectedRowGen:newIdx.row_gen})});
+    assert.equal(okPatch.response.status,200);
+    assert.equal(okPatch.body.score,"76");
+  }finally{
+    rw.close();
+  }
+
+  // M6: /api/tools exposes versionsPending boolean and detectTools background mode never duplicates probes.
+  const toolsResp=await request("/api/tools");
+  assert.equal(toolsResp.response.status,200);
+  assert.equal(typeof toolsResp.body.versionsPending,"boolean");
+  const { detectTools } = await import("../tool-discovery.mjs");
+  const bg=await detectTools({ refresh:true, versions:"background" });
+  assert.equal(typeof bg.versionsPending,"boolean");
+  assert.equal(typeof bg.blender?.available,"boolean");
+
+  // M5: slop-guard flags alias-qualified/joined full-result-list scans and allows single-row PK + LIMIT 1.
+  const { execFileSync } = await import("node:child_process");
+  const sgDir=fs.mkdtempSync(path.join(os.tmpdir(),"pg-sg-r9-"));
+  try{
+    execFileSync("git",["init","-q"],{cwd:sgDir});
+    execFileSync("git",["config","user.email","test@example.com"],{cwd:sgDir});
+    execFileSync("git",["config","user.name","Test"],{cwd:sgDir});
+    fs.writeFileSync(path.join(sgDir,"server.mjs"),"export const ok=1;\n");
+    execFileSync("git",["add","server.mjs"],{cwd:sgDir});
+    execFileSync("git",["commit","-qm","init"],{cwd:sgDir});
+    fs.writeFileSync(path.join(sgDir,"server.mjs"),[
+      'const bad1 = db.prepare("SELECT r.* FROM results r ORDER BY r.created DESC").all();',
+      'const bad2 = db.prepare("SELECT DISTINCT * FROM results").all();',
+      'const bad3 = db.prepare(`SELECT r.*, ro.output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE ro.output IS NOT NULL`).all();',
+      'const ok1 = db.prepare("SELECT r.*, COALESCE(r.output, ro.output, \'\') AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(1);',
+      'const ok2 = db.prepare("SELECT * FROM results WHERE id=?").get(1);',
+      'const ok3 = db.prepare("SELECT * FROM results LIMIT 1").get();'
+    ].join("\n")+"\n");
+    const sgPath=path.resolve(process.cwd(),"scripts/slop-guard.mjs");
+    let sgOut="";
+    try{
+      execFileSync(process.execPath,[sgPath,"--full"],{cwd:sgDir,encoding:"utf8"});
+      assert.fail("slop-guard should have flagged bad1/bad2/bad3");
+    }catch(err){
+      sgOut=String(err.stdout||"")+String(err.stderr||"");
+    }
+    const matches=sgOut.match(/\[ERROR\] full-result-list/g)||[];
+    assert.equal(matches.length,3,`expected exactly 3 full-result-list flags, got ${matches.length}:\n${sgOut}`);
+  }finally{
+    fs.rmSync(sgDir,{recursive:true,force:true});
+  }
+});
+
+test("Round 9: supabase-sync push/pull interoperates with result_outputs externalization without double-bumping sync_clock", async () => {
+  const { initSupabaseSync } = await import("../supabase-sync.mjs");
+  const syncRoot=fs.mkdtempSync(path.join(os.tmpdir(),"pg-sync-r9-"));
+  const syncDbPath=path.join(syncRoot,"sync.db");
+  const sdb=new DatabaseSync(syncDbPath);
+  const prevUrl=process.env.PG_SUPABASE_URL, prevKey=process.env.PG_SUPABASE_KEY, prevDis=process.env.PG_SUPABASE_SYNC;
+  try{
+    fs.writeFileSync(path.join(syncRoot,".env.local"),"PG_SUPABASE_URL=https://mock-r9.supabase.co\nPG_SUPABASE_KEY=test-role-key\n",{mode:0o600});
+    fs.chmodSync(path.join(syncRoot,".env.local"),0o600);
+    process.env.PG_SUPABASE_URL="https://mock-r9.supabase.co";
+    process.env.PG_SUPABASE_KEY="test-role-key";
+    process.env.PG_SUPABASE_SYNC="1";
+    // Mirror production results + result_index + result_outputs schema from dbPath.
+    const src=new DatabaseSync(dbPath,{readOnly:true});
+    try{
+      const tables=src.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name IN ('models','results','result_index','result_index_seq','result_outputs','studio_meta') AND sql IS NOT NULL").all();
+      for(const t of tables) sdb.exec(t.sql);
+      sdb.exec("INSERT OR IGNORE INTO result_index_seq(k,next_gen) VALUES(1,0)");
+      const triggers=src.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'pg_result_index_%'").all();
+      for(const t of triggers) sdb.exec(t.sql);
+    }finally{
+      src.close();
+    }
+
+    const pushedPayloads=[];
+    let remoteRows=[];
+    const mockFetch=async (url, opts={}) => {
+      const u=new URL(String(url));
+      const method=(opts.method||"GET").toUpperCase();
+      if(method==="POST" && u.pathname.endsWith("/mpg_rows")){
+        const items=JSON.parse(opts.body||"[]");
+        pushedPayloads.push(...items);
+        return new Response("[]",{status:200,headers:{"content-type":"application/json"}});
+      }
+      if(method==="GET" && u.pathname.endsWith("/mpg_rows")){
+        const storeFilter=u.searchParams.get("store")||"";
+        const store=storeFilter.replace(/^eq\./,"");
+        const list=store ? remoteRows.filter(r=>r.store===store) : remoteRows;
+        return new Response(JSON.stringify(list),{status:200,headers:{"content-type":"application/json"}});
+      }
+      return new Response("[]",{status:200,headers:{"content-type":"application/json"}});
+    };
+
+    const sync=await initSupabaseSync({ db:sdb, rootDir:syncRoot, instanceId:"r9-test", host:"r9-host", enabled:true, fetchImpl:mockFetch });
+    assert.equal(sync.enabled,true);
+
+    // Insert a result with HTML output -> triggers externalize it and mark sync_dirty ONCE.
+    sdb.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,color,source,created) VALUES(1,'m/r9','R9 Sync','manual','#ff6b35','manual',1000)").run();
+    const beforeIns=Date.now();
+    sdb.prepare("INSERT INTO results(id,model,test,test_id,type,output,date,created,model_id,status,score,scored,notes,benchmark_version,source,rubric_json) VALUES(10,'R9 Sync','Gorilla','gorilla-turtle','html','<html>BIG_SYNC_HTML</html>','2026-12-29',2000,1,'complete','80',1,'hi','v3.0','manual','{}')").run();
+    const afterIns=Date.now();
+    const clkAfterIns=sdb.prepare("SELECT mtime FROM sync_clock WHERE store='results' AND id='10'").get();
+    assert.ok(clkAfterIns,"sync_clock recorded on insert");
+    assert.ok(clkAfterIns.mtime>=beforeIns-5 && clkAfterIns.mtime<=afterIns+50,"pg_sync_results_au must not spuriously re-bump sync_clock on internal output NULL clear");
+    assert.equal(sdb.prepare("SELECT output FROM results WHERE id=10").get().output,null);
+    assert.equal(sdb.prepare("SELECT output FROM result_outputs WHERE result_id=10").get().output,"<html>BIG_SYNC_HTML</html>");
+
+    // Push must include full externalized HTML (not null!).
+    await sync.push();
+    const pushedResult=pushedPayloads.find(p=>p.store==="results" && p.id==="10");
+    assert.ok(pushedResult,"result 10 pushed");
+    assert.equal(pushedResult.data.output,"<html>BIG_SYNC_HTML</html>","pushed data must contain full externalized HTML");
+
+    // Pull a remote update changing ONLY score (same HTML) -> output_version must NOT bump; then pull new HTML -> output_version DOES bump!
+    const verBefore=sdb.prepare("SELECT row_gen,meta_version,output_version FROM result_index WHERE id=10").get();
+    const t1=new Date(Date.now()+60_000).toISOString();
+    remoteRows=[{
+      store:"results", id:"10", updated_at:t1, synced_at:t1,
+      data:{ ...pushedResult.data, score:"95", output:"<html>BIG_SYNC_HTML</html>" }
+    }];
+    await sync.pull();
+    const verAfterScore=sdb.prepare("SELECT row_gen,meta_version,output_version,score FROM result_index WHERE id=10").get();
+    assert.equal(verAfterScore.score,"95");
+    assert.equal(verAfterScore.output_version,verBefore.output_version,"remote score-only update with identical HTML must not bump output_version");
+    assert.equal(sdb.prepare("SELECT output FROM results WHERE id=10").get().output,null);
+
+    const t2=new Date(Date.now()+120_000).toISOString();
+    remoteRows=[{
+      store:"results", id:"10", updated_at:t2, synced_at:t2,
+      data:{ ...pushedResult.data, score:"95", output:"<html>REMOTE_NEW_HTML</html>" }
+    }];
+    await sync.pull();
+    const verAfterHtml=sdb.prepare("SELECT output_version FROM result_index WHERE id=10").get();
+    assert.equal(verAfterHtml.output_version,verBefore.output_version+1,"remote HTML change must bump output_version");
+    assert.equal(sdb.prepare("SELECT output FROM result_outputs WHERE result_id=10").get().output,"<html>REMOTE_NEW_HTML</html>");
+    assert.equal(sdb.prepare("SELECT output FROM results WHERE id=10").get().output,null);
+  }finally{
+    sdb.close();
+    if(prevUrl===undefined) delete process.env.PG_SUPABASE_URL; else process.env.PG_SUPABASE_URL=prevUrl;
+    if(prevKey===undefined) delete process.env.PG_SUPABASE_KEY; else process.env.PG_SUPABASE_KEY=prevKey;
+    if(prevDis===undefined) delete process.env.PG_SUPABASE_SYNC; else process.env.PG_SUPABASE_SYNC=prevDis;
+    fs.rmSync(syncRoot,{recursive:true,force:true});
   }
 });
 

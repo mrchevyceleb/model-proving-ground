@@ -485,32 +485,28 @@ export function detectTools({ refresh = false, rootDir = __dirname, versions = "
     cachedEntry = { key, at: now, data, versionsReady: false, probed: null };
   }
   const base = cachedEntry.data;
-  // Runners need synchronous discovery. HTTP callers share parallel probes,
-  // while health only needs availability and any versions already known.
-  if (versions === "async") {
-    if (!cachedEntry.versionsReady && !cachedEntry.probed) {
-      const pending = [];
-      for (const [name, tool] of Object.entries(base)) {
-        if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
-        pending.push(probeVersion(tool, name, true).then(value => { if (tool.version == null) tool.version = value; }));
-      }
-      const entry = cachedEntry;
-      entry.probed = Promise.all(pending).then(() => { entry.versionsReady = true; });
+  const startAsyncVersionProbes = (entry) => {
+    if (entry.versionsReady || entry.probed) return;
+    const pending = [];
+    for (const [name, tool] of Object.entries(entry.data)) {
+      if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
+      pending.push(probeVersion(tool, name, true).then(value => { if (tool.version == null) tool.version = value; }).catch(() => {}));
     }
-  } else if (versions && !cachedEntry.versionsReady) {
-    let allResolved = true;
+    entry.probed = Promise.all(pending).then(() => { entry.versionsReady = true; });
+  };
+  // Runners need synchronous discovery. HTTP tool readiness returns immediately
+  // while version probes run in the background ("background"), and callers that
+  // require version strings await the shared probe ("async").
+  if (versions === "async" || versions === "background") {
+    startAsyncVersionProbes(cachedEntry);
+  } else if (versions && !cachedEntry.versionsReady && !cachedEntry.probed) {
     for (const [name, tool] of Object.entries(base)) {
       if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
       const value = probeVersion(tool, name, false);
       if (value != null) tool.version = value;
-      else allResolved = false;
     }
-    if (!cachedEntry.probed) {
-      cachedEntry.versionsReady = true;
-      cachedEntry.probed = Promise.resolve();
-    } else if (allResolved) {
-      cachedEntry.versionsReady = true;
-    }
+    cachedEntry.versionsReady = true;
+    cachedEntry.probed = Promise.resolve();
   }
 
   // Always compute secret-presence boolean and cybersec module probe live (zero-cost checks).
@@ -526,13 +522,14 @@ export function detectTools({ refresh = false, rootDir = __dirname, versions = "
     reason: cybersecRaw.reason || null
   };
 
+  const entry = cachedEntry;
   const buildResult = () => {
     const cloned = {};
     for (const [k, v] of Object.entries(base)) cloned[k] = v && typeof v === "object" ? { ...v } : v;
-    return { ...cloned, elevenlabsConfigured, cybersec };
+    return { ...cloned, elevenlabsConfigured, cybersec, versionsPending: !entry.versionsReady };
   };
   return versions === "async"
-    ? (cachedEntry.probed ? cachedEntry.probed.then(buildResult) : Promise.resolve(buildResult()))
+    ? (entry.probed ? entry.probed.then(buildResult) : Promise.resolve(buildResult()))
     : buildResult();
 }
 

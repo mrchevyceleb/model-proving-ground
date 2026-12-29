@@ -163,8 +163,19 @@ function installSyncSchema(db, activeStores){
     // Monotonic logical clock: a write never produces a version <= the row's last
     // known version, so a behind-clock machine's edit still beats the remote copy.
     const bump = `MAX(COALESCE((SELECT mtime FROM sync_clock WHERE store='${store}' AND id=CAST(NEW.id AS TEXT)), 0) + 1, ${SQL_NOW_MS})`;
+    // Output externalization clears inline results.output to NULL inside an AFTER INSERT/UPDATE
+    // trigger after moving the text to result_outputs; skip re-bumping sync_clock/dirty for that
+    // internal clear when every other column is unchanged.
+    let auGuard = silent;
+    if(store === "results"){
+      const nonOutCols = db.prepare(`PRAGMA table_info("results")`).all().map(r => r.name).filter(c => c !== "output");
+      if(nonOutCols.length){
+        const sameMeta = nonOutCols.map(c => `NEW.${quoteIdent(c)} IS OLD.${quoteIdent(c)}`).join(" AND ");
+        auGuard = `(${silent}) AND NOT (NEW."output" IS NULL AND OLD."output" IS NOT NULL AND ${sameMeta})`;
+      }
+    }
     db.exec(`CREATE TRIGGER pg_sync_${store}_ai AFTER INSERT ON ${T} WHEN ${silent} BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('${store}', CAST(NEW.id AS TEXT), ${bump}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('${store}', CAST(NEW.id AS TEXT)); DELETE FROM sync_tombstone WHERE store='${store}' AND id=CAST(NEW.id AS TEXT); END`);
-    db.exec(`CREATE TRIGGER pg_sync_${store}_au AFTER UPDATE ON ${T} WHEN ${silent} BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('${store}', CAST(NEW.id AS TEXT), ${bump}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('${store}', CAST(NEW.id AS TEXT)); END`);
+    db.exec(`CREATE TRIGGER pg_sync_${store}_au AFTER UPDATE ON ${T} WHEN ${auGuard} BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('${store}', CAST(NEW.id AS TEXT), ${bump}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('${store}', CAST(NEW.id AS TEXT)); END`);
     db.exec(`CREATE TRIGGER pg_sync_${store}_ad AFTER DELETE ON ${T} WHEN ${silent} BEGIN INSERT OR REPLACE INTO sync_tombstone(store,id,deleted_at) VALUES('${store}', CAST(OLD.id AS TEXT), ${SQL_NOW_MS}); DELETE FROM sync_clock WHERE store='${store}' AND id=CAST(OLD.id AS TEXT); DELETE FROM sync_dirty WHERE store='${store}' AND id=CAST(OLD.id AS TEXT); END`);
   }
 }
@@ -194,6 +205,19 @@ export async function initSupabaseSync({
   const tableCols = {};
   for(const store of STORES){
     tableCols[store] = new Set(db.prepare(`PRAGMA table_info(${quoteIdent(store)})`).all().map(r => r.name));
+  }
+  const useResultOutputs = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_outputs'").get());
+  function selectStoreRow(store, id){
+    if(store === "results" && useResultOutputs){
+      return db.prepare("SELECT r.*, COALESCE(r.output, ro.output, '') AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(id);
+    }
+    return db.prepare(`SELECT * FROM ${quoteIdent(store)} WHERE id=?`).get(id);
+  }
+  function selectStoreRows(store){
+    if(store === "results" && useResultOutputs){
+      return db.prepare("SELECT r.*, COALESCE(r.output, ro.output, '') AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id").all(); // slop-guard: allow-full-result-list
+    }
+    return db.prepare(`SELECT * FROM ${quoteIdent(store)}`).all();
   }
 
   const headers = {
@@ -420,7 +444,10 @@ export async function initSupabaseSync({
       ? ` ON CONFLICT(id) DO UPDATE SET ${nonId.map(c => `${quoteIdent(c)}=excluded.${quoteIdent(c)}`).join(",")}`
       : ` ON CONFLICT(id) DO NOTHING`;
     const sql = `INSERT INTO ${quoteIdent(store)} (${cols.map(quoteIdent).join(",")}) VALUES (${cols.map(() => "?").join(",")})${conflict}`;
-    db.prepare(sql).run(...cols.map(c => toSqliteValue(c, data[c])));
+    db.prepare(sql).run(...cols.map(c => {
+      const val = (store === "results" && useResultOutputs && c === "output" && data[c] == null) ? "" : data[c];
+      return toSqliteValue(c, val);
+    }));
   }
 
   // Apply a remote data row under LWW. Returns true if it changed local state.
@@ -651,7 +678,7 @@ export async function initSupabaseSync({
           if(!STORE_SET.has(d.store)) continue;
           const store = d.store;
           const id = String(d.id);
-          const row = db.prepare(`SELECT * FROM ${quoteIdent(store)} WHERE id=?`).get(id);
+          const row = selectStoreRow(store, id);
           const clk = db.prepare("SELECT mtime FROM sync_clock WHERE store=? AND id=?").get(store, id);
           const mtime = Number(clk?.mtime) || 0;
           if(!row){
@@ -681,7 +708,7 @@ export async function initSupabaseSync({
       }else{
         for(const store of STORES){
           const ru = remote[store];
-          for(const row of db.prepare(`SELECT * FROM ${quoteIdent(store)}`).all()){
+          for(const row of selectStoreRows(store)){
             const id = String(row.id);
             const clk = db.prepare("SELECT mtime FROM sync_clock WHERE store=? AND id=?").get(store, id);
             const mtime = Number(clk?.mtime) || 0;

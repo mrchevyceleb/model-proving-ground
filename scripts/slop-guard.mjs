@@ -205,23 +205,50 @@ function extractJsStringLiterals(source) {
 }
 
 function scanSqlFullResultLists(source, file, lines, addedLines) {
-  const startRe = /SELECT\s+(?:[a-z_][a-z0-9_]*\.)?\*\s+FROM\s+results\b/gi;
-  const singleRowWhereRe = /^\s*(?:(?:AS\s+)?[a-z_][a-z0-9_]*\b(?:\s+(?:LEFT|INNER|CROSS)?\s*JOIN\s+[\s\S]*?)?)?\bWHERE\s+(?:(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?id["`[\]]?)\s*=\s*(?:\?|\$[a-z0-9_]+|:[a-z0-9_]+|\d+)\s*(?:\)|$)/i;
+  const selectFromRe = /\bSELECT\s+(?:(?:DISTINCT|ALL)\s+)?([\s\S]{1,400}?)\bFROM\s+(?:(?:["`\[]?[a-z_][a-z0-9_]*["`\]]?\.)?["`\[]?results["`\]]?)\b/gi;
+  const SQL_KW = new Set(["where","order","group","limit","join","left","inner","cross","right","full","natural","outer","on","using","union","except","intersect","having","window","indexed","set","values"]);
   const limitOneRe = /\bLIMIT\s+1(?:\s+OFFSET\s+\d+)?\s*(?:\)|$)/i;
   for (const lit of extractJsStringLiterals(source)) {
-    if (!/SELECT\s+(?:[a-z_][a-z0-9_]*\.)?\*\s+FROM\s+results\b/i.test(lit.value)) continue;
+    if (!/\bSELECT\b[\s\S]*\bFROM\s+(?:(?:["`\[]?[a-z_][a-z0-9_]*["`\]]?\.)?["`\[]?results["`\]]?)\b/i.test(lit.value)) continue;
     const maskedSql = lit.value.replace(/'(?:''|[^'])*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, " ")}'`);
     let offset = 0;
     for (const stmt of maskedSql.split(";")) {
       const stmtStartOffset = offset;
       offset += stmt.length + 1;
-      startRe.lastIndex = 0;
+      selectFromRe.lastIndex = 0;
       let sm;
-      while ((sm = startRe.exec(stmt))) {
-        const rest = stmt.slice(sm.index + sm[0].length, sm.index + sm[0].length + 400);
+      while ((sm = selectFromRe.exec(stmt))) {
+        const selectList = sm[1];
+        if (/\b(?:SELECT|FROM)\b/i.test(selectList)) {
+          // Advance past the outer SELECT so an inner SELECT ... FROM results still gets checked.
+          selectFromRe.lastIndex = sm.index + 6;
+          continue;
+        }
+        const rest = stmt.slice(sm.index + sm[0].length, sm.index + sm[0].length + 500);
         const subCut = rest.match(/\bSELECT\s+/i);
         const body = subCut ? rest.slice(0, subCut.index) : rest;
-        if (singleRowWhereRe.test(body) || limitOneRe.test(body)) continue;
+        const aliasMatch = /^\s*(?:AS\s+)?["`\[]?([a-z_][a-z0-9_]*)["`\]]?\b/i.exec(body);
+        const alias = aliasMatch && !SQL_KW.has(aliasMatch[1].toLowerCase()) ? aliasMatch[1].toLowerCase() : null;
+        const afterAlias = alias ? body.slice(aliasMatch[0].length) : body;
+        const starPattern = alias
+          ? new RegExp(`(?:^|[\\s,])(?:\\*|["\`\\[]?(?:${alias}|results)["\`\\]]?\\.\\*)(?:[\\s,]|$)`, "i")
+          : /(?:^|[\s,])(?:\*|["`\[]?results["`\]]?\.\*)(?:[\s,]|$)/i;
+        if (!starPattern.test(selectList)) continue;
+        const hasJoin = /\bJOIN\b/i.test(afterAlias);
+        const whereIdx = afterAlias.search(/\bWHERE\b/i);
+        let isSingleRowWhere = false;
+        if (whereIdx !== -1) {
+          const whereClause = afterAlias.slice(whereIdx + 5);
+          if (!/\bOR\b/i.test(whereClause)) {
+            const qual = alias ? `(?:${alias}|results)` : "results";
+            const idCol = hasJoin
+              ? `["\`\\[]?${qual}["\`\\]]?\\.["\`\\[]?id["\`\\]]?`
+              : `(?:["\`\\[]?${qual}["\`\\]]?\\.)?["\`\\[]?id["\`\\]]?`;
+            const singleRowRe = new RegExp(`^\\s*${idCol}\\s*=\\s*(?:\\?|\\$[a-z0-9_]+|:[a-z0-9_]+|\\d+)(?:\\s+(?:AND\\b[\\s\\S]*)?)?\\s*(?:\\)|$)`, "i");
+            isSingleRowWhere = singleRowRe.test(whereClause);
+          }
+        }
+        if (isSingleRowWhere || limitOneRe.test(afterAlias)) continue;
         const absStart = stmtStartOffset + sm.index;
         const bodyTrimLen = body.trimEnd().length;
         const absEnd = Math.max(absStart, absStart + sm[0].length + bodyTrimLen - 1);
@@ -255,7 +282,7 @@ function scanFile(file, addedLines = null) {
   if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
   const source = fs.readFileSync(file, "utf8");
   const lines = source.split(/\r?\n/);
-  if (file === "server.mjs") {
+  if (file === "server.mjs" || file === "supabase-sync.mjs") {
     scanSqlFullResultLists(source, file, lines, null);
   }
   lines.forEach((ln, idx) => {
