@@ -139,28 +139,37 @@ function extractJsStringLiterals(source) {
       const quote = ch;
       const startLine = line;
       let val = "";
+      const charLines = [];
+      const push = (str, ln) => { val += str; charLines.push(ln); };
       i++;
       while (i < n) {
         const c = source[i];
         if (c === "\\") {
           const next = source[i + 1] ?? "";
-          if (next === "\n") line++;
-          val += next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next;
+          if (next === "\r" && source[i + 2] === "\n") { line++; i += 3; continue; }
+          if (next === "\n") { line++; i += 2; continue; }
+          if (next) push(next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next, line);
           i += 2;
           continue;
         }
         if (quote === "`" && c === "$" && source[i + 1] === "{") {
+          const exprStartLine = line;
           i += 2;
           let depth = 1;
           while (i < n && depth > 0) {
             const ic = source[i];
-            if (ic === "\n") { line++; val += "\n"; i++; continue; }
+            if (ic === "\n") { line++; i++; continue; }
             if (ic === "'" || ic === '"' || ic === "`") {
               const iq = ic;
               i++;
               while (i < n) {
-                if (source[i] === "\\") { if (source[i + 1] === "\n") { line++; val += "\n"; } i += 2; continue; }
-                if (source[i] === "\n") { line++; val += "\n"; }
+                if (source[i] === "\\") {
+                  if (source[i + 1] === "\r" && source[i + 2] === "\n") { line++; i += 3; continue; }
+                  if (source[i + 1] === "\n") { line++; i += 2; continue; }
+                  i += 2;
+                  continue;
+                }
+                if (source[i] === "\n") line++;
                 if (source[i] === iq) { i++; break; }
                 i++;
               }
@@ -170,15 +179,16 @@ function extractJsStringLiterals(source) {
             else if (ic === "}") depth--;
             i++;
           }
-          val += " ";
+          push(" ", exprStartLine);
           continue;
         }
         if (c === quote) { i++; break; }
+        const curLine = line;
         if (c === "\n") line++;
-        val += c;
+        push(c, curLine);
         i++;
       }
-      out.push({ value: val, startLine, endLine: line });
+      out.push({ value: val, charLines, startLine, endLine: line });
       lastSig = "str";
       continue;
     }
@@ -215,9 +225,10 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
         const tailAfterOrder = body.slice(om.index + om[0].length);
         if (/^\s*LIMIT\s+1\b/i.test(tailAfterOrder)) continue;
         const absStart = stmtStartOffset + sm.index;
-        const absEnd = absStart + sm[0].length + om.index + om[0].length;
-        const startLine = lit.startLine + maskedSql.slice(0, absStart).split("\n").length - 1;
-        const endLine = lit.startLine + maskedSql.slice(0, absEnd).split("\n").length - 1;
+        const bodyTrimLen = body.trimEnd().length;
+        const absEnd = Math.max(absStart, absStart + sm[0].length + bodyTrimLen - 1);
+        const startLine = lit.charLines[absStart] ?? lit.startLine;
+        const endLine = lit.charLines[absEnd] ?? lit.endLine;
         if (addedLines) {
           let touchesAdded = false;
           for (let ln = startLine; ln <= endLine; ln++) {
@@ -225,7 +236,7 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
           }
           if (!touchesAdded) continue;
         }
-        report("full-result-list", file, startLine, lines, lit.value.slice(absStart, absEnd));
+        report("full-result-list", file, startLine, lines, lit.value.slice(absStart, absEnd + 1));
       }
     }
   }
@@ -239,7 +250,7 @@ function scanFile(file, addedLines = null) {
   const source = fs.readFileSync(file, "utf8");
   const lines = source.split(/\r?\n/);
   if (file === "server.mjs") {
-    scanSqlFullResultLists(source, file, lines, addedLines);
+    scanSqlFullResultLists(source, file, lines, null);
   }
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;

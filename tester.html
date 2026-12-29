@@ -1191,7 +1191,7 @@ body.presenting .studio-v3-zone{display:none!important}
     <div class="manual-result-body">
       <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Score</span><b><span id="scoreOverrideValue">0</span>/100</b></div><input class="quality-range" id="scoreOverrideScore" type="range" min="0" max="100" step="1" value="0"></div>
       <div class="score-total"><span>Score</span><b id="scoreOverrideTotal">0</b></div>
-      <label class="manual-field"><span>Notes (optional)</span><textarea id="scoreOverrideNotes" placeholder="Where this score came from. Another harness, a manual grade, or a rescue run." rows="3"></textarea></label>
+      <label class="manual-field"><span>Notes (optional)</span><textarea id="scoreOverrideNotes" maxlength="4000" placeholder="Where this score came from. Another harness, a manual grade, or a rescue run." rows="3"></textarea></label>
       <button class="primary-btn" id="scoreOverrideSave">Save score</button>
     </div>
   </div>
@@ -3521,10 +3521,10 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
   const rowClasses=[tiedWithPrev||tiedWithNext?"leader-tied":"",stats.finalScore!=null&&rankNum===1?"rank-1":""].filter(Boolean).join(" ");
   return`<tr data-leader-model="${model.id}"${rowClasses?` class="${rowClasses}"`:""}><td class="leader-rank"><span class="rank-badge${podiumClass}">${String(rankNum).padStart(2,"0")}</span></td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">Local</span>`:model.source==="manual"?`<span class="source-badge manual">Manual</span>`:""}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same average as neighbor · lower cost ranks above">Tie · cost</span>`:""}</b><span class="leader-sub">${escapeHtml(model.openrouter_id)} · ${escapeHtml(thinkLabel)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=currentTestResult(model.id,test),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td class="leader-cov">${stats.scored.length}/${state.config.tests.length} ${stats.official?"full":"partial"}${stats.finalScore!=null&&stats.flatAverage!=null&&stats.flatAverage!==stats.finalScore?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.finalScore==null?"pending":""}" title="${totalTitle}">${stats.finalScore??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
 }
-let inspectorLoadSeq=0,inspectorLoading=false,activeScorePanelSync=null;
-const savingResultIds=new Map();
+let inspectorLoadSeq=0,inspectorLoading=false;
+const savingResultPromises=new Map();
 const normalizeNotes=v=>String(v??"").replace(/\r\n?/g,"\n");
-function isResultSaving(id){return id!=null&&(savingResultIds.get(id)||0)>0}
+function isResultSaving(id){return id!=null&&savingResultPromises.has(id)}
 function syncInspectorControls(){
   const save=$("saveScore"),range=$("scoreRange"),notes=$("scoreNotes");
   const saving=isResultSaving(state.inspectorId);
@@ -3542,8 +3542,13 @@ async function openResultInspector(result,tab){
   const displayedId=state.inspectorResult?.id??null;
   inspectorLoading=true;
   if(displayedId!=null)syncInspectorControls();
-  let snap=resultsSnapVersion();
   try{
+    while(savingResultPromises.has(result.id)){
+      const inflight=savingResultPromises.get(result.id);
+      await inflight.catch(()=>{});
+      if(seq!==inspectorLoadSeq)return;
+    }
+    let snap=resultsSnapVersion();
     let detail;
     if(canPlayHtmlArtifact(result,test)||hasVideo(result,test)){
       detail=await api(`/api/results/${result.id}?view=meta`);
@@ -3604,7 +3609,7 @@ async function openScoreOverride(modelId,testId){
   if(!test||!model){toast("Pick a model and a test first");return}
   const existing=currentTestResult(modelId,test);
   const baseScore=Number.isFinite(Number(existing?.score))?Number(existing.score):0;
-  const notes=existing?.notes||"";
+  const notes=normalizeNotes(existing?.notes||"");
   const status=existing?statusLabel(existing)[0]:"not run";
   $("scoreOverrideTitle").textContent=test.name+" · "+model.display_name+" ("+batteryShortLabel()+")";
   $("scoreOverrideHint").textContent=existing
@@ -3622,21 +3627,43 @@ async function openScoreOverride(modelId,testId){
   paint();
   $("scoreOverrideSave").onclick=async()=>{
     const btn=$("scoreOverrideSave");
-    if(btn.dataset.busy)return;
+    if(btn.dataset.busy||(existing&&isResultSaving(existing.id)))return;
     btn.dataset.busy="1";btn.disabled=true;
+    let finishTrack=null,trackPromise=null;
+    if(existing){
+      trackPromise=new Promise(r=>{finishTrack=r});
+      savingResultPromises.set(existing.id,trackPromise);
+    }
     const score=Math.max(0,Math.min(100,Number($("scoreOverrideScore").value)||0));
-    const note=$("scoreOverrideNotes").value;
+    const note=normalizeNotes($("scoreOverrideNotes").value);
     try{
+      let snapAtSave=resultsSnapVersion();
       const patchPayload={score,rubric:{scoreOverride:true}};
       if(note!==notes)patchPayload.notes=note;
       const saved=existing
         ?await api("/api/results/"+existing.id+"?view=score",{method:"PATCH",body:JSON.stringify(patchPayload)})
         :await api("/api/results",{method:"POST",body:JSON.stringify({modelId,testId,benchmarkVersion:activeBatteryVersion(),output:"",scoreOnly:true,autoScore:false,score,notes:note})});
-      applySavedResult(saved);
+      let finalSaved=saved;
+      if(existing&&resultMatchesActiveBattery(saved)){
+        for(let tries=0;resultsSnapVersion()!==snapAtSave&&tries<5;tries++){
+          snapAtSave=resultsSnapVersion();
+          try{
+            const freshMeta=await api(`/api/results/${existing.id}?view=meta`);
+            finalSaved={...finalSaved,...freshMeta};
+          }catch{break}
+        }
+      }
+      if(!existing||resultsSnapVersion()===snapAtSave)applySavedResult(finalSaved);
+      else detailCache.delete(finalSaved.id);
       closeModal("scoreOverrideModal");
       toast("Score override saved");
     }catch(error){toast(error.message)}
-    finally{btn.dataset.busy="";btn.disabled=false;}
+    finally{
+      if(existing&&savingResultPromises.get(existing.id)===trackPromise)savingResultPromises.delete(existing.id);
+      if(finishTrack)finishTrack();
+      btn.dataset.busy="";btn.disabled=false;
+      syncInspectorControls();
+    }
   };
   openModal("scoreOverrideModal");
 }
@@ -4075,47 +4102,66 @@ function renderScorePanel(result,test){
     $("scoreMetaValue").textContent=score+"/100";
     return{score};
   };
+  const scoreRangeEl=$("scoreRange");
   const scoreNotesEl=$("scoreNotes");
   scoreNotesEl.value=normalizeNotes(result.notes||"");
   let lastSavedNotes=normalizeNotes(scoreNotesEl.value);
-  activeScorePanelSync=(targetId,persistedNotes)=>{
-    if(targetId!==result.id||!scoreNotesEl.isConnected)return;
-    if(normalizeNotes(scoreNotesEl.value)===lastSavedNotes&&persistedNotes!==lastSavedNotes){
-      scoreNotesEl.value=persistedNotes;
-    }
-    lastSavedNotes=persistedNotes;
-  };
   recalc();
   syncInspectorControls();
-  $("scoreRange").addEventListener("input",recalc);
+  scoreRangeEl.addEventListener("input",recalc);
   $("saveScore").addEventListener("click",async ()=>{
     if(inspectorLoading||state.inspectorId!==result.id||isResultSaving(result.id))return;
-    savingResultIds.set(result.id,(savingResultIds.get(result.id)||0)+1);
+    let finishTrack;
+    const trackPromise=new Promise(r=>{finishTrack=r});
+    savingResultPromises.set(result.id,trackPromise);
     syncInspectorControls();
     try{
+      let snapAtSave=resultsSnapVersion();
       const notesEl=scoreNotesEl;
+      const rangeEl=scoreRangeEl;
       const currentNotes=normalizeNotes(notesEl.value);
       const patchBody={...recalc()};
+      const submittedScore=patchBody.score;
       const sentNotes=currentNotes!==lastSavedNotes;
       if(sentNotes)patchBody.notes=currentNotes;
       const updated=await api(`/api/results/${result.id}?view=score`,{method:"PATCH",body:JSON.stringify(patchBody)});
-      const persistedNotes=normalizeNotes(updated.notes??(sentNotes?currentNotes:lastSavedNotes));
+      let finalResult=updated;
+      if(resultMatchesActiveBattery(updated)){
+        for(let tries=0;resultsSnapVersion()!==snapAtSave&&tries<5;tries++){
+          snapAtSave=resultsSnapVersion();
+          try{
+            const freshMeta=await api(`/api/results/${result.id}?view=meta`);
+            finalResult={...finalResult,...freshMeta};
+          }catch{break}
+        }
+      }
+      if(resultsSnapVersion()===snapAtSave){
+        applySavedResult(finalResult);
+      }else{
+        detailCache.delete(finalResult.id);
+        const currentRow=state.results.find(r=>r.id===finalResult.id);
+        if(currentRow)finalResult={...finalResult,score:currentRow.score,scored:currentRow.scored,notes:currentRow.notes};
+      }
+      const persistedNotes=normalizeNotes(finalResult.notes??(sentNotes?currentNotes:lastSavedNotes));
       if(notesEl.isConnected){
         if(normalizeNotes(notesEl.value)===currentNotes&&persistedNotes!==currentNotes){
           notesEl.value=persistedNotes;
         }
         lastSavedNotes=persistedNotes;
-      }else if(state.inspectorId===result.id&&typeof activeScorePanelSync==="function"){
-        activeScorePanelSync(result.id,persistedNotes);
       }
-      applySavedResult(updated);
+      if(rangeEl.isConnected){
+        const persistedScore=Number(finalResult.score);
+        if(Number.isFinite(persistedScore)&&Number(rangeEl.value)===submittedScore&&persistedScore!==submittedScore){
+          rangeEl.value=String(persistedScore);
+          recalc();
+        }
+      }
       if(state.inspectorId===result.id)renderInspectorHead();
       toast("Score saved");
     }catch(error){toast(error.message)}
     finally{
-      const remaining=(savingResultIds.get(result.id)||1)-1;
-      if(remaining<=0)savingResultIds.delete(result.id);
-      else savingResultIds.set(result.id,remaining);
+      if(savingResultPromises.get(result.id)===trackPromise)savingResultPromises.delete(result.id);
+      finishTrack();
       syncInspectorControls();
     }
   });
@@ -4402,7 +4448,7 @@ async function saveManualResult(){
 function openModal(id){$(id).classList.add("open");document.body.style.overflow="hidden"}
 function closeModal(id){
   if(id==="inspectorModal"){
-    inspectorLoadSeq++;inspectorLoading=false;activeScorePanelSync=null;
+    inspectorLoadSeq++;inspectorLoading=false;
     state.inspectorId=null;state.inspectorResult=null;
     $("artifactPanel")?.replaceChildren();
     $("scorePanel")?.replaceChildren();

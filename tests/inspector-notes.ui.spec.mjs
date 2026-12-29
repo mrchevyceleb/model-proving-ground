@@ -219,9 +219,13 @@ test("failed history switch never unlocks an in-flight save", async ({ page }) =
 
 test("cached non-HTML inspector never rolls back refreshed score and recovers from overlapping switch failure", async ({ page }) => {
   const [runOld, runMid, runNew] = textRunIds;
+  await apiJson(`/api/results/${runNew}?view=score`, {
+    method: "PATCH",
+    body: JSON.stringify({ score: 75, notes: "" }),
+  });
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await page.locator("text=Collaboration").first().click();
-  await expect(page.locator("#scoreValue")).toHaveText("91");
+  await expect(page.locator("#scoreValue")).toHaveText("75");
 
   // Close, update newest run to 92 externally WITHOUT clearing detailCache, reopen -> must show 92 (never roll back to 91)
   await page.locator("#inspectorHead [data-close]").click();
