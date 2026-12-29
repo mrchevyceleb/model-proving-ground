@@ -130,15 +130,100 @@ test("repeated inspector saves preserve other clients' notes and allow clearing"
     return `${m.score}|${m.notes}`;
   }).toBe("91|B after 4000");
   await expect(page.locator("#scoreNotes")).toHaveValue("B after 4000");
+
+  // Newline normalization: CRLF and leading-newline persisted notes never trigger spurious note overwrites
+  for (const [label, seedNote, expectedEditorVal, externalNote, nextScore] of [
+    ["CRLF", "first\r\nsecond", "first\nsecond", "B after CRLF", "92"],
+    ["leading-LF", "\nfirst", "\nfirst", "B after leading LF", "93"],
+    ["solo-LF", "\n", "\n", "B after solo LF", "94"],
+  ]) {
+    await page.locator("#inspectorHead [data-close]").click();
+    await apiJson(`/api/results/${htmlResultId}?view=score`, {
+      method: "PATCH",
+      body: JSON.stringify({ score: 85, notes: seedNote }),
+    });
+    await page.locator("text=Gorilla vs Turtle").first().click();
+    await expect(page.locator("#scoreNotes"), label).toHaveValue(expectedEditorVal);
+
+    await apiJson(`/api/results/${htmlResultId}?view=score`, {
+      method: "PATCH",
+      body: JSON.stringify({ score: 86, notes: externalNote }),
+    });
+    await page.locator("#scoreRange").fill(nextScore);
+    await page.locator("#scoreRange").dispatchEvent("input");
+    await page.locator("#saveScore").click();
+    await expect.poll(async () => {
+      const m = await apiJson(`/api/results/${htmlResultId}?view=meta`);
+      return `${m.score}|${m.notes}`;
+    }, { message: label }).toBe(`${nextScore}|${externalNote}`);
+    await expect(page.locator("#scoreNotes"), label).toHaveValue(externalNote);
+  }
+});
+
+test("failed history switch never unlocks an in-flight save", async ({ page }) => {
+  const [runOld, , runNew] = textRunIds;
+  await apiJson(`/api/results/${runNew}?view=score`, {
+    method: "PATCH",
+    body: JSON.stringify({ score: 75, notes: "" }),
+  });
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await page.locator("text=Collaboration").first().click();
+  await expect(page.locator("#scoreValue")).toHaveText("75");
+
+  let releaseSave;
+  let patchCount = 0;
+  const saveGate = new Promise((r) => { releaseSave = r; });
+  await page.route(`**/api/results/${runNew}?view=score`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      patchCount += 1;
+      if (patchCount === 1) {
+        const resp = await route.fetch();
+        const body = await resp.text();
+        await saveGate;
+        await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
+        return;
+      }
+    }
+    await route.continue();
+  });
+  await page.route(`**/api/results/${runOld}*`, async (route) => {
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) });
+  });
+
+  // Start saving "draft" (server persists it, response held)
+  await page.locator("#scoreNotes").fill("draft");
+  await page.locator("#saveScore").click();
+  await expect(page.locator("#saveScore")).toBeDisabled();
+  await expect.poll(() => patchCount).toBe(1);
+
+  // Switch to failing runOld -> must NOT unlock Save while first PATCH is still in flight
+  const sel = page.locator("#inspectorHead [data-run-switch]");
+  await sel.selectOption(String(runOld));
+  await expect(sel).toHaveValue(String(runNew));
+  await expect(page.locator("#saveScore")).toBeDisabled();
+
+  // User clears notes mid-flight, first PATCH settles -> Save re-enables with "" preserved, then Save clears server
+  await page.locator("#scoreNotes").fill("");
+  releaseSave();
+  await expect(page.locator("#saveScore")).toBeEnabled();
+  await expect(page.locator("#scoreNotes")).toHaveValue("");
+
+  await page.locator("#scoreRange").fill("91");
+  await page.locator("#scoreRange").dispatchEvent("input");
+  await page.locator("#saveScore").click();
+  await expect.poll(async () => {
+    const m = await apiJson(`/api/results/${runNew}?view=meta`);
+    return `${m.score}|${m.notes}`;
+  }).toBe("91|");
 });
 
 test("cached non-HTML inspector never rolls back refreshed score and recovers from overlapping switch failure", async ({ page }) => {
   const [runOld, runMid, runNew] = textRunIds;
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await page.locator("text=Collaboration").first().click();
-  await expect(page.locator("#scoreValue")).toHaveText("75");
+  await expect(page.locator("#scoreValue")).toHaveText("91");
 
-  // Close, update newest run to 92 externally WITHOUT clearing detailCache, reopen -> must show 92 (never roll back to 75)
+  // Close, update newest run to 92 externally WITHOUT clearing detailCache, reopen -> must show 92 (never roll back to 91)
   await page.locator("#inspectorHead [data-close]").click();
   await apiJson(`/api/results/${runNew}?view=score`, {
     method: "PATCH",
@@ -172,7 +257,7 @@ test("cached non-HTML inspector never rolls back refreshed score and recovers fr
   await expect(page.locator("#saveScore")).toBeEnabled();
 });
 
-test("in-flight inspector metadata never rolls back a newer list refresh", async ({ page }) => {
+test("in-flight inspector metadata catches pre-started list refreshes and multi-refresh overtakes", async ({ page }) => {
   await apiJson(`/api/results/${htmlResultId}?view=score`, {
     method: "PATCH",
     body: JSON.stringify({ score: 41, notes: "initial 41" }),
@@ -180,35 +265,70 @@ test("in-flight inspector metadata never rolls back a newer list refresh", async
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("41");
 
-  let releaseMeta;
-  let metaCalls = 0;
-  const metaGate = new Promise((r) => { releaseMeta = r; });
+  // Case 1: Refresh starts BEFORE inspector opens, installs 94 WHILE inspector's older meta (41) is in flight
+  let releaseList1, releaseMeta1, releaseMeta2;
+  let listCalls = 0, metaCalls = 0;
+  const listGate1 = new Promise((r) => { releaseList1 = r; });
+  const metaGate1 = new Promise((r) => { releaseMeta1 = r; });
+  const metaGate2 = new Promise((r) => { releaseMeta2 = r; });
+
+  await page.route("**/api/results?version=*", async (route) => {
+    listCalls += 1;
+    if (listCalls === 1) {
+      await listGate1;
+    }
+    await route.continue();
+  });
   await page.route(`**/api/results/${htmlResultId}?view=meta`, async (route) => {
     metaCalls += 1;
     if (metaCalls === 1) {
       const resp = await route.fetch();
       const body = await resp.text();
-      await metaGate;
+      await metaGate1;
+      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
+      return;
+    }
+    if (metaCalls === 2) {
+      const resp = await route.fetch();
+      const body = await resp.text();
+      await metaGate2;
       await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
       return;
     }
     await route.continue();
   });
 
+  // Start refresh BEFORE opening inspector (hold it before hitting server)
+  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await expect.poll(() => listCalls).toBe(1);
+
+  // Open inspector -> meta #1 fetches 41 from server and pauses
   await page.locator("text=Gorilla vs Turtle").first().click();
   await expect.poll(() => metaCalls).toBe(1);
 
-  // External client updates score to 94 and list refreshes BEFORE the first metadata response arrives
+  // External client updates to 94, then pre-started list refresh resolves and installs 94
   await apiJson(`/api/results/${htmlResultId}?view=score`, {
     method: "PATCH",
     body: JSON.stringify({ score: 94, notes: "refreshed 94" }),
   });
-  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  releaseList1();
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
 
-  releaseMeta();
-  await expect(page.locator("#scoreValue")).toHaveText("94");
-  await expect(page.locator("#scoreNotes")).toHaveValue("refreshed 94");
+  // Release meta #1 (41) -> inspector detects resultsInstallSeq changed and starts meta #2 (94)
+  releaseMeta1();
+  await expect.poll(() => metaCalls).toBe(2);
+
+  // Case 2: Second refresh overtakes meta #2 with 97 before meta #2 returns
+  await apiJson(`/api/results/${htmlResultId}?view=score`, {
+    method: "PATCH",
+    body: JSON.stringify({ score: 97, notes: "refreshed 97" }),
+  });
+  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
+
+  releaseMeta2();
+  await expect(page.locator("#scoreValue")).toHaveText("97");
+  await expect(page.locator("#scoreNotes")).toHaveValue("refreshed 97");
   await page.locator("#inspectorHead [data-close]").click();
-  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
 });

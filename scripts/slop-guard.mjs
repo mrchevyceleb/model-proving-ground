@@ -93,6 +93,144 @@ function checkFeatureMap() {
   });
 }
 
+function extractJsStringLiterals(source) {
+  const out = [];
+  const n = source.length;
+  let i = 0;
+  let line = 1;
+  let lastSig = "";
+  const regexPrevChars = new Set(["", "=", "(", ",", "[", "!", "&", "|", "?", ":", ";", "{", "}", "~", "+", "-", "*", "%", "^"]);
+  const isWord = (c) => /[A-Za-z0-9_$]/.test(c);
+  while (i < n) {
+    const ch = source[i];
+    if (ch === "\n") { line++; i++; continue; }
+    if (/\s/.test(ch)) { i++; continue; }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < n && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") line++;
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && (regexPrevChars.has(lastSig) || /^(return|case|throw|in|of|typeof|delete|void|new|else|do)$/.test(lastSig))) {
+      i++;
+      let inClass = false;
+      while (i < n) {
+        const c = source[i];
+        if (c === "\n") { line++; break; }
+        if (c === "\\") { i += 2; continue; }
+        if (c === "[") inClass = true;
+        else if (c === "]") inClass = false;
+        else if (c === "/" && !inClass) { i++; break; }
+        i++;
+      }
+      while (i < n && /[a-z]/i.test(source[i])) i++;
+      lastSig = "regex";
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      const startLine = line;
+      let val = "";
+      i++;
+      while (i < n) {
+        const c = source[i];
+        if (c === "\\") {
+          const next = source[i + 1] ?? "";
+          if (next === "\n") line++;
+          val += next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next;
+          i += 2;
+          continue;
+        }
+        if (quote === "`" && c === "$" && source[i + 1] === "{") {
+          i += 2;
+          let depth = 1;
+          while (i < n && depth > 0) {
+            const ic = source[i];
+            if (ic === "\n") { line++; val += "\n"; i++; continue; }
+            if (ic === "'" || ic === '"' || ic === "`") {
+              const iq = ic;
+              i++;
+              while (i < n) {
+                if (source[i] === "\\") { if (source[i + 1] === "\n") { line++; val += "\n"; } i += 2; continue; }
+                if (source[i] === "\n") { line++; val += "\n"; }
+                if (source[i] === iq) { i++; break; }
+                i++;
+              }
+              continue;
+            }
+            if (ic === "{") depth++;
+            else if (ic === "}") depth--;
+            i++;
+          }
+          val += " ";
+          continue;
+        }
+        if (c === quote) { i++; break; }
+        if (c === "\n") line++;
+        val += c;
+        i++;
+      }
+      out.push({ value: val, startLine, endLine: line });
+      lastSig = "str";
+      continue;
+    }
+    if (isWord(ch)) {
+      let w = "";
+      while (i < n && isWord(source[i])) { w += source[i]; i++; }
+      lastSig = w;
+      continue;
+    }
+    lastSig = ch;
+    i++;
+  }
+  return out;
+}
+
+function scanSqlFullResultLists(source, file, lines, addedLines) {
+  const startRe = /SELECT\s+\*\s+FROM\s+results\b/gi;
+  const orderRe = /ORDER\s+BY\s+(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?created["`[\]]?\s+DESC(?:\s*,\s*(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?id["`[\]]?\s+DESC)?/i;
+  for (const lit of extractJsStringLiterals(source)) {
+    if (!/SELECT\s+\*\s+FROM\s+results\b/i.test(lit.value)) continue;
+    const maskedSql = lit.value.replace(/'(?:''|[^'])*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, " ")}'`);
+    let offset = 0;
+    for (const stmt of maskedSql.split(";")) {
+      const stmtStartOffset = offset;
+      offset += stmt.length + 1;
+      startRe.lastIndex = 0;
+      let sm;
+      while ((sm = startRe.exec(stmt))) {
+        const rest = stmt.slice(sm.index + sm[0].length, sm.index + sm[0].length + 400);
+        const subCut = rest.match(/\bSELECT\s+/i);
+        const body = subCut ? rest.slice(0, subCut.index) : rest;
+        const om = orderRe.exec(body);
+        if (!om) continue;
+        const tailAfterOrder = body.slice(om.index + om[0].length);
+        if (/^\s*LIMIT\s+1\b/i.test(tailAfterOrder)) continue;
+        const absStart = stmtStartOffset + sm.index;
+        const absEnd = absStart + sm[0].length + om.index + om[0].length;
+        const startLine = lit.startLine + maskedSql.slice(0, absStart).split("\n").length - 1;
+        const endLine = lit.startLine + maskedSql.slice(0, absEnd).split("\n").length - 1;
+        if (addedLines) {
+          let touchesAdded = false;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            if (addedLines.has(ln)) { touchesAdded = true; break; }
+          }
+          if (!touchesAdded) continue;
+        }
+        report("full-result-list", file, startLine, lines, lit.value.slice(absStart, absEnd));
+      }
+    }
+  }
+}
+
 function scanFile(file, addedLines = null) {
   if (file === SELF || SKIP_SCAN_RE.test(file) || !fs.existsSync(file)) return;
   if (!CODE_EXT_RE.test(file) && !TEXT_EXT_RE.test(file)) return;
@@ -101,30 +239,7 @@ function scanFile(file, addedLines = null) {
   const source = fs.readFileSync(file, "utf8");
   const lines = source.split(/\r?\n/);
   if (file === "server.mjs") {
-    const stripped = source.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
-    const startRe = /SELECT\s+\*\s+FROM\s+results\b/gi;
-    const orderRe = /ORDER\s+BY\s+(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?created["`[\]]?\s+DESC(?:\s*,\s*(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?id["`[\]]?\s+DESC)?/i;
-    let sm;
-    while ((sm = startRe.exec(stripped))) {
-      const rest = stripped.slice(sm.index + sm[0].length, sm.index + sm[0].length + 400);
-      const cutMatch = rest.match(/[;`]|(?:\bSELECT\s+)/i);
-      const body = cutMatch ? rest.slice(0, cutMatch.index) : rest;
-      const om = orderRe.exec(body);
-      if (!om) continue;
-      const tailAfterOrder = body.slice(om.index + om[0].length);
-      if (/^\s*LIMIT\s+1\b/i.test(tailAfterOrder)) continue;
-      const matchEnd = sm.index + sm[0].length + om.index + om[0].length;
-      const startLine = stripped.slice(0, sm.index).split("\n").length;
-      const endLine = stripped.slice(0, matchEnd).split("\n").length;
-      if (addedLines) {
-        let touchesAdded = false;
-        for (let ln = startLine; ln <= endLine; ln++) {
-          if (addedLines.has(ln)) { touchesAdded = true; break; }
-        }
-        if (!touchesAdded) continue;
-      }
-      report("full-result-list", file, startLine, lines, stripped.slice(sm.index, matchEnd));
-    }
+    scanSqlFullResultLists(source, file, lines, addedLines);
   }
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;

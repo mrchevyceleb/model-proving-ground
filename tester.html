@@ -1498,7 +1498,10 @@ function toast(message){const element=$("toast");element.textContent=message;ele
 function testById(id){const c=state.config||{};return[...(c.tests||[]),...(c.extraTests||[]),...(c.retiredTests||[])].find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
 const runHistory=new Map(),statsByModel=new Map();
+let resultRevision=0,resultsInstallSeq=0;
+function resultsSnapVersion(){return `${resultRevision}:${resultsInstallSeq}`}
 function setResults(rows){
+  resultsInstallSeq++;
   state.results=Array.isArray(rows)?rows:[];
   runHistory.clear();
   statsByModel.clear();
@@ -2726,7 +2729,6 @@ async function cancelJob(id){
   catch(error){toast(error.message)}
 }
 async function refreshModels(){state.models=await api("/api/models");if(!modelById(state.activeModelId))state.activeModelId=state.models[0]?.id||null;state.compareIds=state.compareIds.filter(id=>modelById(id));if(state.tagEditorModelId && !modelById(state.tagEditorModelId)) state.tagEditorModelId=null}
-let resultRevision=0;
 async function refreshResults(){
   const ver=activeBatteryVersion(),revision=++resultRevision;
   const rows=await api(`/api/results?version=${encodeURIComponent(ver)}&limit=5000`);
@@ -3519,12 +3521,16 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
   const rowClasses=[tiedWithPrev||tiedWithNext?"leader-tied":"",stats.finalScore!=null&&rankNum===1?"rank-1":""].filter(Boolean).join(" ");
   return`<tr data-leader-model="${model.id}"${rowClasses?` class="${rowClasses}"`:""}><td class="leader-rank"><span class="rank-badge${podiumClass}">${String(rankNum).padStart(2,"0")}</span></td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">Local</span>`:model.source==="manual"?`<span class="source-badge manual">Manual</span>`:""}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same average as neighbor · lower cost ranks above">Tie · cost</span>`:""}</b><span class="leader-sub">${escapeHtml(model.openrouter_id)} · ${escapeHtml(thinkLabel)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=currentTestResult(model.id,test),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td class="leader-cov">${stats.scored.length}/${state.config.tests.length} ${stats.official?"full":"partial"}${stats.finalScore!=null&&stats.flatAverage!=null&&stats.flatAverage!==stats.finalScore?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.finalScore==null?"pending":""}" title="${totalTitle}">${stats.finalScore??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
 }
-let inspectorLoadSeq=0,inspectorLoading=false;
-function setInspectorPending(pending){
+let inspectorLoadSeq=0,inspectorLoading=false,activeScorePanelSync=null;
+const savingResultIds=new Map();
+const normalizeNotes=v=>String(v??"").replace(/\r\n?/g,"\n");
+function isResultSaving(id){return id!=null&&(savingResultIds.get(id)||0)>0}
+function syncInspectorControls(){
   const save=$("saveScore"),range=$("scoreRange"),notes=$("scoreNotes");
-  if(save)save.disabled=pending;
-  if(range)range.disabled=pending;
-  if(notes)notes.disabled=pending;
+  const saving=isResultSaving(state.inspectorId);
+  if(save)save.disabled=inspectorLoading||saving;
+  if(range)range.disabled=inspectorLoading;
+  if(notes)notes.disabled=inspectorLoading;
 }
 async function openResultInspector(result,tab){
   if(!result){toast("Run this test first");return}
@@ -3535,8 +3541,8 @@ async function openResultInspector(result,tab){
   const seq=++inspectorLoadSeq;
   const displayedId=state.inspectorResult?.id??null;
   inspectorLoading=true;
-  if(displayedId!=null)setInspectorPending(true);
-  let revAtStart=resultRevision;
+  if(displayedId!=null)syncInspectorControls();
+  let snap=resultsSnapVersion();
   try{
     let detail;
     if(canPlayHtmlArtifact(result,test)||hasVideo(result,test)){
@@ -3552,8 +3558,8 @@ async function openResultInspector(result,tab){
       detail=await getResultDetail(result);
     }
     if(seq!==inspectorLoadSeq)return;
-    if(resultRevision!==revAtStart){
-      revAtStart=resultRevision;
+    for(let tries=0;resultsSnapVersion()!==snap&&tries<5;tries++){
+      snap=resultsSnapVersion();
       const newerMeta=await api(`/api/results/${result.id}?view=meta`);
       if(seq!==inspectorLoadSeq)return;
       detail={...detail,...newerMeta};
@@ -3562,9 +3568,14 @@ async function openResultInspector(result,tab){
     inspectorLoading=false;
     state.inspectorId=detail.id;
     const listRow=state.results.find(r=>r.id===detail.id);
-    if(listRow&&resultRevision===revAtStart){
-      const {score,scored,notes,status}=detail;
-      Object.assign(listRow,{score,scored,notes,status});
+    if(listRow){
+      if(resultsSnapVersion()===snap){
+        const {score,scored,notes,status}=detail;
+        Object.assign(listRow,{score,scored,notes,status});
+      }else{
+        const {score,scored,notes,status}=listRow;
+        detail={...detail,score,scored,notes,status};
+      }
     }
     state.collabStep=1;state.collabViewMode="transcript";
     state.inspectorResult=detail;state.inspectorTab=tab||"artifact";
@@ -3575,7 +3586,7 @@ async function openResultInspector(result,tab){
       state.inspectorId=displayedId;
       const runSel=$("inspectorHead")?.querySelector("[data-run-switch]");
       if(runSel&&displayedId!=null)runSel.value=String(displayedId);
-      if(displayedId!=null)setInspectorPending(false);
+      if(displayedId!=null)syncInspectorControls();
     }
     toast(error.message);
   }
@@ -4038,7 +4049,7 @@ function renderScorePanel(result,test){
     ${autoBanner}
     <div class="score-slider-block quality-block" style="margin-top:0;padding-top:0;border-top:0"><div class="quality-head"><span>Score</span><b><span id="scoreValue">${baseScore}</span>/100</b></div><input class="quality-range" id="scoreRange" type="range" min="0" max="100" step="1" value="${baseScore}"></div>
     ${renderQualityBands(test)}
-    <textarea class="notes-input" id="scoreNotes" maxlength="4000" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
+    <textarea class="notes-input" id="scoreNotes" maxlength="4000" placeholder="What worked, what failed, and why this score?"></textarea>
     <div class="score-actions">${(()=>{if(test?.retired)return"";const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">Save score</button></div>
     ${workspaceHtml}
     <div class="result-meta"><div><span>Battery</span><b>${escapeHtml(batteryShortLabel(classifyClientResultBattery(result)==="v2.0"?"v2.0":classifyClientResultBattery(result)==="v3.0"?"v3.0":activeBatteryVersion()))}</b></div><div><span>Score</span><b id="scoreMetaValue">${baseScore}/100</b></div>${autoTotal!=null?`<div><span>Grader</span><b>${autoTotal}/100</b></div>`:""}<div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=result.output_length??String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
@@ -4064,30 +4075,49 @@ function renderScorePanel(result,test){
     $("scoreMetaValue").textContent=score+"/100";
     return{score};
   };
-  let lastSavedNotes=result.notes||"";
+  const scoreNotesEl=$("scoreNotes");
+  scoreNotesEl.value=normalizeNotes(result.notes||"");
+  let lastSavedNotes=normalizeNotes(scoreNotesEl.value);
+  activeScorePanelSync=(targetId,persistedNotes)=>{
+    if(targetId!==result.id||!scoreNotesEl.isConnected)return;
+    if(normalizeNotes(scoreNotesEl.value)===lastSavedNotes&&persistedNotes!==lastSavedNotes){
+      scoreNotesEl.value=persistedNotes;
+    }
+    lastSavedNotes=persistedNotes;
+  };
   recalc();
+  syncInspectorControls();
   $("scoreRange").addEventListener("input",recalc);
-  $("saveScore").addEventListener("click",async event=>{
-    if(inspectorLoading||state.inspectorId!==result.id)return;
-    const button=event.currentTarget;
-    button.disabled=true;
+  $("saveScore").addEventListener("click",async ()=>{
+    if(inspectorLoading||state.inspectorId!==result.id||isResultSaving(result.id))return;
+    savingResultIds.set(result.id,(savingResultIds.get(result.id)||0)+1);
+    syncInspectorControls();
     try{
-      const notesEl=$("scoreNotes");
-      const currentNotes=notesEl.value;
+      const notesEl=scoreNotesEl;
+      const currentNotes=normalizeNotes(notesEl.value);
       const patchBody={...recalc()};
       const sentNotes=currentNotes!==lastSavedNotes;
       if(sentNotes)patchBody.notes=currentNotes;
       const updated=await api(`/api/results/${result.id}?view=score`,{method:"PATCH",body:JSON.stringify(patchBody)});
-      const persistedNotes=updated.notes??(sentNotes?currentNotes:lastSavedNotes);
-      if(notesEl.isConnected&&notesEl.value===currentNotes&&persistedNotes!==currentNotes){
-        notesEl.value=persistedNotes;
+      const persistedNotes=normalizeNotes(updated.notes??(sentNotes?currentNotes:lastSavedNotes));
+      if(notesEl.isConnected){
+        if(normalizeNotes(notesEl.value)===currentNotes&&persistedNotes!==currentNotes){
+          notesEl.value=persistedNotes;
+        }
+        lastSavedNotes=persistedNotes;
+      }else if(state.inspectorId===result.id&&typeof activeScorePanelSync==="function"){
+        activeScorePanelSync(result.id,persistedNotes);
       }
-      lastSavedNotes=persistedNotes;
       applySavedResult(updated);
       if(state.inspectorId===result.id)renderInspectorHead();
       toast("Score saved");
     }catch(error){toast(error.message)}
-    finally{if(!inspectorLoading)button.disabled=false}
+    finally{
+      const remaining=(savingResultIds.get(result.id)||1)-1;
+      if(remaining<=0)savingResultIds.delete(result.id);
+      else savingResultIds.set(result.id,remaining);
+      syncInspectorControls();
+    }
   });
   $("rerunTest")?.addEventListener("click",()=>{
     const rerunModel=modelById(result.model_id);
@@ -4372,7 +4402,7 @@ async function saveManualResult(){
 function openModal(id){$(id).classList.add("open");document.body.style.overflow="hidden"}
 function closeModal(id){
   if(id==="inspectorModal"){
-    inspectorLoadSeq++;inspectorLoading=false;
+    inspectorLoadSeq++;inspectorLoading=false;activeScorePanelSync=null;
     state.inspectorId=null;state.inspectorResult=null;
     $("artifactPanel")?.replaceChildren();
     $("scorePanel")?.replaceChildren();
