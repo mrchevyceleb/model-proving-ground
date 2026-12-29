@@ -551,9 +551,24 @@ test("POST /api/results documents a manual result that flows through scoring",as
   assert.equal(created.body.usage.cost,0.42);
   assert.equal(created.body.duration_ms,38000);
   assert.ok(created.body.has_output);
-  // It appears in the results list and can be scored via the existing rubric endpoint.
-  const listed=await request("/api/results");
-  assert.ok(listed.body.some(row=>row.id===created.body.id&&row.source==="manual"));
+  // A newer V2 override must not consume the V3 limit. Never ship agent traces on the list.
+  const id=created.body.id,db=new DatabaseSync(dbPath);
+  const rubric={battery:"v3.0",agent:{toolsUsed:["write"],trace:"x".repeat(100_000)}};
+  db.prepare("UPDATE results SET rubric_json=? WHERE id=?").run(JSON.stringify(rubric),id);
+  db.prepare("INSERT INTO results(model_id,test_id,created,benchmark_version,rubric_json) VALUES(?,?,?,?,?)")
+    .run(model.body.id,"elden-ring",created.body.created+1,"v3.0",'{"battery":"v2.0"}');
+  db.close();
+  const listed=await request(`/api/results?version=v3.0&modelId=${model.body.id}&testId=elden-ring&limit=1`);
+  assert.deepEqual(listed.body.map(r=>r.id),[id]);
+  assert.ok(listed.body[0].has_output && !("output" in listed.body[0]));
+  assert.deepEqual(listed.body[0].rubric.toolsUsed,["write"]);
+  assert.ok(JSON.stringify(listed.body).length<2000);
+  assert.equal((await request(`/api/results/${id}?view=output`)).body,created.body.output);
+  assert.deepEqual((await request(`/api/results/${id}?view=prompt`)).body,{sent_messages:null});
+  const quick=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:'{"score":0}'});
+  assert.equal(quick.body.score,"0");
+  assert.ok(!("rubric" in quick.body));
+  assert.deepEqual((await request(`/api/results/${id}`)).body.rubric,rubric);
   const scored=await request(`/api/results/${created.body.id}`,{method:"PATCH",body:JSON.stringify({correctness:60,quality:25,rubric:{checked:[0,1,2]}})});
   assert.equal(scored.body.score,"85");
   assert.equal(scored.body.scored,1);

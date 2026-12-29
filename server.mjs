@@ -44,9 +44,18 @@ function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
 const BOOT_SOURCE_HASHES = new Map(BOOT_SOURCES.map(file=>[file,sourceHash(file)]));
+const sourceChecks = new Map();
 function staleSources(){
   // Git checkout/Syncthing may change timestamps without changing the code.
-  return BOOT_SOURCES.filter(file=>sourceHash(file)!==BOOT_SOURCE_HASHES.get(file));
+  return BOOT_SOURCES.filter(file=>{
+    const stat=fs.statSync(path.join(__dirname,file),{throwIfNoEntry:false});
+    if(!stat) return BOOT_SOURCE_HASHES.get(file)!==null;
+    const last=sourceChecks.get(file);
+    if(last?.ctimeMs!==stat.ctimeMs || last.mtimeMs!==stat.mtimeMs){
+      sourceChecks.set(file,{ctimeMs:stat.ctimeMs,mtimeMs:stat.mtimeMs,hash:sourceHash(file)});
+    }
+    return sourceChecks.get(file).hash!==BOOT_SOURCE_HASHES.get(file);
+  });
 }
 const PAUSE_QUEUE = process.env.PG_PAUSE_QUEUE === "1";
 function parseQueueBatteries(raw, fallback){
@@ -287,7 +296,7 @@ function allocateModelId(){
 }
 
 const RESULT_COLUMNS = {
-  test_id:"TEXT", model_id:"INTEGER", status:"TEXT DEFAULT 'complete'",
+  corr:"TEXT", qual:"TEXT", test_id:"TEXT", model_id:"INTEGER", status:"TEXT DEFAULT 'complete'",
   correctness:"INTEGER", quality:"INTEGER", scored:"INTEGER NOT NULL DEFAULT 0",
   duration_ms:"INTEGER", error:"TEXT", finish_reason:"TEXT", usage_json:"TEXT",
   rubric_json:"TEXT", batch_id:"TEXT", started:"INTEGER", completed:"INTEGER",
@@ -340,7 +349,7 @@ function migrateLegacyResults(){
     "Halo clone":"halo","XCOM clone":"xcom","3D-printable model":"print3d",
     "Fake-bug triage":"fake-bug"
   })) aliases.set(name,id);
-  const rows=db.prepare("SELECT * FROM results WHERE model_id IS NULL OR test_id IS NULL").all();
+  const rows=db.prepare("SELECT id,model_id,model,test_id,test,score,corr,qual,created FROM results WHERE model_id IS NULL OR test_id IS NULL").all();
   if(!rows.length) return;
   db.exec("BEGIN IMMEDIATE");
   try{
@@ -373,6 +382,20 @@ function migrateLegacyResults(){
 }
 migrateLegacyResults();
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_test ON results(model_id,test_id,created DESC)");
+// Keep list reads on index pages. Even selecting a column *after* output in the
+// table can walk megabytes of SQLite overflow pages. Writes (including sync)
+// maintain these projections without adding columns to the replicated rows.
+const RESULT_META=`model_id,status,test_id,model,test,score,corr,qual,date,notes,type,
+  correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,
+  started,completed,benchmark_version,source,run_index,run_total,reasoning_level`;
+const LIST_RUBRIC=`CASE WHEN json_valid(rubric_json) THEN json_object(
+  'battery',json_extract(rubric_json,'$.battery'),
+  'toolsUsed',coalesce(json_extract(rubric_json,'$.toolsUsed'),json_extract(rubric_json,'$.agent.toolsUsed')),
+  'hasCybersec',coalesce(json_type(rubric_json,'$.cybersec'),json_type(rubric_json,'$.agent.cybersec'))='object',
+  'hasVideo',json_type(rubric_json,'$.agent.video')='object') END`;
+db.exec(`CREATE INDEX IF NOT EXISTS idx_results_list ON results(
+  created DESC,id DESC,${RESULT_META},length(output),${LIST_RUBRIC})`);
+db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_status ON results(model_id,status)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_test_status ON results(test_id,status)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_job_items_job_position ON job_items(job_id,position)");
@@ -622,17 +645,42 @@ async function terminateProcessTree(child){
 function parseJson(value, fallback=null){ try{ return value ? JSON.parse(value) : fallback; }catch{ return fallback; } }
 function publicResult(row, includeOutput=false){
   if(!row) return null;
-  const result = {
-    ...row,
-    effective_battery: classifyResultVersion(row),
-    has_output: Boolean(row.output),
-    usage: parseJson(row.usage_json, {}),
-    rubric: parseJson(row.rubric_json, null)
-  };
-  delete result.usage_json;
-  delete result.rubric_json;
-  if(!includeOutput) delete result.output;
+  const {output,usage_json,rubric_json,...result}=row;
+  result.rubric=row.rubric??parseJson(rubric_json,null);
+  result.usage=parseJson(usage_json,{});
+  result.effective_battery=classifyResultVersion(result);
+  result.has_output=Boolean(output || result.output_length || row.has_output);
+  if(includeOutput) result.output=output;
   return result;
+}
+function listResults(version,{modelId,testId,limit=Infinity}={}){
+  const filters=[],values=[];
+  if(modelId){ filters.push("model_id=?"); values.push(Number(modelId)); }
+  if(testId){ filters.push("test_id=?"); values.push(testId); }
+  if(version!=="all"){
+    const {tests,extraTests,retiredTests}=getBattery(version);
+    const ids=[...tests,...extraTests,...retiredTests].map(test=>test.id);
+    filters.push(`test_id IN (${ids.map(()=>"?")})`);
+    values.push(...ids);
+    // Only V2 can inherit an older battery. Keep explicit rubric overrides.
+    if(version===V3_VERSION){
+      filters.push(`(instr(benchmark_version,?) OR json_extract(${LIST_RUBRIC},'$.battery')=?)`);
+      values.push(version,version);
+    }
+  }
+  const where=filters.length?"WHERE "+filters.join(" AND "):"";
+  const query=db.prepare(`SELECT id,created,${RESULT_META},length(output) AS output_length,
+    ${LIST_RUBRIC} AS rubric_json FROM results INDEXED BY idx_results_list ${where}
+    ORDER BY created DESC,id DESC`);
+  const rows=[];
+  for(const row of query.iterate(...values)){
+    // Test ids were scoped above. Apply the canonical classification before LIMIT.
+    const result=publicResult(row);
+    if(version!=="all" && result.effective_battery!==version) continue;
+    rows.push(result);
+    if(rows.length>=limit) break;
+  }
+  return rows;
 }
 function resolveQueryVersion(raw, { allowAll = false } = {}){
   const trimmed = String(raw ?? "").trim();
@@ -652,7 +700,7 @@ function isScoredRow(row){
 }
 function rankResultRow(row){
   if(!row) return -1;
-  const hasOutput = Boolean(row.output && String(row.output).trim());
+  const hasOutput = row.has_output;
   if(row.status === "complete") return 300 + (isScoredRow(row) ? 20 : 0) + (hasOutput ? 10 : 0);
   if(row.status === "running" || row.status === "queued") return 200;
   if(isScoredRow(row)) return 320 + (hasOutput ? 10 : 0);
@@ -664,8 +712,7 @@ function buildBatterySummary(version){
   const battery = getBattery(version);
   const batteryTests = getTestsForVersion(version);
   const allModels = db.prepare("SELECT * FROM models WHERE archived=0 ORDER BY sort_order, created, id").all();
-  const allResults = db.prepare("SELECT * FROM results ORDER BY created DESC, id DESC").all();
-  const filteredResults = allResults.filter(row => resultBelongsToBattery(row, version));
+  const filteredResults = listResults(version);
   const byModelTest = new Map();
   for(const row of filteredResults){
     const key = `${Number(row.model_id)}:${row.test_id}`;
@@ -780,7 +827,7 @@ function isPathInside(rootDir, targetPath){
   const rel = path.relative(root, resolved);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
-function readJailedTextFile(rootDir, relCandidates, maxBytes = 5_000_000){
+async function readJailedTextFile(rootDir, relCandidates, maxBytes = 5_000_000){
   if(!fs.existsSync(rootDir)) return null;
   let realRoot;
   try{ realRoot = fs.realpathSync(rootDir); }catch{ return null; }
@@ -793,7 +840,7 @@ function readJailedTextFile(rootDir, relCandidates, maxBytes = 5_000_000){
       if(!isPathInside(realRoot, realTarget)) continue;
       const stat = fs.statSync(realTarget);
       if(!stat.isFile() || stat.size > maxBytes) continue;
-      return fs.readFileSync(realTarget, "utf8");
+      return await fs.promises.readFile(realTarget, "utf8");
     }catch{}
   }
   return null;
@@ -1224,8 +1271,7 @@ function normalizeReasoningLevel(level){
   return VALID_REASONING_LEVELS.has(value)?value:null;
 }
 function hasCompletedBatteryResult(modelId, testId, version){
-  const rows=db.prepare("SELECT * FROM results WHERE model_id=? AND test_id=?").all(Number(modelId), testId);
-  return rows.some(row=>resultBelongsToBattery(row, version) && (row.status==="complete" || row.status==="override" || isScoredRow(row)));
+  return listResults(version,{modelId,testId}).some(row=>row.status==="complete" || row.status==="override" || isScoredRow(row));
 }
 function createPersistedJob(models,tests,reasoningOverride=undefined,version=BENCHMARK_VERSION,{onlyMissing=false}={}){
   const id=randomUUID(),created=Date.now(),items=[];
@@ -1406,9 +1452,8 @@ const ONESHOT_ROOT=path.resolve(process.env.PG_ONESHOT_DIR||path.join(PG_ROOT,"v
 const V3_ONESHOT_ROOT=process.env.PG_ONESHOT_DIR?ONESHOT_ROOT:path.resolve(PG_ROOT,"v3");
 const ONESHOT_SILENT_MS=Math.max(30*60_000,Number(process.env.PG_ONESHOT_SILENT_MS||60*60_000));
 const RENDER_TIMEOUT_MS=Math.max(60_000,Number(process.env.PG_RENDER_TIMEOUT_MS||45*60_000));
-function oneShotDir(resultId){
+function oneShotDir(resultId,version=db.prepare("SELECT benchmark_version FROM results WHERE id=?").get(Number(resultId))?.benchmark_version){
   const id=Number(resultId);
-  const version=db.prepare("SELECT benchmark_version FROM results WHERE id=?").get(id)?.benchmark_version;
   return path.join(String(version||"").startsWith("v3")?V3_ONESHOT_ROOT:ONESHOT_ROOT,`r${id}`);
 }
 const disabledFallbacks=new Set();
@@ -1555,8 +1600,9 @@ async function syncTrailerVideos(){
     for(const row of rows){
       if(shuttingDown)break;
       const video=parseJson(row.rubric_json,{})?.agent?.video;
-      const file=path.join(oneShotDir(row.id),"trailer.mp4");
-      if(!video||video.storage||!fs.existsSync(file))continue;
+      if(!video||video.storage)continue;
+      const file=path.join(oneShotDir(row.id,row.benchmark_version),"trailer.mp4");
+      if(!fs.existsSync(file))continue;
       try{
         const storage=await trailerStore.publish(row.id,file);
         // Re-read after the upload so concurrent scoring changes stay intact.
@@ -1647,7 +1693,7 @@ function cybersecAudit(row,rubric,result,disk=null){
   if(disk?.audit) return disk.audit;
   const requested=rubric.agent?.model || db.prepare("SELECT openrouter_id FROM models WHERE id=?").get(Number(row.model_id))?.openrouter_id || row.model;
   return auditCybersecRun({
-    runDir:oneShotDir(row.id), requestedModel:requested, since:Number(row.started||row.created||0),
+    runDir:oneShotDir(row.id,row.benchmark_version), requestedModel:requested, since:Number(row.started||row.created||0),
     challenges:Array.isArray(result?.challenges)?result.challenges:[]
   });
 }
@@ -1862,7 +1908,7 @@ function processQueue(){
 
 async function livePromptBlueprints(tests, version){
   const isV3=version===V3_VERSION;
-  const detected=isV3?await detectTools({ rootDir:__dirname }):null;
+  const detected=isV3?await detectTools({ versions:"async", rootDir:__dirname }):null;
   const viaCli=isV3 && process.env.PG_V3_ALLOW_SUBSCRIPTION_CLI==="1";
   const blueprints={};
   for(const test of tests){
@@ -1887,9 +1933,9 @@ async function livePromptBlueprints(tests, version){
   return blueprints;
 }
 // What a V3 run was really sent before its first reply, when its checkpoint is on this machine.
-function sentMessages(row){
+async function sentMessages(row){
   if(classifyResultVersion(row)!==V3_VERSION) return null;
-  const saved=parseJson(readJailedTextFile(oneShotDir(row.id),["state.json"],50_000_000)||"null",null);
+  const saved=parseJson(await readJailedTextFile(oneShotDir(row.id,row.benchmark_version),["state.json"],50_000_000)||"null",null);
   // Run ids can be reused after a delete, so the checkpoint has to be this run's.
   if(!saved?.key?.endsWith(`|${row.created}`)) return null;
   const messages=saved.chatMessages||saved.messages||[];
@@ -1911,7 +1957,7 @@ async function handleApi(req,res,url){
   const pathname=url.pathname;
   try{
     if(req.method==="GET" && pathname==="/api/health"){
-      const tools=publicToolStatus(await detectTools({ rootDir:__dirname }));
+      const tools=publicToolStatus(detectTools({ versions:false, rootDir:__dirname }));
       return sendJson(res,200,{
         ok:true,
         app:"model-proving-ground",projectRoot:__dirname,processId:process.pid,bootedAt:BOOTED_AT,
@@ -1935,7 +1981,7 @@ async function handleApi(req,res,url){
     }
     if(req.method==="GET" && pathname==="/api/tools"){
       const refresh=url.searchParams.get("refresh")==="1"||url.searchParams.get("refresh")==="true";
-      const detected=await detectTools({ refresh, rootDir:__dirname });
+      const detected=await detectTools({ refresh, versions:"async", rootDir:__dirname });
       return sendJson(res,200,{ ok:true, ...publicToolStatus(detected) });
     }
     if(req.method==="GET" && pathname==="/api/config"){
@@ -1992,9 +2038,7 @@ async function handleApi(req,res,url){
     if(req.method==="GET" && (pathname==="/api/export/csv" || (pathname==="/api/exports" && url.searchParams.get("format")==="csv"))){
       const ver=resolveQueryVersion(url.searchParams.get("version"),{ allowAll:true });
       if(!ver.ok) return sendJson(res,400,{ error:ver.error });
-      let results=db.prepare("SELECT * FROM results ORDER BY created, id").all();
-      if(ver.version!=="all") results=results.filter(row=>resultBelongsToBattery(row,ver.version));
-      const csv=resultsToCsv(results);
+      const csv=resultsToCsv(listResults(ver.version).reverse());
       const body=Buffer.from(csv,"utf8");
       res.writeHead(200,{
         "Content-Type":"text/csv; charset=utf-8",
@@ -2307,29 +2351,19 @@ async function handleApi(req,res,url){
     if(req.method==="GET" && pathname==="/api/results"){
       const ver=resolveQueryVersion(url.searchParams.get("version"),{ allowAll:true });
       if(!ver.ok) return sendJson(res,400,{ error:ver.error });
-      const filters=[]; const values=[];
-      if(url.searchParams.get("modelId")){ filters.push("model_id=?"); values.push(Number(url.searchParams.get("modelId"))); }
-      if(url.searchParams.get("testId")){ filters.push("test_id=?"); values.push(url.searchParams.get("testId")); }
-      const limit=clampInt(url.searchParams.get("limit") || 1000,1,5000);
-      const whereClause=filters.length?"WHERE "+filters.join(" AND "):"";
-      let rows;
-      if(ver.version==="all"){
-        rows=db.prepare(`SELECT * FROM results ${whereClause} ORDER BY created DESC,id DESC LIMIT ?`).all(...values,limit);
-      }else{
-        rows=db.prepare(`SELECT * FROM results ${whereClause} ORDER BY created DESC,id DESC`).all(...values)
-          .filter(row=>resultBelongsToBattery(row,ver.version))
-          .slice(0,limit);
-      }
-      return sendJson(res,200,rows.map(row=>publicResult(row)));
+      const {modelId,testId,limit}=Object.fromEntries(url.searchParams);
+      return sendJson(res,200,listResults(ver.version,{modelId,testId,limit:clampInt(limit||1000,1,5000)}));
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec$/);
     if(match && req.method==="GET"){
       const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const rubric=parseJson(row.rubric_json,{})||{};
-      const runDir=oneShotDir(row.id);
-      const diskResultRaw=readJailedTextFile(runDir,["result.json","work/result.json"]);
-      const diskEventsRaw=readJailedTextFile(runDir,["events.jsonl","work/events.jsonl"]);
+      const runDir=oneShotDir(row.id,row.benchmark_version);
+      const [diskResultRaw,diskEventsRaw]=await Promise.all([
+        readJailedTextFile(runDir,["result.json","work/result.json"]),
+        readJailedTextFile(runDir,["events.jsonl","work/events.jsonl"])
+      ]);
       const diskResult=diskResultRaw?parseJson(diskResultRaw,null):null;
       const diskEvents=diskEventsRaw?parseJsonlEvents(diskEventsRaw):null;
       const outputJson=row.type==="cybersec"?parseJson(row.output,null):null;
@@ -2364,7 +2398,7 @@ async function handleApi(req,res,url){
       if(!explainerJobs.has(Number(row.id))){
         if(!explainerProviders().length) return sendJson(res,503,{ error:NO_EXPLAINER_KEY_ERROR });
         const rubric=parseJson(row.rubric_json,{})||{};
-        const disk=parseJson(readJailedTextFile(oneShotDir(row.id),["result.json","work/result.json"])||"null",null);
+        const disk=parseJson(await readJailedTextFile(oneShotDir(row.id,row.benchmark_version),["result.json","work/result.json"])||"null",null);
         const audit=cybersecAudit(row,rubric,disk||rubric.cybersec?.result||parseJson(row.output,null)?.result,disk);
         if(!audit.challenges.length) return sendJson(res,409,{ error:"This run has no saved challenge results to explain" });
         startCybersecExplainer(row,audit);
@@ -2380,9 +2414,9 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/artifacts$/);
     if(match && req.method==="GET"){
-      const row=db.prepare("SELECT id,test_id,benchmark_version,created,rubric_json FROM results WHERE id=?").get(Number(match[1]));
+      const row=db.prepare(`SELECT id,test_id,benchmark_version,created,${LIST_RUBRIC} AS rubric_json FROM results WHERE id=?`).get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
-      const runDir=oneShotDir(row.id);
+      const runDir=oneShotDir(row.id,row.benchmark_version);
       const listing=listSafeArtifacts(runDir);
       return sendJson(res,200,{
         resultId:Number(row.id),
@@ -2393,11 +2427,11 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/workspace\.zip$/);
     if(match && (req.method==="GET" || req.method==="HEAD")){
-      const row=db.prepare("SELECT id,test_id,model,model_id,status,date FROM results WHERE id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT id,test_id,model,model_id,status,date,benchmark_version FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const model=row.model_id!=null?db.prepare("SELECT openrouter_id,display_name FROM models WHERE id=?").get(Number(row.model_id)):null;
       const slug=`${safeDownloadPart(row.test_id,"test")}__${safeDownloadPart(model?.openrouter_id||row.model,"model")}__r${Number(row.id)}`;
-      const zip=buildWorkspaceZip(oneShotDir(row.id),{ rootFolderName:slug });
+      const zip=buildWorkspaceZip(oneShotDir(row.id,row.benchmark_version),{ rootFolderName:slug });
       if(!zip.ok || !zip.buffer) return sendJson(res,404,{ error:"No downloadable workspace files exist for this run" });
       res.writeHead(200,{
         "Content-Type":"application/zip",
@@ -2420,7 +2454,7 @@ async function handleApi(req,res,url){
       const video=rubric?.agent?.video || rubric?.video;
       const isVideoResult=Boolean(row.test_id==="pengi-trailer" || test?.render==="hyperframes" || test?.outputType==="video" || video);
       if(!isVideoResult) return sendJson(res,404,{error:"Trailer result not found"});
-      const file=path.join(oneShotDir(match[1]),"trailer.mp4");
+      const file=path.join(oneShotDir(row.id,row.benchmark_version),"trailer.mp4");
       let available;
       try{available=await trailerStore.materialize(Number(match[1]),video,file)}
       catch{return sendJson(res,503,{error:"The trailer could not be fetched from shared storage. Please try again."})}
@@ -2439,7 +2473,7 @@ async function handleApi(req,res,url){
         res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html`, "Cache-Control":"no-store" });
         return res.end();
       }
-      const resolved=resolveWorkPlayFile(oneShotDir(row.id),match[2]);
+      const resolved=resolveWorkPlayFile(oneShotDir(row.id,row.benchmark_version),match[2]);
       if(!resolved.ok) return sendJson(res,resolved.status||404,{ error:resolved.status===403?"Blocked workspace path":"Workspace asset not found" });
       const contentType=WORK_PLAY_MIME[resolved.ext]||"application/octet-stream";
       const headers={
@@ -2472,7 +2506,7 @@ async function handleApi(req,res,url){
       const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
-      const runDir=oneShotDir(row.id);
+      const runDir=oneShotDir(row.id,row.benchmark_version);
       if(effectiveVersion===V3_VERSION && hasMultiFileWorkWebApp(runDir)){
         res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html`, "Cache-Control":"no-store" });
         return res.end();
@@ -2493,13 +2527,22 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)$/);
     if(match && req.method==="GET"){
-      const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
+      const id=Number(match[1]),view=url.searchParams.get("view");
+      if(view==="output"){
+        const row=db.prepare("SELECT CAST(output AS BLOB) AS source FROM results WHERE id=?").get(id);
+        if(!row)return sendJson(res,404,{ error:"result not found" });
+        res.writeHead(200,{"Content-Type":"text/plain; charset=utf-8","X-Content-Type-Options":"nosniff","Cache-Control":"no-store"});
+        return res.end(row.source);
+      }
+      const fields=view==="prompt"?`id,test_id,benchmark_version,created,${LIST_RUBRIC} AS rubric_json`:"*";
+      const row=db.prepare(`SELECT ${fields} FROM results WHERE id=?`).get(id);
       if(!row) return sendJson(res,404,{ error:"result not found" });
-      return sendJson(res,200,{ ...publicResult(row,true), sent_messages:sentMessages(row) });
+      const detail=view==="prompt"?{}:publicResult(row,true);
+      return sendJson(res,200,{ ...detail, sent_messages:await sentMessages(row) });
     }
     if(match && req.method==="PATCH"){
       const body=await readBody(req);
-      const row=db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT status,rubric_json FROM results WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const rowRubric=parseJson(row.rubric_json,{}) || {};
       if((row.status!=="complete" && row.status!=="override") || rowRubric?.agent?.providerStopped===true){
@@ -2515,13 +2558,15 @@ async function handleApi(req,res,url){
       const finalScore=singleScore!=null ? singleScore : legacyScore;
       if(finalScore==null) return sendJson(res,400,{ error:"A score from 0 to 100 is required" });
       const notes=String(body.notes || "").slice(0,4000);
-      const existingRubric=parseJson(row.rubric_json,{}) || {};
-      const submittedRubric=body.rubric && typeof body.rubric==="object" ? body.rubric : {};
-      const rubric={ ...existingRubric, ...submittedRubric };
-      if(existingRubric.battery && !rubric.battery) rubric.battery=existingRubric.battery;
-      db.prepare(`UPDATE results SET score=?,scored=1,correctness=COALESCE(?,correctness),quality=COALESCE(?,quality),corr=COALESCE(?,corr),qual=COALESCE(?,qual),notes=?,rubric_json=? WHERE id=?`)
-        .run(String(finalScore),correctness,quality,correctness!=null?String(correctness):null,quality!=null?String(quality):null,notes,JSON.stringify(rubric),Number(match[1]));
-      return sendJson(res,200,publicResult(db.prepare("SELECT * FROM results WHERE id=?").get(Number(match[1]))));
+      const submitted=body.rubric && typeof body.rubric==="object";
+      const rubric=submitted?{...rowRubric,...body.rubric}:rowRubric;
+      if(rowRubric.battery && !rubric.battery) rubric.battery=rowRubric.battery;
+      const updated=db.prepare(`UPDATE results SET score=?,scored=1,correctness=COALESCE(?,correctness),quality=COALESCE(?,quality),corr=COALESCE(?,corr),qual=COALESCE(?,qual),notes=?,rubric_json=COALESCE(?,rubric_json) WHERE id=?
+        RETURNING id,created,${RESULT_META},octet_length(output)>0 AS has_output`)
+        .get(String(finalScore),correctness,quality,correctness!=null?String(correctness):null,quality!=null?String(quality):null,notes,submitted?JSON.stringify(rubric):null,Number(match[1]));
+      const result=publicResult({...updated,rubric});
+      if(url.searchParams.get("view")==="score")delete result.rubric;
+      return sendJson(res,200,result);
     }
     if(match && req.method==="DELETE"){
       db.prepare("DELETE FROM results WHERE id=?").run(Number(match[1]));

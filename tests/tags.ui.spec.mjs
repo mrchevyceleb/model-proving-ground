@@ -48,7 +48,8 @@ test("tag feature: filter chips, tag a model, add/delete custom tag", async ({ p
   await expect(page.locator('[data-roster-tag="frontier"]')).toBeVisible();
   await expect(page.locator('[data-roster-tag="local"]')).toBeVisible();
 
-  // Three models seeded
+  // The seeded models are unscored and hidden by the default filter.
+  await page.locator("#rosterShowAllBtn").click();
   await expect(page.locator(".model-card")).toHaveCount(3);
 
   // GPT Class Test shows its tags

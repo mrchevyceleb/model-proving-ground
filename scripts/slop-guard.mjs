@@ -36,6 +36,7 @@ const ADVICE = {
   "hardcoded-secret": "Remove pasted credentials or fallback secret literals; load from env or secret store and fail closed.",
   "broken-feature-map-link": "Fix relative links in docs/FEATURE-MAP.md so every target exists in the repo.",
   "swallowed-error": "Log or surface errors instead of using an empty catch block in server, sync, or secret-loading code.",
+  "full-result-list": "Use the covering list projection. Full rows load every HTML artifact before filtering.",
   "oversized-fix-diff": "Simplify bug fixes above +150 net source lines (hard CI block above +300 net lines).",
   "monster-new-code": "Split newly added source files over 600 lines along clean module boundaries.",
   "mock-test-dump": "Keep regression tests focused (<= 350 added lines per test file) and verify flows against real code.",
@@ -97,7 +98,12 @@ function scanFile(file, addedLines = null) {
   if (!CODE_EXT_RE.test(file) && !TEXT_EXT_RE.test(file)) return;
   const st = fs.statSync(file);
   if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
-  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  const source = fs.readFileSync(file, "utf8");
+  const lines = source.split(/\r?\n/);
+  if (file === "server.mjs") {
+    const bulk = /SELECT\s+\*\s+FROM\s+results\b[^`"';]*ORDER\s+BY\s+created\s+DESC/i.exec(source);
+    if (bulk) report("full-result-list", file, source.slice(0, bulk.index).split("\n").length, lines, bulk[0]);
+  }
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;
     if (SECRET_RE.test(ln) || FALLBACK_SECRET_RE.test(ln)) {

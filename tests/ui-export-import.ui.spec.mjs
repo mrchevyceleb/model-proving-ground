@@ -67,9 +67,8 @@ test("json backup downloads and imports", async ({ page }) => {
   });
 
   await page.setInputFiles("#importFile", backupFile);
-  await page.waitForTimeout(1000);
-
-  // Verify the imported model appears
+  // The imported model has only legacy scores, so show all models.
+  await page.locator("#rosterShowAllBtn").click();
   await page.waitForSelector(".model-card", { timeout: 10000 });
   const modelText = await page.locator(".model-card").first().textContent();
   expect(modelText).toContain("Imported");

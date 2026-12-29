@@ -1497,7 +1497,20 @@ function toast(message){const element=$("toast");element.textContent=message;ele
 // Includes retired tests so their old runs still open. Averages only ever read config.tests.
 function testById(id){const c=state.config||{};return[...(c.tests||[]),...(c.extraTests||[]),...(c.retiredTests||[])].find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
-function resultsFor(modelId,testId){return state.results.filter(result=>Number(result.model_id)===Number(modelId)&&result.test_id===testId&&resultMatchesActiveBattery(result))}
+const runHistory=new Map(),statsByModel=new Map();
+function setResults(rows){
+  state.results=Array.isArray(rows)?rows:[];
+  runHistory.clear();
+  statsByModel.clear();
+  // The API already returns newest first, including the id tie-break.
+  for(const row of state.results){
+    if(!resultMatchesActiveBattery(row))continue;
+    const key=Number(row.model_id)+":"+row.test_id;
+    if(!runHistory.has(key))runHistory.set(key,[]);
+    runHistory.get(key).push(row);
+  }
+}
+function resultsFor(modelId,testId){return runHistory.get(Number(modelId)+":"+testId)||[]}
 // Rank so empty cancelled/failed re-runs never hide a real completed artifact.
 // Accidental full-suite + cancel used to create newer empty rows that wiped the UI.
 function resultRank(result){
@@ -1561,6 +1574,10 @@ function testWeight(testOrId){
 }
 function latestResultsFor(modelId){return (state.config?.tests||[]).map(test=>eligibleResult(modelId,test)).filter(Boolean)}
 function modelStats(modelId){
+  if(!statsByModel.has(modelId))statsByModel.set(modelId,computeModelStats(modelId));
+  return statsByModel.get(modelId);
+}
+function computeModelStats(modelId){
   const tests=state.config?.tests||[];
   const latest=latestResultsFor(modelId),complete=latest.filter(result=>result.status==="complete"||isScoredResult(result));
   const perTest=tests.map(test=>{
@@ -1594,8 +1611,7 @@ function modelStats(modelId){
   const tasks=suiteRows.length;
   // N/A (no vision on Website Remake) isn't a miss, so it can't hold a final score back.
   const isNotApplicable=test=>{
-    const newest=resultsFor(modelId,test.id)
-      .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0))[0];
+    const newest=resultsFor(modelId,test.id)[0];
     return String(newest?.error||"").startsWith("N/A");
   };
   const applicable=tests.length-perTest.filter(row=>row.score==null&&isNotApplicable(row.test)).length;
@@ -1679,8 +1695,7 @@ function isCurrentSeasonResult(result){
 // - V3 (v3.0): ZERO carry-forward; only v3.0 results count.
 // - V2 (v2.0): carried tests preserve V2 + pre-rename carry-forward rows intact.
 function eligibleResult(modelId,test){
-  const rows=resultsFor(modelId,test.id)
-    .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0));
+  const rows=resultsFor(modelId,test.id);
   let covered=null;
   for(const result of rows){
     if(!isCoveredResult(result))continue;
@@ -1699,9 +1714,7 @@ function needsSeasonCatchup(modelId){
 // Show failures and pending work from the active battery, never substituting
 // a result from another battery with the same test id.
 function currentTestResult(modelId,test){
-  return eligibleResult(modelId,test)||resultsFor(modelId,test.id)
-    .filter(result=>testCarriesForward(test)||isCurrentSeasonResult(result))
-    .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0))[0]||null;
+  return eligibleResult(modelId,test)||resultsFor(modelId,test.id)[0]||null;
 }
 function seasonLabel(){
   const ver=activeBatteryVersion();
@@ -1742,6 +1755,10 @@ function statusLabel(result){
   return["scored","complete"];
 }
 function setView(view){
+  if(state.view==="compare"&&view!=="compare"){
+    $("compareView").replaceChildren();
+    delete $("compareView").dataset.fp;
+  }
   state.view=view;localStorage.setItem("pg_view",view);
   document.querySelectorAll(".nav-btn").forEach(button=>button.classList.toggle("active",button.dataset.view===view));
   document.querySelectorAll(".view").forEach(section=>section.classList.toggle("active",section.id===view+"View"));
@@ -1961,8 +1978,7 @@ function renderToolReadiness(){
 function renderV3EmptyState(){
   const card=$("v3EmptyState");
   if(!card) return;
-  const activeResults=state.results.filter(resultMatchesActiveBattery);
-  if(!isV3Active()||activeResults.length>0){
+  if(!isV3Active()||runHistory.size){
     card.hidden=true;
     card.innerHTML="";
     return;
@@ -1997,16 +2013,15 @@ async function switchBattery(version){
   state.activeVersion=version;
   updateBatteryChrome();
   try{
-    const [nextConfig,nextResults,nextPrompts]=await Promise.all([
+    const [nextConfig,nextResults]=await Promise.all([
       api(`/api/config?version=${encodeURIComponent(version)}`),
-      api(`/api/results?version=${encodeURIComponent(version)}&limit=5000`),
-      api(`/api/tests/prompts?version=${encodeURIComponent(version)}`).catch(()=>({tests:{}}))
+      api(`/api/results?version=${encodeURIComponent(version)}&limit=5000`)
     ]);
     if(seq!==batterySwitchSeq) return;
     state.activeVersion=nextConfig.version||version;
     state.config=nextConfig;
-    state.results=Array.isArray(nextResults)?nextResults:[];
-    state.promptBlueprints=nextPrompts?.tests||{};
+    setResults(nextResults);
+    loadPrompts();
     detailCache.clear();
     cybersecCache.clear();
     artifactListCache.clear();
@@ -2017,9 +2032,7 @@ async function switchBattery(version){
     }
     const cv=$("compareView");if(cv) delete cv.dataset.fp;
     const oc=$("outputColumns");if(oc) delete oc.dataset.fp;
-    if($("inspectorModal")?.classList.contains("open")){
-      closeModal("inspectorModal");
-    }
+    closeModal("inspectorModal");
     try{sessionStorage.setItem("pg_battery_version",state.activeVersion)}catch{}
     try{
       const url=new URL(window.location.href);
@@ -2040,11 +2053,19 @@ async function switchBattery(version){
   }catch(error){
     if(seq!==batterySwitchSeq) return;
     state.batterySwitching=false;
+    state.activeVersion=state.config.version;
     updateBatteryChrome();
     toast(error.message||"Could not switch benchmark battery");
   }
 }
-function render(){syncStageAccent();updateBatteryChrome();renderStudioV3Zone();renderRoster();renderWorkbench();renderCompare();renderLeaderboard();renderGlobalStatus();updateCompareNav()}
+function render(){
+  statsByModel.clear();
+  syncStageAccent();updateBatteryChrome();renderStudioV3Zone();renderRoster();
+  if(state.view==="compare")renderCompare();
+  else if(state.view==="leaderboard")renderLeaderboard();
+  else renderWorkbench();
+  renderGlobalStatus();updateCompareNav();
+}
 function updateCompareNav(){
   const n=state.compareIds.length,badge=$("navCompareCount"),clear=$("navCompareClear");
   if(badge){badge.textContent=n;badge.hidden=n===0}
@@ -2431,7 +2452,14 @@ function renderRoster(){
       ${modelTagEditorMarkup(model)}
     </div>`}).join("");
   list.querySelectorAll(".model-card").forEach(card=>{
-    const select=()=>{state.activeModelId=Number(card.dataset.modelId);localStorage.setItem("pg_active_model",state.activeModelId);state.tagEditorModelId=null;render()};
+    const select=()=>{
+      state.activeModelId=Number(card.dataset.modelId);
+      localStorage.setItem("pg_active_model",state.activeModelId);
+      if(state.tagEditorModelId){state.tagEditorModelId=null;renderRoster()}
+      else{list.querySelector(".model-card.active")?.classList.remove("active");card.classList.add("active")}
+      syncStageAccent();
+      if(state.view==="workbench")renderWorkbench();
+    };
     card.addEventListener("click",event=>{if(!event.target.closest(".compare-toggle")&&!event.target.closest(".model-delete")&&!event.target.closest(".model-tag-btn")&&!event.target.closest(".model-tag-editor"))select()});
     card.addEventListener("keydown",event=>{if((event.key==="Enter"||event.key===" ")&&!event.target.closest(".compare-toggle")&&!event.target.closest(".model-tag-editor")){event.preventDefault();select()}});
     card.addEventListener("dragstart",event=>{card.classList.add("dragging");event.dataTransfer.setData("text/plain",card.dataset.modelId)});
@@ -2460,7 +2488,7 @@ function renderRoster(){
       state.compareIds=state.compareIds.filter(cid=>cid!==id);
       // Drop locally first so a stuck card cannot survive a failed refresh.
       state.models=state.models.filter(item=>Number(item.id)!==id);
-      if(purgeJunk) state.results=state.results.filter(result=>Number(result.model_id)!==id);
+      if(purgeJunk) setResults(state.results.filter(result=>Number(result.model_id)!==id));
       await refreshModels();
       if(purgeJunk) await refreshResults();
       render();
@@ -2696,10 +2724,11 @@ async function cancelJob(id){
   catch(error){toast(error.message)}
 }
 async function refreshModels(){state.models=await api("/api/models");if(!modelById(state.activeModelId))state.activeModelId=state.models[0]?.id||null;state.compareIds=state.compareIds.filter(id=>modelById(id));if(state.tagEditorModelId && !modelById(state.tagEditorModelId)) state.tagEditorModelId=null}
+let resultRevision=0;
 async function refreshResults(){
-  const ver=activeBatteryVersion();
+  const ver=activeBatteryVersion(),revision=++resultRevision;
   const rows=await api(`/api/results?version=${encodeURIComponent(ver)}&limit=5000`);
-  state.results=Array.isArray(rows)?rows:[];
+  if(revision===resultRevision&&!state.batterySwitching&&ver===activeBatteryVersion())setResults(rows);
 }
 async function refreshJobs(){state.jobs=await api("/api/jobs")}
 let pollTimer=null;
@@ -2710,11 +2739,10 @@ let catalogLoadSeq=0;
 // the roster.
 let catalogRosterSyncedAt=0;
 function jobFingerprint(){
-  // Include live phase/progress so the queue drawer and banners refresh mid-run.
+  // Fine-grained progress only affects the queue drawer, which updates every poll.
   return state.jobs.map(job=>[
     job.id,job.status,job.done,job.failed,
-    job.current?.model,job.current?.testId,job.current?.phase,
-    job.current?.step,job.current?.chars,job.current?.reasoningChars,job.current?.pass
+    job.current?.model,job.current?.testId,job.current?.phase
   ].join(":")).join("|");
 }
 function resultsFingerprint(){
@@ -2926,7 +2954,7 @@ async function renderCompareOutputs(models){
   const shown=stage.visibleModels;
   const test=testById(state.compareTestId);
   columns.className=`output-columns layout-${stage.effectiveLayout}`;
-  const fp=activeBatteryVersion()+"|"+stage.effectiveLayout+"|"+shown.map(m=>{const r=currentTestResult(m.id,test);return m.id+":"+(r?(r.scored?1:0)+":"+r.score:"none")}).join("|")+"@"+state.compareTestId+"#"+models.map(m=>m.id).join(",");
+  const fp=activeBatteryVersion()+"|"+stage.effectiveLayout+"|"+shown.map(m=>{const r=currentTestResult(m.id,test);return m.id+":"+(r?r.id+":"+r.status+":"+r.has_output:"none")}).join("|")+"@"+state.compareTestId+"#"+models.map(m=>m.id).join(",");
   if(columns.dataset.fp===fp){
     shown.forEach(model=>{const col=columns.querySelector(`article.output-column[data-mid="${model.id}"]`);if(!col)return;const span=col.querySelector(".output-column-score");const result=currentTestResult(model.id,test);if(span)span.textContent=isScoredResult(result)?result.score:"··"});
     return;
@@ -2940,9 +2968,19 @@ async function renderCompareOutputs(models){
     return`<div class="output-column-head" style="--column-color:${escapeHtml(model.color)}"><i></i>${titleHtml}${thinkingBadge(think,{compact:true})}<div class="output-column-tools"><button type="button" class="output-open" data-inspect-column="${model.id}" title="Open full inspector" aria-label="Open full inspector for ${escapeHtml(model.display_name)}">↗</button><button type="button" class="output-fullscreen" data-fullscreen-column="${model.id}" title="Fullscreen artifact" aria-label="Fullscreen artifact for ${escapeHtml(model.display_name)}">⤢</button><span class="output-column-score">${isScoredResult(result)?result.score:"··"}</span></div></div>`;
   };
   columns.innerHTML=shown.map((model,idx)=>{const result=currentTestResult(model.id,test);return`<article class="output-column" data-mid="${model.id}">${headerFor(model,result,idx)}<div class="no-output">Loading artifact...</div></article>`}).join("");
-  const details=await Promise.all(shown.map(async model=>{const result=currentTestResult(model.id,test);if(!result||(!result.has_output&&test?.outputType!=="cybersec"))return{model,result,detail:null};try{const detail=await getResultDetail(result.id);if(test?.outputType==="cybersec")await fetchCybersecData(result.id);return{model,result,detail}}catch{return{model,result,detail:null}}}));
-  if(!$("outputColumns")||columns.dataset.fp!==fp)return;
-  columns.innerHTML=details.map(({model,result,detail},idx)=>`<article class="output-column" data-mid="${model.id}">${headerFor(model,result,idx)}${compareArtifact(detail,test,model.display_name)}</article>`).join("");
+  const slots=columns.querySelectorAll(".no-output");
+  const details=await Promise.all(shown.map(async model=>{
+    const result=currentTestResult(model.id,test);
+    if(hasVideo(result,test))return {model,detail:result};
+    if(!result||(!result.has_output&&test.outputType!=="cybersec"))return {model};
+    const [detail]=await Promise.all([getResultDetail(result).catch(()=>null),test.outputType==="cybersec"&&fetchCybersecData(result.id)]);
+    return {model,detail};
+  }));
+  if(!slots[0]?.isConnected)return;
+  details.forEach(({model,detail},index)=>{
+    slots[index].outerHTML=compareArtifact(detail,test,model.display_name);
+    if(test.outputType==="html"&&detail?.output)columns.children[index].querySelector("iframe").srcdoc=injectSandbox(cleanOutput(detail.output,"html"),test.id);
+  });
   bindVideoPlayback(columns);
   if(test?.outputType==="collab"){
     const rerenderCompareCollab=(scrollMode="preserve")=>{
@@ -2974,10 +3012,11 @@ function bindVideoPlayback(root){
     });
   });
 }
+function hasVideo(result,test){return test?.outputType==="video"&&result?.rubric?.hasVideo}
 function videoArtifact(result,className){
   // Video keeps the frame layout but sits on black so 16:9 doesn't show white bands.
   const agent=result.rubric?.agent||{};
-  if(agent.video)return`<video data-trailer class="${className}" style="background:#000" controls preload="metadata" src="/api/results/${Number(result.id)}/video"></video>`;
+  if(agent.video||result.rubric?.hasVideo)return`<video data-trailer class="${className}" style="background:#000" controls preload="metadata" src="/api/results/${Number(result.id)}/video"></video>`;
   const lead="This trailer didn't render, so there's no video to watch.";
   return`<pre class="output-pre">${escapeHtml(agent.renderError?`${lead} Here's what the renderer said about the model's build:\n\n${agent.renderError}`:lead)}</pre>`;
 }
@@ -3311,7 +3350,7 @@ function bindCyberExplainer(panel,resultId){
 }
 function drawCybersecPanel(panel,result,data){
   panel.innerHTML=renderCybersecPanelHtml(result,data,{compact:false});
-  panel.querySelector("[data-open-cybersec-visualizer]")?.addEventListener("click",()=>{state.inspectorTab="visualizer";renderInspector()});
+  panel.querySelector("[data-open-cybersec-visualizer]")?.addEventListener("click",()=>showInspectorTab("visualizer"));
   bindCyberExplainer(panel,result.id);
   if(data?.explainer?.status==="running") pollCyberExplainer(panel,result.id);
 }
@@ -3401,14 +3440,14 @@ function postCybersecToFrame(frame,result,fetched){
   }catch{}
 }
 function compareArtifact(detail,test,modelLabel=""){
-  if(!detail?.output&&test.outputType!=="cybersec")return`<div class="no-output">No completed output for this test.</div>`;
+  if(!detail?.output&&!hasVideo(detail,test)&&test.outputType!=="cybersec")return`<div class="no-output">No completed output for this test.</div>`;
   if(test.outputType==="cybersec"){
     if(!detail)return`<div class="no-output">No completed run for this test.</div>`;
     return renderCybersecPanelHtml(detail,cybersecCache.get(detail.id)||null,{compact:true});
   }
   if(test.outputType==="video")return videoArtifact(detail,"output-frame");
   if(test.outputType==="collab")return renderCollabMarkup(parseCollabOutput(detail.output),modelLabel||detail.model,{step:state.compareCollabStep,radarOn:state.collabSlopRadar,compact:true,scope:"compare",result:detail,test});
-  if(test.outputType==="html")return`<iframe class="output-frame" sandbox="${sandboxFor(test)}" title="Generated ${escapeHtml(test.name)}" srcdoc="${escapeHtml(injectSandbox(cleanOutput(detail.output,test.outputType),test.id))}"></iframe>`;
+  if(test.outputType==="html")return`<iframe class="output-frame" sandbox="${sandboxFor(test)}" title="Generated ${escapeHtml(test.name)}"></iframe>`;
   return`<pre class="output-pre">${escapeHtml(cleanOutput(detail.output,test.outputType))}</pre>`;
 }
 function renderLeaderboard(){
@@ -3476,13 +3515,20 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
   const rowClasses=[tiedWithPrev||tiedWithNext?"leader-tied":"",stats.finalScore!=null&&rankNum===1?"rank-1":""].filter(Boolean).join(" ");
   return`<tr data-leader-model="${model.id}"${rowClasses?` class="${rowClasses}"`:""}><td class="leader-rank"><span class="rank-badge${podiumClass}">${String(rankNum).padStart(2,"0")}</span></td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">Local</span>`:model.source==="manual"?`<span class="source-badge manual">Manual</span>`:""}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same average as neighbor · lower cost ranks above">Tie · cost</span>`:""}</b><span class="leader-sub">${escapeHtml(model.openrouter_id)} · ${escapeHtml(thinkLabel)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=currentTestResult(model.id,test),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td class="leader-cov">${stats.scored.length}/${state.config.tests.length} ${stats.official?"full":"partial"}${stats.finalScore!=null&&stats.flatAverage!=null&&stats.flatAverage!==stats.finalScore?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.finalScore==null?"pending":""}" title="${totalTitle}">${stats.finalScore??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
 }
-async function openResultInspector(result){state.collabStep=1;state.collabViewMode="transcript";
+async function openResultInspector(result,tab){
   if(!result){toast("Run this test first");return}
   if(result.status==="queued"||result.status==="running"){toast("This test is still running");return}
   const test=testById(result.test_id);
-  const allowCyberDiag=test?.outputType==="cybersec"&&(result.has_output||result.rubric?.cybersec);
-  if(!allowCyberDiag&&(result.status==="error"||result.status==="interrupted"||result.status==="cancelled")){toast(result.error||"This run needs a retry");return}
-  state.inspectorId=result.id;state.inspectorResult=await getResultDetail(result.id);state.inspectorTab="artifact";renderInspector();openModal("inspectorModal");
+  const allowCyberDiag=test?.outputType==="cybersec"&&(result.has_output||result.rubric?.hasCybersec||result.rubric?.cybersec);
+  if(!tab&&!allowCyberDiag&&(result.status==="error"||result.status==="interrupted"||result.status==="cancelled")){toast(result.error||"This run needs a retry");return}
+  state.inspectorId=result.id;
+  try{
+    const detail=canPlayHtmlArtifact(result,test)||hasVideo(result,test)?{...result}:await getResultDetail(result);
+    if(state.inspectorId!==result.id)return;
+    state.collabStep=1;state.collabViewMode="transcript";
+    state.inspectorResult=detail;state.inspectorTab=tab||"artifact";
+    renderInspector();openModal("inspectorModal");
+  }catch(error){toast(error.message)}
 }
 async function openLatestResult(modelId,testId){
   const test=testById(testId);
@@ -3520,13 +3566,10 @@ async function openScoreOverride(modelId,testId){
     const score=Math.max(0,Math.min(100,Number($("scoreOverrideScore").value)||0));
     const note=$("scoreOverrideNotes").value;
     try{
-      if(existing){
-        await api("/api/results/"+existing.id,{method:"PATCH",body:JSON.stringify({score,notes:note,rubric:{scoreOverride:true}})});
-      }else{
-        await api("/api/results",{method:"POST",body:JSON.stringify({modelId,testId,benchmarkVersion:activeBatteryVersion(),output:"",scoreOnly:true,autoScore:false,score,notes:note})});
-      }
-      await refreshResults();
-      render();
+      const saved=existing
+        ?await api("/api/results/"+existing.id+"?view=score",{method:"PATCH",body:JSON.stringify({score,notes:note,rubric:{scoreOverride:true}})})
+        :await api("/api/results",{method:"POST",body:JSON.stringify({modelId,testId,benchmarkVersion:activeBatteryVersion(),output:"",scoreOnly:true,autoScore:false,score,notes:note})});
+      applySavedResult(saved);
       closeModal("scoreOverrideModal");
       toast("Score override saved");
     }catch(error){toast(error.message)}
@@ -3535,12 +3578,44 @@ async function openScoreOverride(modelId,testId){
   openModal("scoreOverrideModal");
 }
 async function openNewestCoveredResult(modelId,testId){
-  const rows=resultsFor(modelId,testId)
-    .filter(isCoveredResult)
-    .sort((a,b)=>Number(b.created||0)-Number(a.created||0)||Number(b.id||0)-Number(a.id||0));
-  await openResultInspector(rows[0]||latestResult(modelId,testId));
+  await openResultInspector(resultsFor(modelId,testId).find(isCoveredResult)||latestResult(modelId,testId));
 }
-async function getResultDetail(id){if(detailCache.has(id))return detailCache.get(id);const detail=await api(`/api/results/${id}`);detailCache.set(id,detail);return detail}
+function applySavedResult(saved){
+  if(!resultMatchesActiveBattery(saved))return;
+  resultRevision++;
+  const row=state.results.find(r=>r.id===saved.id);
+  if(row){
+    const {score,scored,notes}=saved;
+    Object.assign(row,{score,scored,notes});
+    if(state.inspectorResult?.id===row.id)Object.assign(state.inspectorResult,{score,scored,notes});
+  }else{
+    const {output,...summary}=saved;
+    summary.output_length=output?.length;
+    setResults([summary,...state.results]);
+  }
+  detailCache.delete(saved.id);
+  render();
+}
+async function getResultDetail(result){
+  if(result.output!==undefined)return result;
+  const id=result.id;
+  if(!detailCache.has(id)){
+    // Keep at most one comparison wall and the current inspector in memory.
+    if(detailCache.size>=5)detailCache.delete(detailCache.keys().next().value);
+    const load=canPlayHtmlArtifact(result,testById(result.test_id))
+      ?fetch(`/api/results/${id}?view=output`).then(async response=>{
+        if(!response.ok)throw new Error("Could not load this output");
+        return {...result,output:await response.text()};
+      })
+      :api(`/api/results/${id}`);
+    const request=load.catch(error=>{
+      if(detailCache.get(id)===request)detailCache.delete(id);
+      throw error;
+    });
+    detailCache.set(id,request);
+  }
+  return detailCache.get(id);
+}
 function cleanOutput(raw,type){
   let value=String(raw||"").trim();
   if(type!=="text"&&type!=="agent-log"){
@@ -3609,17 +3684,26 @@ function renderPromptBlueprint(test,result=null){
     ${tools}
   </div>`;
 }
+function loadPrompts(){
+  const version=activeBatteryVersion();
+  state.promptBlueprints={};
+  state.promptReady=api(`/api/tests/prompts?version=${encodeURIComponent(version)}`).then(data=>{
+    if(activeBatteryVersion()===version)state.promptBlueprints=data.tests||{};
+  }).catch(()=>toast("Could not load test prompts"));
+}
 function openPrompt(testId){
   const test=testById(testId);
   if(!test) return;
   $("promptHead").innerHTML=`<div class="inspector-badge" style="--bp-color:${escapeHtml(test.accent)};background:color-mix(in srgb,${escapeHtml(test.accent)},transparent 86%);color:${escapeHtml(test.accent)}">${escapeHtml(test.icon)}</div><div class="inspector-title"><h2 id="promptHeading">${escapeHtml(test.name)} · prompt</h2><div>${escapeHtml(test.tier)} test · ${escapeHtml(test.measures)}</div></div><button class="close-btn" data-close="promptModal" aria-label="Close">×</button>`;
   $("promptHead").querySelector("[data-close]").addEventListener("click",()=>closeModal("promptModal"));
-  $("promptBody").innerHTML=renderPromptBlueprint(test);
+  $("promptBody").textContent="Loading prompt…";
+  const heading=$("promptHead").firstElementChild;
+  state.promptReady.then(()=>{if(heading.isConnected)$("promptBody").innerHTML=renderPromptBlueprint(test)});
   openModal("promptModal");
   $("promptHead").querySelector("[data-close]")?.focus();
 }
 function canPlayHtmlArtifact(result,test){
-  return test.outputType==="html" && result.status==="complete" && String(result.output||"").trim().length>0;
+  return test?.outputType==="html" && result.status==="complete" && (result.has_output||Boolean(result.output?.trim()));
 }
 function openArtifactInBrowser(resultId){
   const url=`/api/results/${Number(resultId)}/play`;
@@ -3725,6 +3809,13 @@ async function loadResultArtifacts(resultId){
   }
 }
 function renderInspector(){
+  renderInspectorHead();
+  const result=state.inspectorResult,test=testById(result.test_id);
+  if(!test)return;
+  renderScorePanel(result,test);
+  showInspectorTab(state.inspectorTab);
+}
+function renderInspectorHead(){
   const result=state.inspectorResult,test=testById(result.test_id),model=modelById(result.model_id),shell=$("inspectorShell");
   if(!test){
     // Retired test (history from a previous season). Render a safe archival panel instead of crashing.
@@ -3763,17 +3854,32 @@ function renderInspector(){
     const target=resultsFor(result.model_id,result.test_id).find(r=>Number(r.id)===id);
     if(!target)return;
     if(target.status==="queued"||target.status==="running"){toast("That run is still in progress");e.target.value=String(result.id);return}
-    state.inspectorId=id;
-    state.inspectorResult=await getResultDetail(id);
-    renderInspector();
+    await openResultInspector(target,state.inspectorTab);
   });
-  document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.classList.toggle("active",button.dataset.inspectorTab===state.inspectorTab));
-  renderArtifactPanel(result,test);renderScorePanel(result,test);
 }
-function renderArtifactPanel(result,test){
-  const panel=$("artifactPanel"),output=cleanOutput(result.output,test.outputType);
-  if(state.inspectorTab==="prompt"){panel.innerHTML=renderPromptBlueprint(test,result);return}
-  if(state.inspectorTab==="raw"){panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(result.output||"(no raw output stored)")}</pre>`;return}
+function showInspectorTab(tab){
+  state.inspectorTab=tab;
+  document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.classList.toggle("active",button.dataset.inspectorTab===tab));
+  renderArtifactPanel(state.inspectorResult,testById(state.inspectorResult.test_id));
+}
+async function renderArtifactPanel(result,test){
+  const panel=$("artifactPanel"),tab=state.inspectorTab;
+  if(tab==="prompt"||tab==="raw"){
+    panel.textContent="Loading…";
+    try{
+      if(tab==="prompt"){
+        if(result.sent_messages===undefined)result.sent_messages=(await api(`/api/results/${result.id}?view=prompt`)).sent_messages;
+        await state.promptReady;
+        if(state.inspectorResult===result&&state.inspectorTab===tab)panel.innerHTML=renderPromptBlueprint(test,result);
+      }else{
+        const detail=await getResultDetail(result);
+        if(state.inspectorResult!==result||state.inspectorTab!==tab)return;
+        panel.innerHTML='<pre class="artifact-pre"></pre>';
+        panel.firstChild.textContent=detail.output||"(no raw output stored)";
+      }
+    }catch(error){if(state.inspectorResult===result&&state.inspectorTab===tab)panel.textContent=error.message}
+    return;
+  }
   if(test.outputType==="cybersec"){
     const cached=cybersecCache.get(result.id)||null;
     if(state.inspectorTab==="visualizer"){
@@ -3824,17 +3930,20 @@ function renderArtifactPanel(result,test){
       fetchResultArtifacts(result.id).then(data=>{const preview=$("playCtaPreview");if(preview&&state.inspectorId===result.id&&data.hasMultiFileWebApp)preview.hidden=true});
       $("playCtaZipButton")?.addEventListener("click",downloadCurrentWorkspaceZip);
       $("playCtaButton").addEventListener("click",()=>openArtifactInBrowser(result.id));
-      $("playCtaPreview").addEventListener("click",()=>{
-        $("playCta").hidden=true;
-        const frame=$("artifactFrame");
-        frame.hidden=false;
-        frame.srcdoc=injectSandbox(output,test.id);
+      $("playCtaPreview").addEventListener("click",async event=>{
+        const button=event.currentTarget,frame=$("artifactFrame");
+        button.disabled=true;
+        try{
+          const detail=await getResultDetail(result);
+          if(!frame.isConnected)return;
+          $("playCta").remove();
+          frame.hidden=false;
+          frame.srcdoc=injectSandbox(cleanOutput(detail.output,"html"),test.id);
+        }catch(error){button.disabled=false;toast(error.message)}
       });
-    }else if(state.inspectorTab==="artifact"){
-      $("artifactFrame").srcdoc=injectSandbox(output,test.id);
-    }
+    }else $("artifactFrame").srcdoc=injectSandbox(cleanOutput(result.output,"html"),test.id);
   }
-  else panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(output)}</pre>`;
+  else panel.innerHTML=`<pre class="artifact-pre">${escapeHtml(cleanOutput(result.output,test.outputType))}</pre>`;
 }
 function renderQualityBands(test){
   if(!test.qualityBands||!test.qualityBands.length)return"";
@@ -3843,7 +3952,6 @@ function renderQualityBands(test){
   return`<div class="quality-guide"><b>Craft anchors · worst to best</b>${test.qualityBands.map(b=>`<p>${escapeHtml(b.desc)}</p>`).join("")}</div>`;
 }
 function renderScorePanel(result,test){
-  const rubric=result.rubric||{};
   // One score, 0-100, for every test. An auto-grader total is only a starting
   // point: the slider is what actually ranks the run. (Number(null) is 0, so
   // the split has to be read explicitly or an unscored run looks like a 0.)
@@ -3875,7 +3983,7 @@ function renderScorePanel(result,test){
     <textarea class="notes-input" id="scoreNotes" placeholder="What worked, what failed, and why this score?">${escapeHtml(result.notes||"")}</textarea>
     <div class="score-actions">${(()=>{if(test?.retired)return"";const rerunModel=modelById(result.model_id);if(rerunModel&&rerunModel.source==="manual")return`<button class="secondary-btn" id="rerunTest">↻ Document again</button>`;const currentThink=resultReasoningLevel(result,rerunModel)||modelReasoningLevel(rerunModel)||"";return`<div class="rerun-row"><button class="secondary-btn" id="rerunTest">↻ Rerun</button><select class="reasoning-select" id="rerunReasoning" title="Thinking effort for this rerun only. Does not change the model default.">${reasoningOptionsHtml(currentThink)}</select></div>`;})()}<button class="primary-btn" id="saveScore">Save score</button></div>
     ${workspaceHtml}
-    <div class="result-meta"><div><span>Battery</span><b>${escapeHtml(batteryShortLabel(classifyClientResultBattery(result)==="v2.0"?"v2.0":classifyClientResultBattery(result)==="v3.0"?"v3.0":activeBatteryVersion()))}</b></div><div><span>Score</span><b id="scoreMetaValue">${baseScore}/100</b></div>${autoTotal!=null?`<div><span>Grader</span><b>${autoTotal}/100</b></div>`:""}<div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
+    <div class="result-meta"><div><span>Battery</span><b>${escapeHtml(batteryShortLabel(classifyClientResultBattery(result)==="v2.0"?"v2.0":classifyClientResultBattery(result)==="v3.0"?"v3.0":activeBatteryVersion()))}</b></div><div><span>Score</span><b id="scoreMetaValue">${baseScore}/100</b></div>${autoTotal!=null?`<div><span>Grader</span><b>${autoTotal}/100</b></div>`:""}<div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=result.output_length??String(result.output||"").length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
   if(showWorkspace&&(!cachedArtifacts||cachedArtifacts.loading)){
     fetchResultArtifacts(result.id).then(entry=>{
       if(state.inspectorId!==result.id) return;
@@ -3900,17 +4008,16 @@ function renderScorePanel(result,test){
   };
   recalc();
   $("scoreRange").addEventListener("input",recalc);
-  $("saveScore").addEventListener("click",async()=>{
-    const scores=recalc();
+  $("saveScore").addEventListener("click",async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
     try{
-      const updated=await api(`/api/results/${result.id}`,{method:"PATCH",body:JSON.stringify({...scores,notes:$("scoreNotes").value})});
-      detailCache.delete(result.id);
-      state.inspectorResult={...result,...updated,output:result.output};
-      await refreshResults();
-      render();
-      renderInspector();
+      const updated=await api(`/api/results/${result.id}?view=score`,{method:"PATCH",body:JSON.stringify({...recalc(),notes:$("scoreNotes").value})});
+      applySavedResult(updated);
+      if(state.inspectorId===result.id)renderInspectorHead();
       toast("Score saved");
     }catch(error){toast(error.message)}
+    finally{button.disabled=false}
   });
   $("rerunTest")?.addEventListener("click",()=>{
     const rerunModel=modelById(result.model_id);
@@ -3964,7 +4071,7 @@ async function downloadCurrentArtifact(){
       const extensions={html:"html",collab:"json",cybersec:"json",text:"txt","agent-log":"txt"};
       const payload=test.outputType==="cybersec"&&!String(result.output||"").trim()
         ?JSON.stringify(normalizeCybersecPayload(result,cybersecCache.get(result.id)||null),null,2)
-        :cleanOutput(result.output,test.outputType);
+        :cleanOutput((await getResultDetail(result)).output,test.outputType);
       blob=new Blob([payload],{type:"text/plain"});filename=`${test.id}__${slug}__${result.date||"result"}.${extensions[test.outputType]||"txt"}`;
     }
     objectUrl=URL.createObjectURL(blob);link=document.createElement("a");link.href=objectUrl;link.download=filename;document.body.appendChild(link);link.click();toast(filename.endsWith(".mp4")?"Video downloaded":"Artifact downloaded");
@@ -4184,17 +4291,22 @@ async function saveManualResult(){
   if(durationMs!=null&&durationMs>0)payload.durationMs=durationMs;
   try{
     const created=await api("/api/results",{method:"POST",body:JSON.stringify(payload)});
-    detailCache.delete(created.id);
+    applySavedResult(created);
     if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Save and score";}
     closeModal("manualResultModal");
-    await refreshResults();render();
     state.inspectorId=created.id;state.inspectorResult=created;state.inspectorTab="artifact";renderInspector();openModal("inspectorModal");
     toast(`${batteryShortLabel()} result documented · score it now`);
   }catch(error){toast(error.message);if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Save and score";}}
 }
 function openModal(id){$(id).classList.add("open");document.body.style.overflow="hidden"}
-function closeModal(id){$(id).classList.remove("open");if(!document.querySelector(".modal-backdrop.open"))document.body.style.overflow=""}
-async function refreshAll(){try{await Promise.all([refreshModels(),refreshResults(),refreshJobs(),...(isV3Active()?[refreshTools()]:[])]);render();schedulePoll();toast("Benchmark data refreshed")}catch(error){toast(error.message)}}
+function closeModal(id){
+  if(id==="inspectorModal"){
+    state.inspectorId=null;state.inspectorResult=null;
+    $("artifactPanel")?.replaceChildren();
+    $("scorePanel")?.replaceChildren();
+  }
+  $(id).classList.remove("open");if(!document.querySelector(".modal-backdrop.open"))document.body.style.overflow=""}
+async function refreshAll(){try{detailCache.clear();artifactListCache.clear();cybersecCache.clear();await Promise.all([refreshModels(),refreshResults(),refreshJobs(),...(isV3Active()?[refreshTools()]:[])]);render();schedulePoll();toast("Benchmark data refreshed")}catch(error){toast(error.message)}}
 async function exportCsv(){
   const ver=activeBatteryVersion();
   const activeResults=state.results.filter(resultMatchesActiveBattery);
@@ -4277,7 +4389,7 @@ async function init(){
     renderStaleBanner(state.config.staleSources);
     // Announce models the server rostered on its own since this browser last looked.
     announceCatalogAdds(state.catalogSync);
-    try{state.promptBlueprints=(await api(`/api/tests/prompts?version=${encodeURIComponent(state.activeVersion)}`)).tests||{}}catch(error){state.promptBlueprints={};console.warn("prompt blueprint load failed",error);toast("Could not load test prompts - viewer will be limited")}
+    loadPrompts();
     const savedView=localStorage.getItem("pg_view");if(["workbench","compare","leaderboard"].includes(savedView))state.view=savedView;
     state.activeModelId=Number(localStorage.getItem("pg_active_model"))||null;
     try{state.compareIds=JSON.parse(localStorage.getItem("pg_compare")||"[]").map(Number)}catch{}
@@ -4367,7 +4479,7 @@ $("manualResultSave").addEventListener("click",saveManualResult);
 $("manualResultTest").addEventListener("change",updateManualResultHint);
 document.querySelectorAll(".modal-backdrop").forEach(backdrop=>backdrop.addEventListener("mousedown",event=>{if(event.target===backdrop)closeModal(backdrop.id)}));
 $("catalogSearch").addEventListener("input",renderCatalog);document.querySelectorAll("[data-catalog-source]").forEach(button=>button.addEventListener("click",()=>selectCatalogSource(button.dataset.catalogSource)));$("addExactBtn").addEventListener("click",()=>{const value=$("catalogSearch").value.trim();if(value)addModel(value,state.catalogSource);else toast(state.catalogSource==="lm-studio"?"Paste a local LM Studio model id first":"Paste a provider/model-id first")});
-document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEventListener("click",()=>{state.inspectorTab=button.dataset.inspectorTab;renderInspector()}));$("downloadArtifact").addEventListener("click",downloadCurrentArtifact);$("downloadWorkspaceZip").addEventListener("click",downloadCurrentWorkspaceZip);
+document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEventListener("click",()=>showInspectorTab(button.dataset.inspectorTab)));$("downloadArtifact").addEventListener("click",downloadCurrentArtifact);$("downloadWorkspaceZip").addEventListener("click",downloadCurrentWorkspaceZip);
 document.addEventListener("click",event=>{const copyBtn=event.target.closest("[data-copy-blueprint]");if(!copyBtn)return;const sent=copyBtn.closest("#artifactPanel")&&state.inspectorResult?.sent_messages;const text=sent?JSON.stringify({messages:sent},null,2):blueprintJson(copyBtn.dataset.copyBlueprint);if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast("Prompt copied as JSON")).catch(()=>fallbackCopy(text));else fallbackCopy(text)});
 window.addEventListener("message",event=>{
   if(!event.data) return;
