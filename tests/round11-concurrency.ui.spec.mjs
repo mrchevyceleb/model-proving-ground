@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { DatabaseSync } from "node:sqlite";
-import { startIsolatedUiServer } from "./ui-server-helper.mjs";
+import { holdJsonResponse, startIsolatedUiServer } from "./ui-server-helper.mjs";
 
 let srv, dbPath, BASE, modelId;
 const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
@@ -88,25 +88,29 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
 
   // --- B16 + M13: Out-of-order refresh MUST NEVER resurrect older row_gen, and replacement re-sorts newest-first ---
   {
-    const olderResp = defer();
-    let intercepted = 0;
-    const handler = async (route) => {
-      if (intercepted === 0) {
-        intercepted++;
-        const resp = await route.fetch();
-        const body = await resp.text();
-        const headers = resp.headers();
-        await olderResp.promise;
-        await route.fulfill({ status: resp.status(), headers, body });
-        return;
+    const heldA = defer(), releaseA = defer(), capturedB = defer(), releaseB = defer();
+    let count = 0;
+    const handler = async route => {
+      if (++count === 1) {
+        heldA.resolve();
+        await releaseA.promise;
+        return route.continue();
+      }
+      if (count === 2) {
+        const response = await route.fetch();
+        capturedB.resolve(await response.json());
+        await releaseB.promise;
+        return route.fulfill({ response });
       }
       await route.continue();
     };
     await page.route("**/api/results?*", handler);
-
-    // Start refresh A (older server snapshot) and hold its already-fetched response.
-    const refreshOld = page.evaluate(() => refreshResults());
-    await expect.poll(() => intercepted).toBe(1);
+    const a = page.evaluate(() => refreshResults());
+    await heldA.promise;
+    const b = page.evaluate(() => refreshResults());
+    const stale = await capturedB.promise;
+    expect(stale.find(r => r.id === b16Run.id)).toMatchObject({ row_gen: b16Run.row_gen, score: "30" });
+    expect(stale[0].id).not.toBe(b16Run.id);
 
     // Replace b16Run in DB with a much newer created timestamp and higher row_gen + score 88.
     const newerCreated = Date.now() + 60_000;
@@ -118,11 +122,12 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
       ).run(b16Run.id, newerCreated, modelId);
     } finally { db.close(); }
 
-    // Start refresh B (newer snapshot) -> finishes BEFORE A resolves.
-    await page.evaluate(() => refreshResults());
-    // Now release older refresh A -> MUST NOT overwrite newer generation or regress order.
-    olderResp.resolve();
-    await refreshOld;
+    // A executes on the new generation. B has a higher request sequence but older bytes.
+    releaseA.resolve();
+    await a;
+    expect(await page.evaluate(() => state.results[0].id)).toBe(b16Run.id);
+    releaseB.resolve();
+    await b;
     await page.unroute("**/api/results?*", handler);
 
     const b16State = await page.evaluate((id) => {
@@ -140,13 +145,14 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
 
   // --- B17: switchBattery records deletion watermark so deleted create never resurrects ---
   {
-    const created = (await apiJson("/api/results", {
-      method: "POST",
-      body: JSON.stringify({ modelId, testId: "banana-coffee", benchmarkVersion: "v3.0", output: "<html>TMP</html>", autoScore: false }),
-    })).body;
-    await page.evaluate((row) => {
-      localCreated.set(row.id, { row, rowGen: row.row_gen, afterFetchSeq: listFetchSeq + 100 });
-    }, created);
+    const create = await holdJsonResponse(page, "**/api/results");
+    await page.evaluate(() => openDocumentResult("banana-coffee"));
+    await page.locator("#manualResultOutput").fill("<html>TMP</html>");
+    await page.locator("#manualResultSave").click();
+    const created = await create.body;
+    expect(created).toMatchObject({ test_id: "banana-coffee", output: "<html>TMP</html>" });
+    await page.evaluate(() => refreshResults());
+    expect(await page.evaluate(id => lastListSnapshotByVer.get("v3.0").ids.get(id), created.id)).toBe(created.row_gen);
     const db = new DatabaseSync(dbPath);
     try { db.prepare("DELETE FROM results WHERE id=?").run(created.id); } finally { db.close(); }
 
@@ -154,6 +160,13 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
       await switchBattery("v2.0");
       await switchBattery("v3.0");
     });
+    expect(await page.evaluate(id => {
+      const snap = lastListSnapshotByVer.get("v3.0");
+      return [activeBatteryVersion(), pendingCreates.size, snap.ids.has(id), snap.maxRowGen];
+    }, created.id)).toEqual(["v3.0", 1, false, created.row_gen + 1]);
+    create.release();
+    await page.waitForFunction(() => pendingCreates.size === 0);
+    await expect(page.locator("#toast")).toHaveText("This result was already deleted.");
     const resurrected = await page.evaluate((id) => ({
       inState: state.results.some((r) => r.id === id),
       inLocal: localCreated.has(id),
@@ -169,6 +182,10 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
     await expect(page.locator("#inspectorModal.open")).toBeVisible();
     await expect(page.locator("#saveScore")).toBeEnabled();
 
+    await page.locator("#playCtaPreview").click();
+    const preview = page.frameLocator("#artifactFrame").locator("body");
+    await expect(preview).toContainText("PARKOUR_REV1");
+
     // Another writer changes output bytes in DB (bumping output_version) while inspector is open on REV1.
     const db = new DatabaseSync(dbPath);
     try {
@@ -178,6 +195,10 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
     await page.evaluate(() => refreshResults());
     await page.locator('[data-inspector-tab="raw"]').click();
     await expect(page.locator("#artifactPanel")).toContainText("PARKOUR_REV2");
+
+    await page.locator('[data-inspector-tab="artifact"]').click();
+    await page.locator("#playCtaPreview").click();
+    await expect(preview).toContainText("PARKOUR_REV2");
 
     // Attempt to save grade prepared for REV1 -> server must reject with 409 (expectedOutputVersion mismatch).
     const patchPromise = page.waitForResponse((r) => r.url().includes(`/api/results/${b18Run.id}`) && r.request().method() === "PATCH");

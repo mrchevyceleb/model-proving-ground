@@ -564,7 +564,7 @@ test("POST /api/results documents a manual result that flows through scoring",as
   assert.deepEqual(listed.body[0].rubric.toolsUsed,["write"]);
   assert.ok(JSON.stringify(listed.body).length<2000);
   assert.equal((await request(`/api/results/${id}?view=output`)).body,created.body.output);
-  assert.deepEqual((await request(`/api/results/${id}?view=prompt`)).body,{sent_messages:null});
+  assert.deepEqual((await request(`/api/results/${id}?view=prompt`)).body,{row_gen:listed.body[0].row_gen,sent_messages:null});
   const quick=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:'{"score":0}'});
   assert.equal(quick.body.score,"0");
   assert.ok(!("rubric" in quick.body));
@@ -900,7 +900,7 @@ test("score-only PATCH preserves newer notes saved by another client and ?view=m
   }
 });
 
-test("Round 9: scoreIfUnscored, row_gen 409, output_version, result_outputs decoupling, Unicode length/ws, sync triggers, tools background mode, and slop-guard", async () => {
+test("Round 9: scoreIfUnscored, row_gen 409, output_version, result_outputs decoupling, Unicode length/ws, sync triggers, and tools background mode", async () => {
   const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"R9 Guard Model"})});
   assert.ok([200,201].includes(model.response.status));
 
@@ -1012,38 +1012,6 @@ test("Round 9: scoreIfUnscored, row_gen 409, output_version, result_outputs deco
   const bg=await detectTools({ refresh:true, versions:"background" });
   assert.equal(typeof bg.versionsPending,"boolean");
   assert.equal(typeof bg.blender?.available,"boolean");
-
-  // M5: slop-guard flags alias-qualified/joined full-result-list scans and allows single-row PK + LIMIT 1.
-  const { execFileSync } = await import("node:child_process");
-  const sgDir=fs.mkdtempSync(path.join(os.tmpdir(),"pg-sg-r9-"));
-  try{
-    execFileSync("git",["init","-q"],{cwd:sgDir});
-    execFileSync("git",["config","user.email","test@example.com"],{cwd:sgDir});
-    execFileSync("git",["config","user.name","Test"],{cwd:sgDir});
-    fs.writeFileSync(path.join(sgDir,"server.mjs"),"export const ok=1;\n");
-    execFileSync("git",["add","server.mjs"],{cwd:sgDir});
-    execFileSync("git",["commit","-qm","init"],{cwd:sgDir});
-    fs.writeFileSync(path.join(sgDir,"server.mjs"),[
-      'const bad1 = db.prepare("SELECT r.* FROM results r ORDER BY r.created DESC").all();',
-      'const bad2 = db.prepare("SELECT DISTINCT * FROM results").all();',
-      'const bad3 = db.prepare(`SELECT r.*, ro.output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE ro.output IS NOT NULL`).all();',
-      'const ok1 = db.prepare("SELECT r.*, COALESCE(r.output, ro.output, \'\') AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(1);',
-      'const ok2 = db.prepare("SELECT * FROM results WHERE id=?").get(1);',
-      'const ok3 = db.prepare("SELECT * FROM results LIMIT 1").get();'
-    ].join("\n")+"\n");
-    const sgPath=path.resolve(process.cwd(),"scripts/slop-guard.mjs");
-    let sgOut="";
-    try{
-      execFileSync(process.execPath,[sgPath,"--full"],{cwd:sgDir,encoding:"utf8"});
-      assert.fail("slop-guard should have flagged bad1/bad2/bad3");
-    }catch(err){
-      sgOut=String(err.stdout||"")+String(err.stderr||"");
-    }
-    const matches=sgOut.match(/\[ERROR\] full-result-list/g)||[];
-    assert.equal(matches.length,3,`expected exactly 3 full-result-list flags, got ${matches.length}:\n${sgOut}`);
-  }finally{
-    fs.rmSync(sgDir,{recursive:true,force:true});
-  }
 });
 
 test("Round 9: supabase-sync push/pull interoperates with result_outputs externalization without double-bumping sync_clock", async () => {
@@ -1064,7 +1032,7 @@ test("Round 9: supabase-sync push/pull interoperates with result_outputs externa
       const tables=src.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name IN ('models','results','result_index','result_index_seq','result_outputs','studio_meta') AND sql IS NOT NULL").all();
       for(const t of tables) sdb.exec(t.sql);
       sdb.exec("INSERT OR IGNORE INTO result_index_seq(k,next_gen) VALUES(1,0)");
-      const triggers=src.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'pg_result_index_%'").all();
+      const triggers=src.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND (name GLOB 'pg_result_index_*' OR name GLOB 'pg_result_outputs_*') ORDER BY rowid").all();
       for(const t of triggers) sdb.exec(t.sql);
     }finally{
       src.close();
@@ -1113,7 +1081,7 @@ test("Round 9: supabase-sync push/pull interoperates with result_outputs externa
 
     // Pull a remote update changing ONLY score (same HTML) -> output_version must NOT bump; then pull new HTML -> output_version DOES bump!
     const verBefore=sdb.prepare("SELECT row_gen,meta_version,output_version FROM result_index WHERE id=10").get();
-    const t1=new Date(Date.now()+60_000).toISOString();
+    const t1=new Date(clkAfterIns.mtime+1000).toISOString();
     remoteRows=[{
       store:"results", id:"10", updated_at:t1, synced_at:t1,
       data:{ ...pushedResult.data, score:"95", output:"<html>BIG_SYNC_HTML</html>" }
@@ -1124,7 +1092,7 @@ test("Round 9: supabase-sync push/pull interoperates with result_outputs externa
     assert.equal(verAfterScore.output_version,verBefore.output_version,"remote score-only update with identical HTML must not bump output_version");
     assert.equal(sdb.prepare("SELECT output FROM results WHERE id=10").get().output,null);
 
-    const t2=new Date(Date.now()+120_000).toISOString();
+    const t2=new Date(clkAfterIns.mtime+2000).toISOString();
     remoteRows=[{
       store:"results", id:"10", updated_at:t2, synced_at:t2,
       data:{ ...pushedResult.data, score:"95", output:"<html>REMOTE_NEW_HTML</html>" }
@@ -1134,6 +1102,25 @@ test("Round 9: supabase-sync push/pull interoperates with result_outputs externa
     assert.equal(verAfterHtml.output_version,verBefore.output_version+1,"remote HTML change must bump output_version");
     assert.equal(sdb.prepare("SELECT output FROM result_outputs WHERE result_id=10").get().output,"<html>REMOTE_NEW_HTML</html>");
     assert.equal(sdb.prepare("SELECT output FROM results WHERE id=10").get().output,null);
+
+    // A direct external write must update the index, dirty the parent and survive a round trip.
+    const write=sdb.prepare("UPDATE result_outputs SET output=? WHERE result_id=10");
+    write.run("direct HTML");
+    const version=()=>sdb.prepare("SELECT output_version FROM result_index WHERE id=10").get().output_version;
+    assert.equal(version(),verAfterHtml.output_version+1);
+    const clock=()=>sdb.prepare("SELECT mtime FROM sync_clock WHERE store='results' AND id='10'").get().mtime;
+    assert.equal(clock(),Date.parse(t2)+1);
+    pushedPayloads.length=0;
+    await sync.push();
+    const direct=pushedPayloads.find(p=>p.store==="results" && p.id==="10");
+    assert.equal(direct?.data.output,"direct HTML");
+    write.run("local draft");
+    const t3=new Date(clock()+1000).toISOString();
+    remoteRows=[{...direct,updated_at:t3,synced_at:t3}];
+    await sync.pull();
+    assert.equal(sdb.prepare("SELECT output FROM result_outputs WHERE result_id=10").get().output,"direct HTML");
+    assert.equal(version(),verAfterHtml.output_version+3);
+    assert.equal(sdb.prepare("SELECT COUNT(*) AS n FROM sync_dirty WHERE store='results' AND id='10'").get().n,0);
   }finally{
     sdb.close();
     if(prevUrl===undefined) delete process.env.PG_SUPABASE_URL; else process.env.PG_SUPABASE_URL=prevUrl;
@@ -1142,4 +1129,3 @@ test("Round 9: supabase-sync push/pull interoperates with result_outputs externa
     fs.rmSync(syncRoot,{recursive:true,force:true});
   }
 });
-

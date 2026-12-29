@@ -1499,13 +1499,33 @@ function toast(message){const element=$("toast");element.textContent=message;ele
 function testById(id){const c=state.config||{};return[...(c.tests||[]),...(c.extraTests||[]),...(c.retiredTests||[])].find(test=>test.id===id)}
 function modelById(id){return state.models.find(model=>Number(model.id)===Number(id))}
 const runHistory=new Map(),statsByModel=new Map();
-const SAFE_META_KEYS=["score","scored","correctness","quality","corr","qual","notes","status","error","duration_ms","finish_reason","completed","output_length","has_output","usage","meta_version"];
-const SNAP_META_KEYS=[...SAFE_META_KEYS,"row_gen","output_version"];
+const SUMMARY_META_KEYS=["score","scored","correctness","quality","corr","qual","notes","status","error","duration_ms","finish_reason","completed","output_length","has_output","usage","meta_version",
+  "model","test","date","type","started","run_index","run_total","reasoning_level","effective_battery"];
+
+const SNAPSHOT_KEYS=["id","created","model_id","test_id","benchmark_version","source","batch_id","row_gen","output_version",...SUMMARY_META_KEYS];
 const latestKnownResult=new Map(),localCreated=new Map(),pendingCreates=new Map(),lastListSnapshotByVer=new Map();
 let listFetchSeq=0,manualResultSeq=0;
 function rowGenOf(row){return Number(row?.row_gen)||0}
 function metaVer(row){return Number(row?.meta_version)||0}
 function outputVer(row){return Number(row?.output_version)||0}
+function inspectorTarget(row){
+  return {id:row.id,rowGen:rowGenOf(row),outputVersion:outputVer(row),modelId:row.model_id,testId:row.test_id};
+}
+function requireRun(row,returned){
+  const gen=rowGenOf(row);
+  if(gen&&(rowGenOf(returned)!==gen||rowGenOf(latestKnownResult.get(row.id))>gen)){
+    throw new Error("This run was deleted and replaced. Refresh to load the current run.");
+  }
+  return returned;
+}
+function cachedForRun(cache,row){
+  const entry=cache.get(row.id);
+  return entry?.row_gen===row.row_gen?entry:null;
+}
+function assetUrl(row,path){
+  const gen=rowGenOf(row);
+  return `/api/results/${Number(row.id)}/${path}`+(gen?`?row_gen=${gen}`:"");
+}
 function tagInlineOutput(row){
   if(row&&typeof row.output==="string"){
     row._outputRowGen=rowGenOf(row);
@@ -1548,8 +1568,13 @@ function copyMeta(target,source){
   if(!target||!source)return target;
   const trg=rowGenOf(target),srg=rowGenOf(source);
   if(trg&&srg&&trg!==srg)return target;
-  for(const key of SAFE_META_KEYS){
+  for(const key of SUMMARY_META_KEYS){
     if(source[key]!==undefined)target[key]=source[key];
+  }
+  if(source.rubric!==undefined){
+    const flags=summaryRubric(source.rubric);
+    // Keep the full detail only in the open inspector, never in board history.
+    target.rubric=target===state.inspectorResult&&flags?{...target.rubric,...flags}:flags;
   }
   if(!trg&&srg)target.row_gen=srg;
   const sov=outputVer(source);
@@ -1570,12 +1595,18 @@ function copyMeta(target,source){
   }
   return target;
 }
+function summaryRubric(rubric){
+  if(!rubric)return null;
+  return {battery:rubric.battery,toolsUsed:rubric.toolsUsed??rubric.agent?.toolsUsed,
+    hasVideo:rubric.hasVideo??Boolean(rubric.agent?.video),
+    hasCybersec:rubric.hasCybersec??Boolean(rubric.cybersec||rubric.agent?.cybersec)};
+}
 function summarySnap(row,prevSameGen=null){
-  const snap=prevSameGen?{...prevSameGen}:{};
-  for(const[k,v]of Object.entries(row)){
-    if(k==="output"||k==="_outputRowGen"||k==="_outputVersion"||k==="sent_messages")continue;
-    if(v!==undefined)snap[k]=v;
+  const snap={...prevSameGen};
+  for(const key of SNAPSHOT_KEYS){
+    if(row[key]!==undefined)snap[key]=row[key];
   }
+  if(row.rubric!==undefined)snap.rubric=summaryRubric(row.rubric);
   return snap;
 }
 function rememberRow(row){
@@ -1600,10 +1631,13 @@ function rememberRow(row){
   }
   return copyMeta({...row},prev);
 }
-function recordListSnapshot(version,rawList,maxRowGen){
-  if(!version)return false;
-  const nextMax=Number(maxRowGen)||0;
+function listWatermark(headers){
+  const raw=headers.get("X-PG-Max-Row-Gen");
+  return raw!==null&&/^\d+$/.test(raw)?Number(raw):null;
+}
+function recordListSnapshot(version,rawList,nextMax){
   const prevSnap=lastListSnapshotByVer.get(version);
+  if(nextMax==null)return !prevSnap;
   if(prevSnap&&prevSnap.maxRowGen>nextMax)return false;
   const ids=new Map();
   let oldestCreated=Infinity;
@@ -1662,9 +1696,9 @@ function rebuildRunHistory(){
 function sortResultsDesc(list){
   return list.sort((a,b)=>((Number(b.created)||0)-(Number(a.created)||0))||((Number(b.id)||0)-(Number(a.id)||0)));
 }
-function setResults(rows,{fetchSeq=null,maxRowGen=0,version=null}={}){
+function setResults(rows,{fetchSeq=null,maxRowGen=null,version=null}={}){
   const rawList=Array.isArray(rows)?rows:[];
-  if(fetchSeq!=null&&version)recordListSnapshot(version,rawList,maxRowGen);
+  if(fetchSeq!=null&&version&&!recordListSnapshot(version,rawList,maxRowGen))return false;
   let needsSort=false;
   const merged=[];
   for(const row of rawList){
@@ -1683,7 +1717,7 @@ function setResults(rows,{fetchSeq=null,maxRowGen=0,version=null}={}){
     const seen=new Set(merged.map(r=>r.id));
     for(const[id,entry]of localCreated){
       if(seen.has(id)||wasDeletedAfterCreate(entry.row)){localCreated.delete(id);continue}
-      const listPredatesCreate=(maxRowGen>0&&entry.rowGen>0)
+      const listPredatesCreate=(maxRowGen!=null&&entry.rowGen>0)
         ? entry.rowGen>maxRowGen
         : entry.afterFetchSeq>=fetchSeq;
       if(listPredatesCreate){
@@ -1703,6 +1737,7 @@ function setResults(rows,{fetchSeq=null,maxRowGen=0,version=null}={}){
     }
   }
   if(fetchSeq!=null)pruneLatestKnownResult();
+  return true;
 }
 function resultsFor(modelId,testId){return runHistory.get(Number(modelId)+":"+testId)||[]}
 // Rank so empty cancelled/failed re-runs never hide a real completed artifact.
@@ -2239,10 +2274,14 @@ async function switchBattery(version){
     if(seq!==batterySwitchSeq) return;
     listFetchSeq++;
     const nextVersion=nextConfig.version||version;
-    const maxRowGen=Number(resSnap.headers.get("X-PG-Max-Row-Gen"))||0;
+    const maxRowGen=listWatermark(resSnap.headers);
+    const previousConfig=state.config;
     state.activeVersion=nextVersion;
     state.config=nextConfig;
-    setResults(resSnap.data,{fetchSeq,maxRowGen,version:nextVersion});
+    if(!setResults(resSnap.data,{fetchSeq,maxRowGen,version:nextVersion})){
+      state.config=previousConfig;
+      throw new Error("Outdated results. Please switch batteries again.");
+    }
     loadPrompts();
     detailCache.clear();
     cybersecCache.clear();
@@ -2955,14 +2994,13 @@ async function refreshResults(){
   const ver=activeBatteryVersion();
   const fetchSeq=++listFetchSeq;
   const {data:rows,headers}=await apiWithHeaders(`/api/results?version=${encodeURIComponent(ver)}&limit=5000`);
-  const maxRowGen=Number(headers.get("X-PG-Max-Row-Gen"))||0;
+  const maxRowGen=listWatermark(headers);
   if(state.batterySwitching||ver!==activeBatteryVersion())return;
   const rawList=Array.isArray(rows)?rows:[];
   const prevSnap=lastListSnapshotByVer.get(ver);
-  const newerServerSnap=Boolean(maxRowGen>0&&maxRowGen>(prevSnap?.maxRowGen||0));
-  const olderServerSnap=Boolean(maxRowGen>0&&prevSnap&&maxRowGen<prevSnap.maxRowGen);
+  const newerServerSnap=maxRowGen!=null&&(!prevSnap||maxRowGen>prevSnap.maxRowGen);
+  const olderServerSnap=prevSnap&&(maxRowGen==null||maxRowGen<prevSnap.maxRowGen);
   if(olderServerSnap||(fetchSeq!==listFetchSeq&&!newerServerSnap)){
-    if(newerServerSnap)recordListSnapshot(ver,rawList,maxRowGen);
     // Record every observed snapshot in latestKnownResult (even for rows not yet in state.results)
     // so a later-resolving refresh inherits the newer version, and replace board rows cleanly when
     // row_gen advances without ever mutating an open inspector's target generation.
@@ -3230,7 +3268,12 @@ async function renderCompareOutputs(models){
   const shown=stage.visibleModels;
   const test=testById(state.compareTestId);
   columns.className=`output-columns layout-${stage.effectiveLayout}`;
-  const fp=activeBatteryVersion()+"|"+stage.effectiveLayout+"|"+shown.map(m=>{const r=currentTestResult(m.id,test);return m.id+":"+(r?r.id+":"+rowGenOf(r)+":"+outputVer(r)+":"+r.status+":"+r.has_output:"none")}).join("|")+"@"+state.compareTestId+"#"+models.map(m=>m.id).join(",");
+  // Invalidate on displayed metadata. A grade or note alone must not restart playback.
+  const fp=JSON.stringify([activeBatteryVersion(),stage.effectiveLayout,state.compareTestId,models.map(m=>m.id),shown.map(m=>{
+    const r=currentTestResult(m.id,test);
+    return [m.id,resultReasoningLevel(r,m),r?.id,rowGenOf(r),outputVer(r),r?.status,r?.has_output,
+      r?.effective_battery,Boolean(r?.rubric?.hasVideo),Boolean(r?.rubric?.hasCybersec)];
+  })]);
   if(columns.dataset.fp===fp){
     shown.forEach(model=>{const col=columns.querySelector(`article.output-column[data-mid="${model.id}"]`);if(!col)return;const span=col.querySelector(".output-column-score");const result=currentTestResult(model.id,test);if(span)span.textContent=isScoredResult(result)?result.score:"··"});
     return;
@@ -3249,9 +3292,10 @@ async function renderCompareOutputs(models){
     const result=currentTestResult(model.id,test);
     if(hasVideo(result,test))return {model,detail:result,failed:false};
     if(!result||(!result.has_output&&test.outputType!=="cybersec"))return {model,failed:false};
-    let failed=false;
-    const [detail]=await Promise.all([getResultDetail(result).catch(()=>{failed=true;return null}),test.outputType==="cybersec"&&fetchCybersecData(result.id)]);
-    return {model,detail,failed};
+    try{
+      const [detail]=await Promise.all([getResultDetail(result),test.outputType==="cybersec"&&fetchCybersecData(result)]);
+      return {model,detail:requireRun(result,detail)};
+    }catch{return {model,failed:true}}
   }));
   if(!slots[0]?.isConnected)return;
   if(details.some(entry=>entry.failed))delete columns.dataset.fp;
@@ -3294,7 +3338,7 @@ function hasVideo(result,test){return test?.outputType==="video"&&result?.rubric
 function videoArtifact(result,className){
   // Video keeps the frame layout but sits on black so 16:9 doesn't show white bands.
   const agent=result.rubric?.agent||{};
-  if(agent.video||result.rubric?.hasVideo)return`<video data-trailer class="${className}" style="background:#000" controls preload="metadata" src="/api/results/${Number(result.id)}/video"></video>`;
+  if(agent.video||result.rubric?.hasVideo)return`<video data-trailer class="${className}" style="background:#000" controls preload="metadata" src="${assetUrl(result,"video")}"></video>`;
   const lead="This trailer didn't render, so there's no video to watch.";
   return`<pre class="output-pre">${escapeHtml(agent.renderError?`${lead} Here's what the renderer said about the model's build:\n\n${agent.renderError}`:lead)}</pre>`;
 }
@@ -3414,8 +3458,8 @@ function renderCollabMarkup(data,modelLabel,{step=1,radarOn=true,compact=false,s
     :"";
   const videoPaneHtml=activeMode==="video"?(()=>{
     const mediaHtml=videoInfo.hasVideo&&result?.id
-      ?`<video data-trailer class="collab-video-player" controls preload="metadata" src="/api/results/${Number(result.id)}/video"></video>
-        <div class="collab-video-meta"><span>Rendered 30s kinetic recap + self-grade video</span><a class="secondary-btn" href="/api/results/${Number(result.id)}/video" download style="text-decoration:none;padding:6px 12px;font-size:12.5px">↓ Download MP4</a></div>`
+      ?`<video data-trailer class="collab-video-player" controls preload="metadata" src="${assetUrl(result,"video")}"></video>
+        <div class="collab-video-meta"><span>Rendered 30s kinetic recap + self-grade video</span><a class="secondary-btn" href="${assetUrl(result,"video")}" download style="text-decoration:none;padding:6px 12px;font-size:12.5px">↓ Download MP4</a></div>`
       :videoInfo.renderError
         ?`<pre class="output-pre" style="height:auto;max-height:360px;border-radius:12px;border:1px solid var(--line)">${escapeHtml("The 30s kinetic video didn't render:\n\n"+videoInfo.renderError)}</pre>`
         :`<div class="cybersec-diag"><b>30s Kinetic Video Addendum</b>${escapeHtml(videoInfo.summary||"No rendered MP4 video is attached to this collab run yet.")}</div>`;
@@ -3576,7 +3620,7 @@ const EXPLAINER_PHASES={writing:"Gemini Helium is writing the story. This can ta
 function renderCyberExplainerHtml(resultId,explainer){
   if(!explainer) return "";
   const running=explainer.status==="running",failed=explainer.status==="error",ready=explainer.videoAvailable;
-  const src=`/api/results/${Number(resultId)}/cybersec/video?v=${safeNum(explainer.video?.bytes)}`;
+  const src=`/api/results/${Number(resultId)}/cybersec/video?v=${safeNum(explainer.video?.bytes)}&row_gen=${rowGenOf(explainer)}`;
   const label=running?"Generating…":failed?"Retry Explainer Video (Gemini Helium xhigh)":ready?"Regenerate":"Generate Explainer Video (Gemini Helium xhigh)";
   const line=running?`${EXPLAINER_PHASES[explainer.phase]||"Working"} · ${formatTime(Math.max(1000,safeNum(explainer.elapsedMs)))}`
     :failed?`Last attempt failed: ${explainer.error||"unknown error"}`
@@ -3597,7 +3641,8 @@ function renderCyberExplainerHtml(resultId,explainer){
 }
 // Redraws only the video section, so polling never resets the scroll or a playing video.
 function updateCyberExplainer(panel,resultId,explainer){
-  const cached=cybersecCache.get(resultId),before=cached?.explainer;
+  if(state.inspectorId!==resultId||rowGenOf(explainer)!==rowGenOf(state.inspectorResult))return;
+  const cached=cachedForRun(cybersecCache,state.inspectorResult),before=cached?.explainer;
   if(cached) cached.explainer=explainer;
   const section=panel.querySelector("#cyberExplainer");
   if(!section) return;
@@ -3622,7 +3667,7 @@ function pollCyberExplainer(panel,resultId){
 function bindCyberExplainer(panel,resultId){
   panel.querySelector("[data-generate-explainer]")?.addEventListener("click",async event=>{
     event.currentTarget.disabled=true;
-    try{updateCyberExplainer(panel,resultId,await api(`/api/results/${Number(resultId)}/cybersec/explainer`,{method:"POST",body:"{}"}))}
+    try{updateCyberExplainer(panel,resultId,await api(assetUrl(state.inspectorResult,"cybersec/explainer"),{method:"POST",body:"{}"}))}
     catch(error){toast(error.message);const button=panel.querySelector("[data-generate-explainer]");if(button)button.disabled=false}
   });
 }
@@ -3694,16 +3739,15 @@ function renderCybersecPanelHtml(result,fetched,{compact=false}={}){
     ${eventsHtml}
   </div>`;
 }
-async function fetchCybersecData(resultId,{fresh=false}={}){
-  if(!fresh&&cybersecCache.has(resultId)) return cybersecCache.get(resultId);
+async function fetchCybersecData(result,{fresh=false}={}){
+  const resultId=result.id,cached=cachedForRun(cybersecCache,result);
+  if(!fresh&&cached)return cached;
   try{
-    const data=await api(`/api/results/${Number(resultId)}/cybersec`);
+    const data=requireRun(result,await api(assetUrl(result,"cybersec")));
     cybersecCache.set(resultId,data);
     return data;
   }catch{
-    const fallback={unavailable:true};
-    cybersecCache.set(resultId,fallback);
-    return fallback;
+    return {unavailable:true};
   }
 }
 function postCybersecToFrame(frame,result,fetched){
@@ -3721,7 +3765,7 @@ function compareArtifact(detail,test,modelLabel=""){
   if(!detail?.output&&!hasVideo(detail,test)&&test.outputType!=="cybersec")return`<div class="no-output">No completed output for this test.</div>`;
   if(test.outputType==="cybersec"){
     if(!detail)return`<div class="no-output">No completed run for this test.</div>`;
-    return renderCybersecPanelHtml(detail,cybersecCache.get(detail.id)||null,{compact:true});
+    return renderCybersecPanelHtml(detail,cachedForRun(cybersecCache,detail),{compact:true});
   }
   if(test.outputType==="video")return videoArtifact(detail,"output-frame");
   if(test.outputType==="collab")return renderCollabMarkup(parseCollabOutput(detail.output),modelLabel||detail.model,{step:state.compareCollabStep,radarOn:state.collabSlopRadar,compact:true,scope:"compare",result:detail,test});
@@ -3852,18 +3896,10 @@ async function openResultInspector(result,tab){
       await savingResultPromises.get(result.id).catch(()=>{});
       if(seq!==inspectorLoadSeq)return;
     }
-    detail=rememberRow(detail);
-    const latestAfter=latestKnownResult.get(detail.id);
-    if(latestAfter&&rowGenOf(latestAfter)&&rowGenOf(detail)&&rowGenOf(detail)<rowGenOf(latestAfter)){
-      detailCache.delete(detail.id);
-      detail=(canPlayHtmlArtifact(detail,test)||hasVideo(detail,test))
-        ? rememberRow(await api(`/api/results/${detail.id}?view=meta`))
-        : await getResultDetail(latestAfter);
-      if(seq!==inspectorLoadSeq)return;
-    }
+    detail=requireRun(result,rememberRow(detail));
     if(!(canPlayHtmlArtifact(detail,test)||hasVideo(detail,test))&&!hasValidInlineOutput(detail,latestKnownResult.get(detail.id)||detail)){
       detailCache.delete(detail.id);
-      detail=await getResultDetail(latestKnownResult.get(detail.id)||detail);
+      detail=requireRun(result,await getResultDetail(latestKnownResult.get(detail.id)||detail));
       if(seq!==inspectorLoadSeq)return;
     }
     if(hasValidInlineOutput(detail,latestKnownResult.get(detail.id)||detail)){
@@ -3871,7 +3907,7 @@ async function openResultInspector(result,tab){
     }
     inspectorLoading=false;
     state.inspectorId=detail.id;
-    state.inspectorTarget={id:detail.id,rowGen:rowGenOf(detail),outputVersion:outputVer(detail),modelId:detail.model_id,testId:detail.test_id};
+    state.inspectorTarget=inspectorTarget(detail);
     const listRow=state.results.find(r=>r.id===detail.id);
     if(listRow&&(!rowGenOf(listRow)||!rowGenOf(detail)||rowGenOf(listRow)===rowGenOf(detail)))copyMeta(listRow,detail);
     state.collabStep=1;state.collabViewMode="transcript";
@@ -4090,7 +4126,7 @@ function applySavedResult(saved,{isCreate=false}={}){
       statsByModel.clear();
     }
   }else{
-    const {output,_outputRowGen,_outputVersion,...summary}=merged;
+    const {output}=merged,summary=summarySnap(merged);
     if(output!==undefined){
       summary.output_length=[...String(output)].length;
       summary.has_output=Boolean(String(output).trim());
@@ -4264,8 +4300,8 @@ function openPrompt(testId){
 function canPlayHtmlArtifact(result,test){
   return test?.outputType==="html" && result.status==="complete" && (result.has_output||Boolean(result.output?.trim()));
 }
-function openArtifactInBrowser(resultId){
-  const url=`/api/results/${Number(resultId)}/play`;
+function openArtifactInBrowser(result){
+  const url=assetUrl(result,"play");
   const win=window.open(url,"_blank","noopener,noreferrer");
   if(!win){toast("Popup blocked. Allow popups for this site, then try again.");return}
   toast("Opened playable artifact in a new tab");
@@ -4345,26 +4381,27 @@ function renderWorkspaceDrawerInner(result,artifactEntry){
   const badgeText=artifactEntry?.loading&&!badgeBits.length?"Scanning…":(badgeBits.join(" · ")||"Summary");
   return {badgeText,bodyHtml:`${zipBarHtml}${toolsHtml}${filesHtml}`};
 }
-async function fetchResultArtifacts(resultId){
-  const cached=artifactListCache.get(resultId);
-  if(cached) return cached.pending||cached;
-  const entry={loading:true,files:[],hasWorkspaceZip:false};
+async function fetchResultArtifacts(result){
+  const resultId=result.id;
+  const cached=cachedForRun(artifactListCache,result);
+  if(cached)return cached.pending||cached;
+  const entry={loading:true,files:[],hasWorkspaceZip:false,row_gen:result.row_gen};
   artifactListCache.set(resultId,entry);
-  return entry.pending=loadResultArtifacts(resultId);
+  return entry.pending=loadResultArtifacts(result).then(done=>{
+    done.row_gen=result.row_gen;
+    if(artifactListCache.get(resultId)===entry)artifactListCache.set(resultId,done);
+    return done;
+  });
 }
-async function loadResultArtifacts(resultId){
+async function loadResultArtifacts(result){
   try{
-    const data=await api(`/api/results/${Number(resultId)}/artifacts`);
+    const data=await api(assetUrl(result,"artifacts"));
     const rawList=Array.isArray(data)?data:(Array.isArray(data?.files)?data.files:Array.isArray(data?.artifacts)?data.artifacts:[]);
     const files=rawList.map(item=>typeof item==="string"?{path:item,size:null}:{path:String(item?.path||item?.name||""),size:item?.size??null}).filter(f=>f.path);
     const hasWorkspaceZip=Boolean(data?.hasWorkspaceZip??files.length>0);
-    const done={loading:false,files,hasWorkspaceZip,hasMultiFileWebApp:Boolean(data?.hasMultiFileWebApp)};
-    artifactListCache.set(resultId,done);
-    return done;
+    return {loading:false,files,hasWorkspaceZip,hasMultiFileWebApp:Boolean(data?.hasMultiFileWebApp)};
   }catch{
-    const done={loading:false,files:[],hasWorkspaceZip:false};
-    artifactListCache.set(resultId,done);
-    return done;
+    return {loading:false,files:[],hasWorkspaceZip:false};
   }
 }
 function renderInspector(){
@@ -4394,8 +4431,8 @@ function renderInspectorHead(){
   const openButton=$("openArtifactTab"),playable=canPlayHtmlArtifact(result,test);
   openButton.hidden=!playable;
   openButton.disabled=!playable;
-  openButton.onclick=playable?()=>openArtifactInBrowser(result.id):null;
-  syncWorkspaceZipButton(result,test,artifactListCache.get(result.id)||{loading:shouldShowWorkspaceDrawer(result,test,null),files:[],hasWorkspaceZip:false});
+  openButton.onclick=playable?()=>openArtifactInBrowser(result):null;
+  syncWorkspaceZipButton(result,test,cachedForRun(artifactListCache,result)||{loading:shouldShowWorkspaceDrawer(result,test,null),files:[],hasWorkspaceZip:false});
   const think=resultReasoningLevel(result,model);
   const headUsage=usageBreakdown(result);
   const headTok=headUsage.hasReasoning
@@ -4427,16 +4464,15 @@ async function renderArtifactPanel(result,test){
     panel.textContent="Loading…";
     try{
       if(tab==="prompt"){
-        if(result.sent_messages===undefined)result.sent_messages=(await api(`/api/results/${result.id}?view=prompt`)).sent_messages;
+        if(result.sent_messages===undefined){
+          const prompt=await api(`/api/results/${result.id}?view=prompt`);
+          result.sent_messages=requireRun(result,prompt).sent_messages;
+        }
         await state.promptReady;
         if(state.inspectorResult===result&&state.inspectorTab===tab)panel.innerHTML=renderPromptBlueprint(test,result);
       }else{
-        const detail=await getResultDetail(result);
+        const detail=requireRun(result,await getResultDetail(result));
         if(state.inspectorResult!==result||state.inspectorTab!==tab)return;
-        if(state.inspectorTarget?.id===result.id&&state.inspectorTarget.rowGen&&rowGenOf(detail)&&rowGenOf(detail)!==state.inspectorTarget.rowGen){
-          panel.textContent="This run was deleted and replaced. Refresh to load the current run.";
-          return;
-        }
         if(typeof detail.output==="string"){
           result.output=detail.output;
           result._outputRowGen=detail._outputRowGen;
@@ -4450,24 +4486,21 @@ async function renderArtifactPanel(result,test){
     return;
   }
   if(test.outputType==="cybersec"){
-    const cached=cybersecCache.get(result.id)||null;
+    const cached=cachedForRun(cybersecCache,result);
     if(state.inspectorTab==="visualizer"){
       panel.innerHTML=`<iframe id="cybersecVisualizerFrame" class="artifact-frame cybersec-frame" src="/api/cybersec/visualizer" sandbox="allow-scripts" title="2026 Cybersecurity Gauntlet Visualizer"></iframe>`;
       const frame=$("cybersecVisualizerFrame");
-      const sendNow=data=>postCybersecToFrame(frame,result,data);
-      frame.addEventListener("load",()=>{
-        if(cybersecCache.has(result.id)) sendNow(cybersecCache.get(result.id));
-        else fetchCybersecData(result.id).then(data=>{if(state.inspectorId===result.id) sendNow(data)});
+      const data=cached||fetchCybersecData(result);
+      frame.addEventListener("load",async()=>{
+        const fetched=await data;
+        if(frame.isConnected&&state.inspectorResult===result)postCybersecToFrame(frame,result,fetched);
       });
-      if(!cybersecCache.has(result.id)){
-        fetchCybersecData(result.id).then(data=>{if(state.inspectorId===result.id&&state.inspectorTab==="visualizer") sendNow(data)});
-      }
       return;
     }
     drawCybersecPanel(panel,result,cached);
     // Always refresh: an explainer may have finished since this run was last opened.
-    fetchCybersecData(result.id,{fresh:true}).then(data=>{
-      if(state.inspectorId===result.id&&state.inspectorTab==="artifact") drawCybersecPanel(panel,result,data);
+    fetchCybersecData(result,{fresh:true}).then(data=>{
+      if(state.inspectorResult===result&&state.inspectorTab==="artifact") drawCybersecPanel(panel,result,data);
     });
     return;
   }
@@ -4477,12 +4510,8 @@ async function renderArtifactPanel(result,test){
     if((test.outputType==="collab"||test.outputType!=="html"||!canPlayHtmlArtifact(result,test))&&!hasValidInlineOutput(result,expectedForPanel)){
       panel.textContent="Loading…";
       try{
-        const detail=await getResultDetail(result);
+        const detail=requireRun(result,await getResultDetail(result));
         if(state.inspectorResult!==result||state.inspectorTab!==tab)return;
-        if(state.inspectorTarget?.id===result.id&&state.inspectorTarget.rowGen&&rowGenOf(detail)&&rowGenOf(detail)!==state.inspectorTarget.rowGen){
-          panel.textContent="This run was deleted and replaced. Refresh to load the current run.";
-          return;
-        }
         result.output=detail.output;
         result._outputRowGen=detail._outputRowGen;
         result._outputVersion=detail._outputVersion;
@@ -4511,25 +4540,20 @@ async function renderArtifactPanel(result,test){
         <h3>${isDesktop?"Run this app on your computer":"Play this in a real browser tab"}</h3>
         <p>${isDesktop?"Download the full app as a .zip to run it on your computer, or open it in a browser tab.":"Builds like this want the full screen, your mouse and your keyboard. The tiny preview can't give them that reliably."}</p>
         ${isDesktop?`<button class="primary-btn" id="playCtaZipButton" type="button">↓ Download App (.zip)</button><button class="secondary-btn" id="playCtaButton" type="button" style="width:100%;margin-top:8px">↗ Open preview in browser</button>`:`<button class="primary-btn" id="playCtaButton" type="button">↗ Open in browser</button>`}
-        <button class="ghost" id="playCtaPreview" type="button" ${artifactListCache.get(result.id)?.hasMultiFileWebApp?"hidden":""}>Show tiny preview anyway</button>
+        <button class="ghost" id="playCtaPreview" type="button" ${cachedForRun(artifactListCache,result)?.hasMultiFileWebApp?"hidden":""}>Show tiny preview anyway</button>
       </div></div>`:""}
       <iframe class="artifact-frame" id="artifactFrame" sandbox="${sandboxFor(test)}" title="${escapeHtml(test.name)} artifact" ${playable?"hidden":""}></iframe>`;
     if(playable){
       // A build that loads its own files at runtime can't start inside the single-file preview.
-      fetchResultArtifacts(result.id).then(data=>{const preview=$("playCtaPreview");if(preview&&state.inspectorId===result.id&&data.hasMultiFileWebApp)preview.hidden=true});
+      fetchResultArtifacts(result).then(data=>{const preview=$("playCtaPreview");if(preview&&state.inspectorResult===result&&data.hasMultiFileWebApp)preview.hidden=true});
       $("playCtaZipButton")?.addEventListener("click",downloadCurrentWorkspaceZip);
-      $("playCtaButton").addEventListener("click",()=>openArtifactInBrowser(result.id));
+      $("playCtaButton").addEventListener("click",()=>openArtifactInBrowser(result));
       $("playCtaPreview").addEventListener("click",async event=>{
         const button=event.currentTarget,frame=$("artifactFrame");
         button.disabled=true;
         try{
-          const detail=await getResultDetail(result);
+          const detail=requireRun(result,await getResultDetail(result));
           if(!frame.isConnected)return;
-          if(state.inspectorTarget?.id===result.id&&state.inspectorTarget.rowGen&&rowGenOf(detail)&&rowGenOf(detail)!==state.inspectorTarget.rowGen){
-            button.disabled=false;
-            toast("This run was deleted and replaced. Refresh to load the current run.");
-            return;
-          }
           $("playCta").remove();
           frame.hidden=false;
           frame.srcdoc=injectSandbox(cleanOutput(detail.output,"html"),test.id);
@@ -4553,7 +4577,7 @@ function renderScorePanel(result,test){
   const numOrNull=(value)=>value==null||String(value).trim()===""?null:(Number.isFinite(Number(value))?Number(value):null);
   const graderCorrectness=numOrNull(result.correctness);
   const graderCraft=numOrNull(result.quality);
-  const cyberAuto=test.outputType==="cybersec"?normalizeCybersecPayload(result,cybersecCache.get(result.id)||null).score:null;
+  const cyberAuto=test.outputType==="cybersec"?normalizeCybersecPayload(result,cachedForRun(cybersecCache,result)).score:null;
   const autoTotal=cyberAuto!=null?Math.round(cyberAuto):(graderCorrectness!=null&&graderCraft!=null?graderCorrectness+graderCraft:null);
   const baseScore=isScoredResult(result)&&Number.isFinite(Number(result.score))?Number(result.score):(autoTotal??0);
   const autoBanner=cyberAuto!=null
@@ -4561,7 +4585,7 @@ function renderScorePanel(result,test){
     :autoTotal!=null
     ?`<div class="auto-score"><b>${autoTotal}/100</b><p>${`This run already carried ${autoTotal}/100 from the old correctness + quality split. The slider starts there.`}</p></div>`
     :"";
-  const cachedArtifacts=artifactListCache.get(result.id)||null;
+  const cachedArtifacts=cachedForRun(artifactListCache,result)||null;
   const showWorkspace=shouldShowWorkspaceDrawer(result,test,cachedArtifacts);
   const wsInitial=showWorkspace?renderWorkspaceDrawerInner(result,cachedArtifacts||{loading:true,files:[]}):null;
   const workspaceHtml=showWorkspace
@@ -4580,8 +4604,8 @@ function renderScorePanel(result,test){
     ${workspaceHtml}
     <div class="result-meta"><div><span>Battery</span><b>${escapeHtml(batteryShortLabel(classifyClientResultBattery(result)==="v2.0"?"v2.0":classifyClientResultBattery(result)==="v3.0"?"v3.0":activeBatteryVersion()))}</b></div><div><span>Score</span><b id="scoreMetaValue">${baseScore}/100</b></div>${autoTotal!=null?`<div><span>Grader</span><b>${autoTotal}/100</b></div>`:""}<div><span>Thinking</span><b title="${escapeHtml(reasoningLong(resultReasoningLevel(result,modelById(result.model_id))))}">${escapeHtml(reasoningShort(resultReasoningLevel(result,modelById(result.model_id))))}</b></div><div><span>Runtime</span><b>${formatTime(result.duration_ms)}</b></div><div><span>Prompt</span><b>${formatTok(metaUsage.prompt)}</b></div>${tokenMeta}<div><span>Throughput</span><b>${metaUsage.tokPerSec>0?metaUsage.tokPerSec.toFixed(0)+" tok/s":"-"}</b></div><div><span>Signal ratio</span><b title="Output characters per total token consumed · higher is more token-efficient">${(() => {const outLen=result.output_length??[...String(result.output||"")].length;const tt=metaUsage.total||0;return outLen>0&&tt>0?(outLen/tt).toFixed(2)+" ch/tok":"-"})()}</b></div><div><span>Cost</span><b>${metaUsage.cost==null?"-":formatMoney(metaUsage.cost)}</b></div></div>`;
   if(showWorkspace&&(!cachedArtifacts||cachedArtifacts.loading)){
-    fetchResultArtifacts(result.id).then(entry=>{
-      if(state.inspectorId!==result.id) return;
+    fetchResultArtifacts(result).then(entry=>{
+      if(state.inspectorResult!==result) return;
       syncWorkspaceZipButton(result,test,entry);
       const badge=$("workspaceDrawerBadge"),body=$("workspaceDrawerBody");
       if(!badge||!body) return;
@@ -4693,7 +4717,7 @@ async function downloadCurrentWorkspaceZip(){
   [topBtn,drawerBtn,ctaBtn].forEach(b=>{if(!b)return;b.disabled=true;b.setAttribute("aria-busy","true");b.textContent="Zipping…"});
   let objectUrl=null,link=null;
   try{
-    const response=await fetch(`/api/results/${Number(result.id)}/workspace.zip`);
+    const response=await fetch(assetUrl(result,"workspace.zip"));
     if(!response.ok){
       let msg="No downloadable workspace files exist for this run.";
       try{const err=await response.json();if(err?.error)msg=err.error}catch{}
@@ -4718,16 +4742,17 @@ async function downloadCurrentArtifact(){
   const test=testById(result.test_id),model=modelById(result.model_id),slug=String(model?.openrouter_id||result.model||"model").replace(/[^a-z0-9_.-]+/gi,"-")||"model";
   let objectUrl=null,link=null;
   try{
+    requireRun(result,result);
     let blob,filename;
     if(test.outputType==="video"||(test.outputType==="collab"&&state.collabViewMode==="video"&&result.rubric?.agent?.video)){
-      const response=await fetch(`/api/results/${result.id}/video`);
+      const response=await fetch(assetUrl(result,"video"));
       if(!response.ok)throw new Error("This video didn't render, so there's no MP4 to download.");
       blob=await response.blob();filename=`${test.id}__${slug}__${result.date||"result"}.mp4`;
     }else{
       const extensions={html:"html",collab:"json",cybersec:"json",text:"txt","agent-log":"txt"};
       const payload=test.outputType==="cybersec"&&!String(result.output||"").trim()
-        ?JSON.stringify(normalizeCybersecPayload(result,cybersecCache.get(result.id)||null),null,2)
-        :cleanOutput((await getResultDetail(result)).output,test.outputType);
+        ?JSON.stringify(normalizeCybersecPayload(result,cachedForRun(cybersecCache,result)),null,2)
+        :cleanOutput(requireRun(result,await getResultDetail(result)).output,test.outputType);
       blob=new Blob([payload],{type:"text/plain"});filename=`${test.id}__${slug}__${result.date||"result"}.${extensions[test.outputType]||"txt"}`;
     }
     objectUrl=URL.createObjectURL(blob);link=document.createElement("a");link.href=objectUrl;link.download=filename;document.body.appendChild(link);link.click();toast(filename.endsWith(".mp4")?"Video downloaded":"Artifact downloaded");
@@ -4964,7 +4989,7 @@ async function saveManualResult(){
       closeModal("manualResultModal");
       inspectorLoadSeq++;inspectorLoading=false;
       state.inspectorId=merged.id;state.inspectorResult=merged;
-      state.inspectorTarget={id:merged.id,rowGen:rowGenOf(merged),modelId:merged.model_id,testId:merged.test_id};
+      state.inspectorTarget=inspectorTarget(merged);
       state.inspectorTab="artifact";renderInspector();openModal("inspectorModal");
       toast(`${batteryShortLabel(ver)} result documented · score it now`);
     }else{
@@ -5171,7 +5196,7 @@ window.addEventListener("message",event=>{
   if(event.data.type==="pg-cybersec-ready"){
     const frame=$("cybersecVisualizerFrame");
     if(frame&&state.inspectorResult&&event.source===frame.contentWindow){
-      postCybersecToFrame(frame,state.inspectorResult,cybersecCache.get(state.inspectorResult.id)||null);
+      postCybersecToFrame(frame,state.inspectorResult,cachedForRun(cybersecCache,state.inspectorResult));
     }
     return;
   }

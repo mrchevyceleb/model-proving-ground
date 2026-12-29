@@ -248,8 +248,53 @@ function extractRawSqlUnit(source) {
   return [{ value: out, charLines, startLine: 1, endLine: line }];
 }
 
+// Only clause boundaries at the SELECT's own depth count. Check nested SELECTs
+// independently so their predicates and LIMITs cannot restrict an outer scan.
+function* sqlSelects(sql) {
+  const tokens = [...sql.matchAll(/"(?:""|[^"])*"|`[^`]*`|\[[^\]]*\]|\b\w+\b|[()]/g)];
+  const stack = [];
+  for (const [i, token] of tokens.entries()) {
+    if (token[0] === "(") stack.push(i);
+    if (token[0] === ")" && stack.length) tokens[stack.pop()].close = i;
+  }
+  for (const [i, start] of tokens.entries()) {
+    if (!/^select$/i.test(start[0])) continue;
+    let from, where, tail, limit, end = sql.length;
+    const subqueries = [];
+    for (let j = i + 1; j < tokens.length; j++) {
+      const token = tokens[j], word = token[0].toLowerCase();
+      if (word === "(" && token.close != null) {
+        if (/^(select|with)$/i.test(tokens[j + 1][0])) subqueries.push([token.index, tokens[token.close].index + 1]);
+        j = token.close;
+      } else if ([")", "union", "except", "intersect", "select"].includes(word)) {
+        end = token.index;
+        break;
+      } else if (word === "from") from ??= token.index;
+      else if (word === "where") where ??= token.index;
+      else if (["order", "group", "having", "window", "limit"].includes(word)) {
+        tail ??= token.index;
+        if (word === "limit") limit = token.index;
+      }
+    }
+    if (from == null) continue;
+    const slice = (a, b) => {
+      let part = sql.slice(a, b);
+      for (const [lo, hi] of subqueries) {
+        if (lo >= a && hi <= b) part = part.slice(0, lo-a) + " ".repeat(hi-lo) + part.slice(hi-a);
+      }
+      return part.trim();
+    };
+    yield {
+      start: start.index, end,
+      selectList: slice(start.index + 6, from).replace(/^(?:distinct|all)\s+/i, ""),
+      fromSegment: slice(from + 4, where ?? tail ?? end).replace(/[()]/g, " ").trim(),
+      whereClause: where == null ? "" : slice(where + 5, tail ?? end),
+      limitClause: limit == null ? "" : slice(limit, end)
+    };
+  }
+}
+
 function scanSqlFullResultLists(source, file, lines, addedLines) {
-  const selectFromRe = /\bSELECT\s+(?:(?:DISTINCT|ALL)\s+)?([\s\S]{1,600}?)\bFROM\s+/gi;
   const SQL_KW_LIST = ["where","order","group","limit","join","left","inner","cross","right","full","natural","outer","on","using","union","except","intersect","having","window","indexed","set","values","as"];
   const SQL_KW = new Set(SQL_KW_LIST);
   const NOT_KW = `(?!(?:${SQL_KW_LIST.join("|")})(?![a-z0-9_]))`;
@@ -265,25 +310,12 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
   const units = /\.sql$/i.test(file) ? extractRawSqlUnit(source) : extractJsStringLiterals(source);
   for (const lit of units) {
     if (!/\bSELECT\b[\s\S]*\bFROM\b[\s\S]*(?:results|result_outputs)\b/i.test(lit.value)) continue;
-    const maskedSql = lit.value.replace(/'(?:''|[^'])*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, " ")}'`);
+    const maskedSql = extractRawSqlUnit(lit.value)[0].value.replace(/'(?:''|[^'])*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, " ")}'`);
     let offset = 0;
     for (const stmt of maskedSql.split(";")) {
       const stmtStartOffset = offset;
       offset += stmt.length + 1;
-      selectFromRe.lastIndex = 0;
-      let sm;
-      while ((sm = selectFromRe.exec(stmt))) {
-        const selectList = sm[1];
-        if (/\b(?:SELECT|FROM)\b/i.test(selectList)) {
-          // Advance past the outer SELECT so an inner SELECT ... FROM results still gets checked.
-          selectFromRe.lastIndex = sm.index + 6;
-          continue;
-        }
-        const rest = stmt.slice(sm.index + sm[0].length, sm.index + sm[0].length + 600);
-        const subCut = rest.match(/\bSELECT\s+/i);
-        const body = subCut ? rest.slice(0, subCut.index) : rest;
-        const clauseCut = body.search(/\b(?:WHERE|ORDER\s+BY|GROUP\s+BY|LIMIT|HAVING|UNION|EXCEPT|INTERSECT)\b|\)/i);
-        const fromSegment = clauseCut === -1 ? body : body.slice(0, clauseCut);
+      for (const { start, end, selectList, fromSegment, whereClause, limitClause } of sqlSelects(stmt)) {
         const refs = [];
         targetTableRe.lastIndex = 0;
         let tm;
@@ -305,12 +337,8 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
         const bareOutput = /(?:^|[\s,(])(?:"output"|`output`|\[output\]|output\b)(?!\s*\()/i.test(selectList);
         if (!bareStar && !qualStar && !qualOutput && !bareOutput) continue;
         const hasMultiTable = /\bJOIN\b/i.test(fromSegment) || /,/.test(fromSegment);
-        const whereIdx = body.search(/\bWHERE\b/i);
         let isSingleRowWhere = false;
-        if (whereIdx !== -1) {
-          const tail = body.slice(whereIdx + 5);
-          const whereEnd = tail.search(/\b(?:ORDER\s+BY|GROUP\s+BY|LIMIT|HAVING|UNION|EXCEPT|INTERSECT)\b|\)/i);
-          const whereClause = whereEnd === -1 ? tail : tail.slice(0, whereEnd);
+        if (whereClause) {
           if (!/\bOR\b/i.test(whereClause) && !/\bOR\b/i.test(fromSegment)) {
             const rhs = `(?:\\?|\\$[a-z0-9_]+|:[a-z0-9_]+|\\d+|(?:NEW|OLD)\\.[a-z_][a-z0-9_]*)`;
             const pkExprFor = (r, requireQual) => {
@@ -321,7 +349,7 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
               return requireQual ? `${qref}\\.${qcol}` : `(?:${qref}\\.)?${qcol}`;
             };
             const pinned = new Set();
-            const trimmedWhere = whereClause.trim();
+            const trimmedWhere = whereClause.replace(/(^|\bAND\s+)\s*\(([^()]*)\)(?=\s*(?:AND\b|$))/gi, "$1$2");
             refs.forEach((r, idx) => {
               const pk = pkExprFor(r, hasMultiTable);
               const directRe = new RegExp(`(?:^|\\bAND\\s+)(?:${pk}\\s*=\\s*${rhs}|${rhs}\\s*=\\s*${pk})(?:\\s+AND\\b|\\s*$)`, "i");
@@ -352,10 +380,9 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
             isSingleRowWhere = pinned.size === refs.length;
           }
         }
-        if (isSingleRowWhere || limitOneRe.test(body)) continue;
-        const absStart = stmtStartOffset + sm.index;
-        const bodyTrimLen = body.trimEnd().length;
-        const absEnd = Math.max(absStart, absStart + sm[0].length + bodyTrimLen - 1);
+        if (isSingleRowWhere || limitOneRe.test(limitClause)) continue;
+        const absStart = stmtStartOffset + start;
+        const absEnd = stmtStartOffset + stmt.slice(0, end).trimEnd().length - 1;
         const startLine = lit.charLines[absStart] ?? lit.startLine;
         const endLine = lit.charLines[absEnd] ?? lit.endLine;
         let allowMarker = false;

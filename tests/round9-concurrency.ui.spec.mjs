@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { DatabaseSync } from "node:sqlite";
 import { startIsolatedUiServer } from "./ui-server-helper.mjs";
 
-let srv, dbPath, BASE, modelId;
+let srv, dbPath, BASE, modelId, b1Run, consoleErrors;
 
 const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
@@ -11,29 +11,30 @@ async function apiJson(pathname, init) {
   return { status: res.status, body: await res.json() };
 }
 
-test.beforeAll(async () => {
+test.beforeEach(async ({ page }) => {
   srv = await startIsolatedUiServer("mpg-r9-races-ui-");
   dbPath = srv.dbPath;
   BASE = srv.baseUrl;
   modelId = (await apiJson("/api/models", {
     method: "POST", body: JSON.stringify({ source: "manual", displayName: "R9 Race Model", provider: "Test" }),
   })).body.id;
-});
-
-test.afterAll(async () => {
-  if (srv) await srv.stop();
-});
-
-test("B1, B2, B3, B4, B5, B6, M2, M3 real-browser concurrency regressions", async ({ page }) => {
-  const consoleErrors = [];
+  consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
 
   // Seed initial runs across distinct tests so each case is isolated.
-  const b1Run = (await apiJson("/api/results", {
+  b1Run = (await apiJson("/api/results", {
     method: "POST",
     body: JSON.stringify({ modelId, testId: "gorilla-turtle", benchmarkVersion: "v3.0", output: "<html>b1</html>", autoScore: false }),
   })).body;
+});
+
+test.afterEach(async () => {
+  if (srv) await srv.stop();
+  expect(consoleErrors).toEqual([]);
+});
+
+test("B1–B4: concurrent grades and delayed saves across deletion or replacement", async ({ page }) => {
   const b2Run = (await apiJson("/api/results", {
     method: "POST",
     body: JSON.stringify({ modelId, testId: "drone-nyc", benchmarkVersion: "v3.0", output: "<html>b2-old</html>", score: 91, notes: "deleted note" }),
@@ -42,18 +43,6 @@ test("B1, B2, B3, B4, B5, B6, M2, M3 real-browser concurrency regressions", asyn
     method: "POST",
     body: JSON.stringify({ modelId, testId: "tesla-app", benchmarkVersion: "v3.0", output: "<html>b4</html>", score: 50, notes: "" }),
   })).body;
-  const b6Run = (await apiJson("/api/results", {
-    method: "POST",
-    body: JSON.stringify({
-      modelId,
-      testId: "collab-chat",
-      benchmarkVersion: "v3.0",
-      output: JSON.stringify({ kind: "collab-v1", turns: [{ turn: 1, prompt: "p", reply: "ORIGINAL_OUTPUT_V1" }] }),
-      score: 40,
-      notes: "",
-    }),
-  })).body;
-
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" }).first()).toBeVisible();
 
@@ -126,7 +115,7 @@ test("B1, B2, B3, B4, B5, B6, M2, M3 real-browser concurrency regressions", asyn
   await createPostPersisted.promise;
   await page.evaluate(() => closeModal("scoreOverrideModal"));
   const secondOpen = page.evaluate((mId) => openScoreOverride(mId, "elden-ring"), modelId);
-  await new Promise((r) => setTimeout(r, 80));
+  await page.waitForFunction(() => pendingCreates.size === 1 && !document.querySelector("#scoreOverrideModal.open"));
   holdCreateResp.resolve();
   await secondOpen;
   await expect(page.locator("#scoreOverrideModal.open")).toBeVisible();
@@ -159,9 +148,26 @@ test("B1, B2, B3, B4, B5, B6, M2, M3 real-browser concurrency regressions", asyn
   await page.evaluate(async () => { await refreshResults(); render(); });
   expect(await page.evaluate((id) => window.state.results.some((r) => r.id === id), b4Run.id)).toBe(false);
   holdPatchResp.resolve();
-  await new Promise((r) => setTimeout(r, 120));
+  await page.waitForFunction(id => !savingResultPromises.has(id), b4Run.id);
   expect(await page.evaluate((id) => window.state.results.some((r) => r.id === id), b4Run.id)).toBe(false);
   await page.unroute(`**/api/results/${b4Run.id}?view=score`);
+});
+
+test("B5–B6, M2–M3: manual creation, cached output and refresh ordering", async ({ page }) => {
+  const b6Run = (await apiJson("/api/results", {
+    method: "POST",
+    body: JSON.stringify({
+      modelId,
+      testId: "collab-chat",
+      benchmarkVersion: "v3.0",
+      output: JSON.stringify({ kind: "collab-v1", turns: [{ turn: 1, prompt: "p", reply: "ORIGINAL_OUTPUT_V1" }] }),
+      score: 40,
+      notes: "",
+    }),
+  })).body;
+
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" }).first()).toBeVisible();
 
   // --- B5 (Ordering 1 & 2): Delayed manual-result POST never hijacks another inspector or rolls back fresher grade ---
   const manual1Persisted = defer(), holdManual1 = defer();
@@ -186,7 +192,7 @@ test("B1, B2, B3, B4, B5, B6, M2, M3 real-browser concurrency regressions", asyn
   await page.evaluate(async (id) => { await openResultInspector(window.state.results.find((r) => r.id === id)); }, b1Run.id);
   await page.fill("#scoreNotes", "UNSAVED_B_DRAFT");
   holdManual1.resolve();
-  await new Promise((r) => setTimeout(r, 150));
+  await page.waitForFunction(() => pendingCreates.size === 0);
   expect(await page.evaluate(() => window.state.inspectorId)).toBe(b1Run.id);
   await expect(page.locator("#scoreNotes")).toHaveValue("UNSAVED_B_DRAFT");
   await page.locator("#inspectorHead [data-close]").click();
@@ -303,6 +309,4 @@ test("B1, B2, B3, B4, B5, B6, M2, M3 real-browser concurrency regressions", asyn
   await page.unroute(`**/api/results/${runA.id}?view=meta`);
   expect((await apiJson(`/api/results/${runB.id}?view=meta`)).body.score).toBe("97");
   expect((await apiJson(`/api/results/${runA.id}?view=meta`)).body.score).toBe("25");
-
-  expect(consoleErrors).toEqual([]);
 });

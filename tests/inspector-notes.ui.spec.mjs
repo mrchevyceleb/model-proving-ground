@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { startIsolatedUiServer } from "./ui-server-helper.mjs";
+import { holdJsonResponse, startIsolatedUiServer } from "./ui-server-helper.mjs";
 
 let srv, BASE;
 let modelId;
@@ -151,22 +151,7 @@ test("failed history switch never unlocks an in-flight save", async ({ page }) =
   await page.locator("text=Collaboration").first().click();
   await expect(page.locator("#scoreValue")).toHaveText("75");
 
-  let releaseSave;
-  let patchCount = 0;
-  const saveGate = new Promise((r) => { releaseSave = r; });
-  await page.route(`**/api/results/${runNew}?view=score`, async (route) => {
-    if (route.request().method() === "PATCH") {
-      patchCount += 1;
-      if (patchCount === 1) {
-        const resp = await route.fetch();
-        const body = await resp.text();
-        await saveGate;
-        await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-        return;
-      }
-    }
-    await route.continue();
-  });
+  const save = await holdJsonResponse(page, `**/api/results/${runNew}?view=score`);
   await page.route(`**/api/results/${runOld}*`, async (route) => {
     await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) });
   });
@@ -175,7 +160,7 @@ test("failed history switch never unlocks an in-flight save", async ({ page }) =
   await page.locator("#scoreNotes").fill("draft");
   await page.locator("#saveScore").click();
   await expect(page.locator("#saveScore")).toBeDisabled();
-  await expect.poll(() => patchCount).toBe(1);
+  expect((await save.body).notes).toBe("draft");
 
   // Switch to failing runOld -> must NOT unlock Save while first PATCH is still in flight
   const sel = page.locator("#inspectorHead [data-run-switch]");
@@ -185,7 +170,7 @@ test("failed history switch never unlocks an in-flight save", async ({ page }) =
 
   // User clears notes mid-flight, first PATCH settles -> Save re-enables with "" preserved, then Save clears server
   await page.locator("#scoreNotes").fill("");
-  releaseSave();
+  save.release();
   await expect(page.locator("#saveScore")).toBeEnabled();
   await expect(page.locator("#scoreNotes")).toHaveValue("");
 
@@ -234,7 +219,7 @@ test("cached non-HTML inspector never rolls back refreshed score and recovers fr
   await expect(page.locator("#saveScore")).toBeDisabled();
   await sel.selectOption(String(runOld));
   releaseMid();
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => !inspectorLoading);
 
   // Selector and score panel must both remain on runNew (92), and Save re-enables cleanly
   await expect(sel).toHaveValue(String(runNew));
@@ -251,37 +236,14 @@ test("in-flight inspector metadata catches pre-started list refreshes and multi-
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("41");
 
   // Case 1: Refresh starts BEFORE inspector opens, installs 94 WHILE inspector's older meta (41) is in flight
-  let releaseList1, releaseMeta1, releaseMeta2;
-  let listCalls = 0, metaCalls = 0;
-  const listGate1 = new Promise((r) => { releaseList1 = r; });
-  const metaGate1 = new Promise((r) => { releaseMeta1 = r; });
-  const metaGate2 = new Promise((r) => { releaseMeta2 = r; });
-
-  await page.route("**/api/results?version=*", async (route) => {
-    listCalls += 1;
-    if (listCalls === 1) {
-      await listGate1;
-    }
+  const listGate = Promise.withResolvers();
+  let listCalls = 0;
+  await page.route("**/api/results?version=*", async route => {
+    listCalls++;
+    await listGate.promise;
     await route.continue();
-  });
-  await page.route(`**/api/results/${htmlResultId}?view=meta`, async (route) => {
-    metaCalls += 1;
-    if (metaCalls === 1) {
-      const resp = await route.fetch();
-      const body = await resp.text();
-      await metaGate1;
-      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-      return;
-    }
-    if (metaCalls === 2) {
-      const resp = await route.fetch();
-      const body = await resp.text();
-      await metaGate2;
-      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-      return;
-    }
-    await route.continue();
-  });
+  }, { times: 1 });
+  const meta1 = await holdJsonResponse(page, `**/api/results/${htmlResultId}?view=meta`);
 
   // Start refresh BEFORE opening inspector (hold it before hitting server)
   await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
@@ -289,26 +251,27 @@ test("in-flight inspector metadata catches pre-started list refreshes and multi-
 
   // Open inspector -> meta #1 fetches 41 from server and pauses
   await page.locator("text=Gorilla vs Turtle").first().click();
-  await expect.poll(() => metaCalls).toBe(1);
+  expect((await meta1.body).score).toBe("41");
 
   // External client updates to 94, then pre-started list refresh resolves and installs 94
   await apiJson(`/api/results/${htmlResultId}?view=score`, {
     method: "PATCH",
     body: JSON.stringify({ score: 94, notes: "refreshed 94" }),
   });
-  releaseList1();
+  listGate.resolve();
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
 
   // Release meta #1 (41) -> inspector immediately shows 94 / "refreshed 94" without rolling back
-  releaseMeta1();
+  meta1.release();
   await expect(page.locator("#scoreValue")).toHaveText("94");
   await expect(page.locator("#scoreNotes")).toHaveValue("refreshed 94");
   await page.locator("#inspectorHead [data-close]").click();
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
 
   // Case 2: Second open pauses at meta #2 (94) while a refresh overtakes it with 97
+  const meta2 = await holdJsonResponse(page, `**/api/results/${htmlResultId}?view=meta`);
   await page.locator("text=Gorilla vs Turtle").first().click();
-  await expect.poll(() => metaCalls).toBe(2);
+  expect((await meta2.body).score).toBe("94");
   await apiJson(`/api/results/${htmlResultId}?view=score`, {
     method: "PATCH",
     body: JSON.stringify({ score: 97, notes: "refreshed 97" }),
@@ -316,7 +279,7 @@ test("in-flight inspector metadata catches pre-started list refreshes and multi-
   await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
 
-  releaseMeta2();
+  meta2.release();
   await expect(page.locator("#scoreValue")).toHaveText("97");
   await expect(page.locator("#scoreNotes")).toHaveValue("refreshed 97");
   await page.locator("#inspectorHead [data-close]").click();

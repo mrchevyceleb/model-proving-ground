@@ -404,7 +404,7 @@ const HAS_OUT_NEW=`CASE WHEN NEW.output IS NULL THEN 0 WHEN instr(CAST(NEW.outpu
 const OUT_LEN_NEW=`CASE WHEN NEW.output IS NULL THEN 0 WHEN typeof(NEW.output) NOT IN ('text','blob') THEN length(CAST(NEW.output AS TEXT)) WHEN instr(CAST(NEW.output AS BLOB),X'00')=0 THEN COALESCE(length(CAST(NEW.output AS TEXT)),0) ELSE length(json_extract(replace(replace(json_quote(CAST(NEW.output AS TEXT)),'\\\\','A'),'\\u0000','A'),'$')) END`;
 const decodeBlobText=(val)=>val instanceof Uint8Array?Buffer.from(val).toString("utf8"):String(val??"");
 const RI_IDENTITY_CHANGED="(OLD.created IS NOT NEW.created OR OLD.model_id IS NOT NEW.model_id OR OLD.test_id IS NOT NEW.test_id OR OLD.benchmark_version IS NOT NEW.benchmark_version OR OLD.source IS NOT NEW.source OR OLD.batch_id IS NOT NEW.batch_id)";
-const RI_SCHEMA_VER="v5";
+const RI_SCHEMA_VER="v6";
 db.exec("DROP INDEX IF EXISTS idx_results_list");
 db.exec("DROP INDEX IF EXISTS idx_results_list_v2");
 // Install tables, covering indexes, triggers, output externalization, and backfill inside
@@ -473,6 +473,11 @@ try{
   db.exec("CREATE INDEX IF NOT EXISTS idx_result_index_model_status ON result_index(model_id,status)");
   db.exec(`CREATE INDEX IF NOT EXISTS idx_result_index_model_test ON result_index(
     model_id,test_id,created DESC,id DESC,status,scored,score,has_output,correctness,benchmark_version,list_rubric)`);
+  // Check the actual values, including UPDATE rowid / _rowid_ aliases of INTEGER PRIMARY KEY.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS pg_result_index_owner BEFORE UPDATE ON results
+    WHEN OLD.id IS NOT NEW.id BEGIN SELECT RAISE(ABORT,'results.id is immutable'); END`);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS pg_result_outputs_owner BEFORE UPDATE ON result_outputs
+    WHEN OLD.result_id IS NOT NEW.result_id BEGIN SELECT RAISE(ABORT,'result_outputs.result_id is immutable'); END`);
   db.exec("DROP TRIGGER IF EXISTS pg_result_index_ai");
   db.exec("DROP TRIGGER IF EXISTS pg_result_index_au_meta");
   db.exec("DROP TRIGGER IF EXISTS pg_result_index_au_output");
@@ -509,7 +514,9 @@ try{
         meta_version=excluded.meta_version,
         output_version=excluded.output_version,
         rubric_json=excluded.rubric_json`);
-    const q=db.prepare(`SELECT r.id,r.created,${RESULT_META_COLS.map(c=>`r.${c}`).join(",")},${listRubricExpr("r.rubric_json")} AS list_rubric,r.rubric_json,r.output IS NOT NULL AS has_inline,CAST(COALESCE(r.output,ro.output,'') AS BLOB) AS effective_output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id`); // slop-guard: allow-full-result-list
+    const q=db.prepare(`SELECT r.id,r.created,${RESULT_META_COLS.map(c=>`r.${c}`).join(",")},${listRubricExpr("r.rubric_json")} AS list_rubric,r.rubric_json,r.output IS NOT NULL AS has_inline,
+      r.output IS NOT NULL AND CAST(r.output AS BLOB) IS NOT CAST(COALESCE(ro.output,'') AS BLOB) AS changed_bytes,
+      CAST(COALESCE(r.output,ro.output,'') AS BLOB) AS effective_output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id`); // slop-guard: allow-full-result-list
     for(const r of q.iterate()){
       const text=decodeBlobText(r.effective_output);
       const outLen=[...text].length;
@@ -526,9 +533,9 @@ try{
         metaVer=1;
         outVer=1;
       }else{
-        rowGen=Number(prev.row_gen)||++nextGen;
+        rowGen=riCols.has("row_gen") ? Number(prev.row_gen)||++nextGen : ++nextGen;
         metaVer=(Number(prev.meta_version)||1)+1;
-        outVer=(Number(prev.output_version)||1)+(prev.output_length!==outLen || prev.has_output!==hasOut?1:0);
+        outVer=(Number(prev.output_version)||1)+(r.changed_bytes || prev.output_length!==outLen || prev.has_output!==hasOut?1:0);
       }
       upsert.run(r.id,r.created,...RESULT_META_COLS.map(c=>r[c]),outLen,hasOut,r.list_rubric,rowGen,metaVer,outVer,r.rubric_json);
     }
@@ -1949,39 +1956,43 @@ function renderWithHyperframes({cwd,out,jobId}){
     return ()=>untrackAgentChild(jobId,child);
   }});
 }
-// One explainer per result at a time; a second request joins the one already running.
+function currentGeneration(row){
+  return db.prepare("SELECT row_gen FROM result_index WHERE id=?").get(row.id)?.row_gen===row.row_gen;
+}
+// Reused IDs must never share a pending disk read, running job or render destination.
+const explainerKey=row=>`${row.id}:${row.row_gen}`;
 const explainerJobs=new Map();
 const explainerPending=new Map();
 function startCybersecExplainer(row,audit){
-  const id=Number(row.id);
-  if(explainerJobs.has(id)) return explainerJobs.get(id);
+  const id=Number(row.id),key=explainerKey(row);
+  if(explainerJobs.has(key)) return explainerJobs.get(key);
   const rubric=parseJson(row.rubric_json,{})||{};
   const job={ status:"running", phase:"writing", startedAt:Date.now() };
-  explainerJobs.set(id,job);
+  explainerJobs.set(key,job);
   job.promise=generateCybersecExplainer({
-    runDir:oneShotDir(id),
+    runDir:oneShotDir(id,row.benchmark_version),rowGen:row.row_gen,isCurrent:()=>currentGeneration(row),
     run:{ model:row.model, score:Number(row.score), maxScore:100, summary:rubric.cybersec?.summary, audit },
     csp:ONESHOT_RENDER_CSP,
-    render:({cwd,out})=>queueRender(()=>renderWithHyperframes({cwd,out,jobId:`explainer-${id}`})),
+    render:({cwd,out})=>queueRender(()=>renderWithHyperframes({cwd,out,jobId:`explainer-${key}`})),
     onPhase:phase=>{ job.phase=phase; }
   }).then(outcome=>{
     if(outcome.status==="error") console.warn(`  Cybersec explainer ${id}: ${outcome.error}`);
-  }).catch(error=>console.warn(`  Cybersec explainer ${id}: ${error.message}`)).finally(()=>explainerJobs.delete(id));
+  }).catch(error=>console.warn(`  Cybersec explainer ${id}: ${error.message}`)).finally(()=>explainerJobs.delete(key));
   return job;
 }
-function publicExplainer(id){
-  const job=explainerJobs.get(Number(id));
-  const saved=readExplainerStatus(oneShotDir(id));
+function publicExplainer(row){
+  const job=explainerJobs.get(explainerKey(row));
+  const saved=readExplainerStatus(oneShotDir(row.id,row.benchmark_version),row.row_gen);
   return {
-    ...saved,
+    ...saved,row_gen:row.row_gen,
     ...(job?{ status:"running", phase:job.phase, startedAt:job.startedAt, elapsedMs:Date.now()-job.startedAt, error:null }:{}),
     keyConfigured:explainerProviders().length>0
   };
 }
-function cybersecRow(id){
-  const row=db.prepare("SELECT r.*, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(id));
+function cybersecRow(id,requireCybersec=true){
+  const row=db.prepare("SELECT r.*, ri.row_gen, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r JOIN result_index ri ON ri.id=r.id LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(id));
   if(row) row.output=decodeBlobText(row.output);
-  return row && (row.type==="cybersec" || row.test_id==="cybersec-2026") ? row : null;
+  return row && (!requireCybersec || row.type==="cybersec" || row.test_id==="cybersec-2026") ? row : null;
 }
 // Saved audit first; runs from before the audit existed are rebuilt from whatever logs remain.
 function cybersecAudit(row,rubric,result,disk=null){
@@ -2664,11 +2675,14 @@ async function handleApi(req,res,url){
       const {rows,maxRowGen}=listResultsSnapshot(ver.version,{modelId,testId,limit:clampInt(limit||1000,1,5000)});
       return sendJson(res,200,rows,{ "X-PG-Max-Row-Gen": String(maxRowGen) });
     }
+    const asset=routeMatch(pathname,/^\/api\/results\/(\d+)\//);
+    if(asset && url.searchParams.has("row_gen") && !currentGeneration({id:Number(asset[1]),row_gen:Number(url.searchParams.get("row_gen"))})){
+      return sendJson(res,409,{error:"This run was deleted and replaced. Refresh to load the current run."});
+    }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec$/);
     if(match && req.method==="GET"){
-      const row=db.prepare("SELECT r.*, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(match[1]));
+      const row=cybersecRow(match[1],false);
       if(!row) return sendJson(res,404,{ error:"result not found" });
-      row.output=decodeBlobText(row.output);
       const rubric=parseJson(row.rubric_json,{})||{};
       const runDir=oneShotDir(row.id,row.benchmark_version);
       const [diskResultRaw,diskEventsRaw]=await Promise.all([
@@ -2689,13 +2703,13 @@ async function handleApi(req,res,url){
       const maxScore=Number(cybersecResult?.maxScore ?? rubricCybersec?.maxScore ?? 100) || 100;
       const mod=resolveCybersecModule();
       return sendJson(res,200,{
-        resultId:Number(row.id),
+        resultId:Number(row.id),row_gen:row.row_gen,
         score,
         maxScore,
         result:cybersecResult,
         events,
         audit:cybersecAudit(row,rubric,cybersecResult,diskResult),
-        explainer:publicExplainer(row.id),
+        explainer:publicExplainer(row),
         visualizerAvailable:Boolean(mod?.hasVisualizer),
         diagnostic:cybersecResult?.diagnostic || rubricCybersec?.diagnostic || (!mod?.available ? mod?.reason : null) || null
       });
@@ -2706,31 +2720,32 @@ async function handleApi(req,res,url){
       const row=cybersecRow(match[1]);
       if(!row) return sendJson(res,404,{ error:"Cybersec result not found" });
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before generating its explainer" });
-      const id=Number(row.id);
-      if(explainerPending.has(id)){
-        const outcome=await explainerPending.get(id);
-        if(outcome?.error) return sendJson(res,outcome.status||409,{ error:outcome.error });
-      }else if(!explainerJobs.has(id)){
-        if(!explainerProviders().length) return sendJson(res,503,{ error:NO_EXPLAINER_KEY_ERROR });
-        const setup=(async()=>{
-          const rubric=parseJson(row.rubric_json,{})||{};
-          const disk=parseJson(await readJailedTextFile(oneShotDir(id,row.benchmark_version),["result.json","work/result.json"])||"null",null);
-          const audit=cybersecAudit(row,rubric,disk||rubric.cybersec?.result||parseJson(row.output,null)?.result,disk);
-          if(!audit.challenges.length) return { status:409, error:"This run has no saved challenge results to explain" };
-          if(!explainerJobs.has(id)) startCybersecExplainer(row,audit);
-          return { status:202 };
-        })().finally(()=>{ if(explainerPending.get(id)===setup) explainerPending.delete(id); });
-        explainerPending.set(id,setup);
-        const outcome=await setup;
-        if(outcome?.error) return sendJson(res,outcome.status||409,{ error:outcome.error });
+      const key=explainerKey(row);
+      if(!explainerJobs.has(key)){
+        let setup=explainerPending.get(key);
+        if(!setup){
+          if(!explainerProviders().length) return sendJson(res,503,{ error:NO_EXPLAINER_KEY_ERROR });
+          setup=(async()=>{
+            const rubric=parseJson(row.rubric_json,{})||{};
+            const disk=parseJson(await readJailedTextFile(oneShotDir(row.id,row.benchmark_version),["result.json","work/result.json"])||"null",null);
+            if(!currentGeneration(row)) return "This run was deleted or replaced.";
+            const audit=cybersecAudit(row,rubric,disk||rubric.cybersec?.result||parseJson(row.output,null)?.result,disk);
+            if(!audit.challenges.length) return "This run has no saved challenge results to explain";
+            startCybersecExplainer(row,audit);
+          })().finally(()=>explainerPending.delete(key));
+          explainerPending.set(key,setup);
+        }
+        const error=await setup;
+        if(error) return sendJson(res,409,{error});
       }
-      return sendJson(res,202,publicExplainer(id));
+      return sendJson(res,202,publicExplainer(row));
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec\/video$/);
     if(match && (req.method==="GET" || req.method==="HEAD")){
-      if(!cybersecRow(match[1])) return sendJson(res,404,{ error:"Cybersec result not found" });
-      const runDir=oneShotDir(match[1]);
-      if(!readExplainerStatus(runDir).videoAvailable) return sendJson(res,404,{ error:"This run has no explainer video yet" });
+      const row=cybersecRow(match[1]);
+      if(!row) return sendJson(res,404,{ error:"Cybersec result not found" });
+      const runDir=oneShotDir(row.id,row.benchmark_version);
+      if(!readExplainerStatus(runDir,row.row_gen).videoAvailable) return sendJson(res,404,{ error:"This run has no explainer video yet" });
       return sendVideo(req,res,explainerPaths(runDir).video);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/artifacts$/);
@@ -2767,7 +2782,7 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
     if(match && req.method==="GET"){
-      const row=db.prepare("SELECT id,test_id,benchmark_version,created,rubric_json FROM result_index WHERE id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT id,row_gen,test_id,benchmark_version,created,rubric_json FROM result_index WHERE id=?").get(Number(match[1]));
       if(!row) return sendJson(res,404,{error:"Trailer result not found"});
       const effectiveVersion=classifyResultVersion(row);
       const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
@@ -2779,6 +2794,7 @@ async function handleApi(req,res,url){
       let available;
       try{available=await trailerStore.materialize(Number(match[1]),video,file)}
       catch{return sendJson(res,503,{error:"The trailer could not be fetched from shared storage. Please try again."})}
+      if(!currentGeneration(row))return sendJson(res,409,{error:"This run was deleted or replaced."});
       if(!available)return sendJson(res,404,{error:video?"This trailer was rendered on another machine but has not reached shared storage yet.":"This result has no rendered video"});
       return sendVideo(req,res,file);
     }
@@ -2791,7 +2807,7 @@ async function handleApi(req,res,url){
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
       if(match[2]===undefined){
-        res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html`, "Cache-Control":"no-store" });
+        res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html${url.search}`, "Cache-Control":"no-store" });
         return res.end();
       }
       const resolved=resolveWorkPlayFile(oneShotDir(row.id,row.benchmark_version),match[2]);
@@ -2830,7 +2846,7 @@ async function handleApi(req,res,url){
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
       const runDir=oneShotDir(row.id,row.benchmark_version);
       if(effectiveVersion===V3_VERSION && hasMultiFileWorkWebApp(runDir)){
-        res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html`, "Cache-Control":"no-store" });
+        res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html${url.search}`, "Cache-Control":"no-store" });
         return res.end();
       }
       if(!String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
@@ -2869,11 +2885,11 @@ async function handleApi(req,res,url){
         return sendJson(res,200,publicResult(row,false));
       }
       const row=view==="prompt"
-        ?db.prepare("SELECT id,test_id,benchmark_version,created,list_rubric AS rubric_json FROM result_index WHERE id=?").get(id)
+        ?db.prepare("SELECT id,row_gen,test_id,benchmark_version,created,list_rubric AS rubric_json FROM result_index WHERE id=?").get(id)
         :db.prepare("SELECT r.*, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output, ri.row_gen, ri.meta_version, ri.output_version, ri.output_length, ri.has_output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id LEFT JOIN result_index ri ON ri.id=r.id WHERE r.id=?").get(id);
       if(!row) return sendJson(res,404,{ error:"result not found" });
       if(view!=="prompt") row.output=decodeBlobText(row.output);
-      const detail=view==="prompt"?{}:publicResult(row,true);
+      const detail=view==="prompt"?{row_gen:row.row_gen}:publicResult(row,true);
       return sendJson(res,200,{ ...detail, sent_messages:await sentMessages(row) });
     }
     if(match && req.method==="PATCH"){

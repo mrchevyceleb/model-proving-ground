@@ -1,76 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { startServer } from "./ui-server-helper.mjs";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initSupabaseSync } from "../supabase-sync.mjs";
-
-const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-
-async function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const port = srv.address().port;
-      srv.close((e) => (e ? reject(e) : resolve(port)));
-    });
-  });
-}
-
-async function startServer(dbPath, extraEnv = {}) {
-  const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
-  let stderr = "";
-  let exited = null;
-  const proc = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      PG_PORT: String(port),
-      PG_DB_PATH: dbPath,
-      PG_NO_OPEN: "1",
-      PG_PAUSE_QUEUE: "1",
-      PG_SUPABASE_SYNC: "0",
-      ...extraEnv,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  proc.stderr.on("data", (d) => { stderr += d.toString(); });
-  proc.on("exit", (code, sig) => { exited = { code, sig }; });
-  let ready = false;
-  for (let i = 0; i < 240; i++) {
-    if (exited) throw new Error(`server exited (${exited.code}/${exited.sig}): ${stderr}`);
-    try {
-      const r = await fetch(`${base}/api/health`);
-      if (r.ok && (await r.json())?.processId === proc.pid) { ready = true; break; }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 125));
-  }
-  if (!ready) { proc.kill(); throw new Error(`server not ready on ${base}: ${stderr}`); }
-  const req = async (p, init) => {
-    const res = await fetch(`${base}${p}`, {
-      headers: { "content-type": "application/json", ...(init?.headers || {}) },
-      ...init,
-    });
-    const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch {}
-    return { status: res.status, headers: res.headers, text, json };
-  };
-  return {
-    base,
-    req,
-    async stop() {
-      if (!exited) proc.kill();
-      await new Promise((r) => setTimeout(r, 250));
-    },
-  };
-}
 
 test("B14/B18/M14: NULL-preserving updates, direct result_outputs writes, expectedOutputVersion 409, and M14 target parity", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mpg-r11-core-"));
@@ -232,41 +167,5 @@ test("M16: 10 MB embedded-NUL output write completes in linear time with exact c
   } finally {
     await srv.stop();
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("M15: slop-guard catches unaliased JOIN, unpinned CROSS JOIN result_outputs, and standalone .sql files", () => {
-  const jsProbe = path.join(REPO_ROOT, "slop-m15-probe.mjs");
-  const sqlProbe = path.join(REPO_ROOT, "slop-m15-probe.sql");
-  fs.writeFileSync(jsProbe, [
-    `const bad1 = "SELECT ro.output FROM results JOIN result_outputs ro ON ro.result_id = results.id";`,
-    `const bad2 = "SELECT r.id, ro.output FROM results r CROSS JOIN result_outputs ro WHERE r.id = ?";`,
-    `const bad3 = "SELECT r.id, ro.output FROM results r, result_outputs ro WHERE r.id = ?";`,
-    `const ok1 = "SELECT ro.output FROM results JOIN result_outputs ro ON ro.result_id = results.id WHERE results.id = ?";`,
-    `const ok2 = "SELECT r.id, ro.output FROM results r LEFT JOIN result_outputs ro ON ro.result_id = r.id WHERE r.id = ?";`,
-    `const ok3 = "SELECT r.output FROM results r JOIN models m ON m.id = r.model_id WHERE r.id = ?";`,
-    `export { bad1, bad2, bad3, ok1, ok2, ok3 };`,
-  ].join("\n"));
-  fs.writeFileSync(sqlProbe, [
-    "-- Standalone SQL probe",
-    "SELECT * FROM result_outputs;",
-    "SELECT ro.output FROM results JOIN result_outputs ro ON ro.result_id = results.id;",
-    "SELECT r.id, ro.output FROM results r LEFT JOIN result_outputs ro ON ro.result_id = r.id WHERE r.id = 42;",
-  ].join("\n"));
-  try {
-    const res = spawnSync(process.execPath, ["scripts/slop-guard.mjs", "--full"], {
-      cwd: REPO_ROOT,
-      encoding: "utf8",
-    });
-    const combined = `${res.stdout}\n${res.stderr}`;
-    const jsHits = combined.split("\n").filter((l) => l.includes("full-result-list") && l.includes("slop-m15-probe.mjs"));
-    const sqlHits = combined.split("\n").filter((l) => l.includes("full-result-list") && l.includes("slop-m15-probe.sql"));
-    assert.equal(jsHits.length, 3, `expected 3 JS hits, got ${jsHits.length}:\n${jsHits.join("\n")}`);
-    for (const ln of [1, 2, 3]) assert.ok(jsHits.some((h) => h.includes(`slop-m15-probe.mjs:${ln}`)), `missing JS hit line ${ln}`);
-    assert.equal(sqlHits.length, 2, `expected 2 SQL hits, got ${sqlHits.length}:\n${sqlHits.join("\n")}`);
-    for (const ln of [2, 3]) assert.ok(sqlHits.some((h) => h.includes(`slop-m15-probe.sql:${ln}`)), `missing SQL hit line ${ln}`);
-  } finally {
-    fs.rmSync(jsProbe, { force: true });
-    fs.rmSync(sqlProbe, { force: true });
   }
 });

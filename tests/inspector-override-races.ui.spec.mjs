@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { startIsolatedUiServer } from "./ui-server-helper.mjs";
+import { holdJsonResponse, startIsolatedUiServer } from "./ui-server-helper.mjs";
 
 let srv, BASE;
 let modelId;
@@ -14,7 +14,7 @@ async function apiJson(pathname, init) {
   return res.json();
 }
 
-test.beforeAll(async () => {
+test.beforeEach(async () => {
   srv = await startIsolatedUiServer("mpg-override-races-ui-");
   BASE = srv.baseUrl;
   const mod = await apiJson("/api/models", {
@@ -50,11 +50,11 @@ test.beforeAll(async () => {
   collabRunId = collabRes.id;
 });
 
-test.afterAll(async () => {
+test.afterEach(async () => {
   if (srv) await srv.stop();
 });
 
-test("Score Override waits for in-flight save, refresh races preserve monotonic versions, and pending inspector cannot undo override", async ({ page }) => {
+test("Score Override waits for a save before editing notes", async ({ page }) => {
   // 1. Inspector save held BEFORE persistence -> close -> open Score Override -> release -> notes-only save keeps 91
   await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "" }) });
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
@@ -87,26 +87,16 @@ test("Score Override waits for in-flight save, refresh races preserve monotonic 
     const m = await apiJson(`/api/results/${htmlResultId}?view=meta`);
     return `${m.score}|${m.notes}`;
   }).toBe("91|override refined");
-  await page.unroute(`**/api/results/${htmlResultId}?view=score`);
+});
 
-  // 2a. Refresh installs newer score (97) while save (91) is in flight -> newer 97 wins even if ?view=meta fails
+test("A newer refreshed score survives a delayed save and failed metadata lookup", async ({ page }) => {
   await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "base" }) });
-  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await page.locator("text=Gorilla vs Turtle").first().click();
   await expect(page.locator("#scoreValue")).toHaveText("41");
 
-  let releasePatch2, patch2Seen = 0, failMeta = false;
-  const patch2Gate = new Promise((r) => { releasePatch2 = r; });
-  await page.route(`**/api/results/${htmlResultId}?view=score`, async (route) => {
-    if (route.request().method() === "PATCH" && ++patch2Seen === 1) {
-      const resp = await route.fetch();
-      const body = await resp.text();
-      await patch2Gate;
-      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-      return;
-    }
-    await route.continue();
-  });
+  const patch = await holdJsonResponse(page, `**/api/results/${htmlResultId}?view=score`);
+  let failMeta = false;
   await page.route(`**/api/results/${htmlResultId}?view=meta`, async (route) => {
     if (failMeta) {
       await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "meta down" }) });
@@ -117,91 +107,53 @@ test("Score Override waits for in-flight save, refresh races preserve monotonic 
   await page.locator("#scoreRange").fill("91");
   await page.locator("#scoreRange").dispatchEvent("input");
   await page.locator("#saveScore").click();
-  await expect.poll(async () => (await apiJson(`/api/results/${htmlResultId}?view=meta`)).score).toBe("91");
+  expect((await patch.body).score).toBe("91");
   await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 97, notes: "ext 97" }) });
   await page.locator("#inspectorHead [data-close]").click();
   await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
   failMeta = true;
-  releasePatch2();
-  await page.waitForTimeout(250);
+  patch.release();
+  await page.waitForFunction(id => !savingResultPromises.has(id), htmlResultId);
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
-  await page.unroute(`**/api/results/${htmlResultId}?view=score`);
-  await page.unroute(`**/api/results/${htmlResultId}?view=meta`);
+});
 
-  // 2b. Older refresh response lands while save (91) is in flight -> editor & card keep 91, never reset to 41
+test("An older refresh cannot undo a score being saved", async ({ page }) => {
   await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "old note" }) });
-  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("41");
 
-  let releaseOldList, oldListFetched = false;
-  const oldListGate = new Promise((r) => { releaseOldList = r; });
-  await page.route("**/api/results?version=*", async (route) => {
-    if (!oldListFetched) {
-      oldListFetched = true;
-      const resp = await route.fetch();
-      const body = await resp.text();
-      await oldListGate;
-      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-      return;
-    }
-    await route.continue();
-  });
-  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
-  await expect.poll(() => oldListFetched).toBe(true);
-
-  let releasePatch2b;
-  const patch2bGate = new Promise((r) => { releasePatch2b = r; });
-  await page.route(`**/api/results/${htmlResultId}?view=score`, async (route) => {
-    if (route.request().method() === "PATCH") {
-      const resp = await route.fetch();
-      const body = await resp.text();
-      await patch2bGate;
-      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-      return;
-    }
-    await route.continue();
-  });
+  const list = await holdJsonResponse(page, "**/api/results?version=*");
+  const refreshing = page.evaluate(() => refreshAll());
+  expect((await list.body).find(row => row.id === htmlResultId).score).toBe("41");
+  const patch = await holdJsonResponse(page, `**/api/results/${htmlResultId}?view=score`);
   await page.locator("text=Gorilla vs Turtle").first().click();
   await expect(page.locator("#scoreValue")).toHaveText("41");
   await page.locator("#scoreRange").fill("91");
   await page.locator("#scoreRange").dispatchEvent("input");
   await page.locator("#scoreNotes").fill("fresh 91 note");
   await page.locator("#saveScore").click();
-  await expect.poll(async () => (await apiJson(`/api/results/${htmlResultId}?view=meta`)).score).toBe("91");
-  releaseOldList();
-  await page.waitForTimeout(150);
-  releasePatch2b();
+  expect((await patch.body).score).toBe("91");
+  list.release();
+  await refreshing;
+  patch.release();
   await expect(page.locator("#saveScore")).toBeEnabled();
   await expect(page.locator("#scoreValue")).toHaveText("91");
   await expect(page.locator("#scoreNotes")).toHaveValue("fresh 91 note");
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("91");
   await page.locator("#inspectorHead [data-close]").click();
-  await page.unroute("**/api/results?version=*");
-  await page.unroute(`**/api/results/${htmlResultId}?view=score`);
+});
 
-  // 3. In-flight refresh carrying newer unrelated run (97) survives 6 consecutive saves (91..96)
+test("A refresh of another run survives six consecutive saves", async ({ page }) => {
   await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "" }) });
   await apiJson(`/api/results/${collabRunId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 30, notes: "" }) });
-  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await expect(page.locator("button", { hasText: "Collaboration" })).toContainText("30/100");
   await apiJson(`/api/results/${collabRunId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 97, notes: "" }) });
 
-  let releaseList1, listCalls = 0;
-  const list1Gate = new Promise((r) => { releaseList1 = r; });
-  await page.route("**/api/results?version=*", async (route) => {
-    listCalls += 1;
-    if (listCalls === 1) {
-      const resp = await route.fetch();
-      const body = await resp.text();
-      await list1Gate;
-      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-      return;
-    }
-    await route.continue();
-  });
-  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
-  await expect.poll(() => listCalls).toBe(1);
+  const list = await holdJsonResponse(page, "**/api/results?version=*");
+  const refreshing = page.evaluate(() => refreshAll());
+  expect((await list.body).find(row => row.id === collabRunId).score).toBe("97");
   await page.locator("text=Gorilla vs Turtle").first().click();
   for (const nextScore of [91, 92, 93, 94, 95, 96]) {
     await page.locator("#scoreRange").fill(String(nextScore));
@@ -210,33 +162,21 @@ test("Score Override waits for in-flight save, refresh races preserve monotonic 
     await expect(page.locator("#saveScore")).toBeEnabled();
   }
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("96");
-  releaseList1();
+  list.release();
+  await refreshing;
   await expect(page.locator("button", { hasText: "Collaboration" })).toContainText("97/100");
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("96");
   await page.locator("#inspectorHead [data-close]").click();
-  await page.unroute("**/api/results?version=*");
+});
 
-  // 4. Pending uncached inspector detail response cannot undo a Score Override (single-tab)
+test("A pending inspector cannot undo a Score Override", async ({ page }) => {
   await apiJson(`/api/results/${collabRunId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "initial 41" }) });
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await expect(page.locator("button", { hasText: "Collaboration" })).toContainText("41/100");
 
-  let releaseStaleDetail, detailIntercepted = false;
-  const staleDetailGate = new Promise((r) => { releaseStaleDetail = r; });
-  await page.route(`**/api/results/${collabRunId}`, async (route) => {
-    if (route.request().method() === "GET" && !route.request().url().includes("?") && !detailIntercepted) {
-      detailIntercepted = true;
-      const resp = await route.fetch();
-      const body = await resp.text();
-      await staleDetailGate;
-      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-      return;
-    }
-    await route.continue();
-  });
-
-  await page.locator("button", { hasText: "Collaboration" }).first().click();
-  await expect.poll(() => detailIntercepted).toBe(true);
+  const detail = await holdJsonResponse(page, `**/api/results/${collabRunId}`);
+  const opening = page.evaluate(id => openResultInspector(state.results.find(r => r.id === id)), collabRunId);
+  expect((await detail.body).score).toBe("41");
 
   await page.evaluate(({ modelId }) => openScoreOverride(modelId, "collab-chat"), { modelId });
   await expect(page.locator("#scoreOverrideModal")).toHaveClass(/open/);
@@ -246,8 +186,8 @@ test("Score Override waits for in-flight save, refresh races preserve monotonic 
   await expect(page.locator("#scoreOverrideModal")).not.toHaveClass(/open/);
   await expect(page.locator("button", { hasText: "Collaboration" })).toContainText("91/100");
 
-  releaseStaleDetail();
-  await page.waitForTimeout(250);
+  detail.release();
+  await opening;
   await expect(page.locator("#inspectorModal")).not.toHaveClass(/open/);
   await expect(page.locator("button", { hasText: "Collaboration" })).toContainText("91/100");
 

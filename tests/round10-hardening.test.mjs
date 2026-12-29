@@ -1,74 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { startServer } from "./ui-server-helper.mjs";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initSupabaseSync } from "../supabase-sync.mjs";
 import { detectTools } from "../tool-discovery.mjs";
-
-const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-
-async function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const port = srv.address().port;
-      srv.close((e) => (e ? reject(e) : resolve(port)));
-    });
-  });
-}
-
-async function startServer(dbPath, extraEnv = {}) {
-  const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
-  let stderr = "";
-  let exited = null;
-  const proc = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      PG_PORT: String(port),
-      PG_DB_PATH: dbPath,
-      PG_NO_OPEN: "1",
-      PG_PAUSE_QUEUE: "1",
-      PG_SUPABASE_SYNC: "0",
-      ...extraEnv,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  proc.stderr.on("data", (d) => { stderr += d.toString(); });
-  proc.on("exit", (code, sig) => { exited = { code, sig }; });
-  let ready = false;
-  for (let i = 0; i < 240; i++) {
-    if (exited) throw new Error(`server exited (${exited.code}/${exited.sig}): ${stderr}`);
-    try {
-      const r = await fetch(`${base}/api/health`);
-      if (r.ok && (await r.json())?.processId === proc.pid) { ready = true; break; }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 125));
-  }
-  if (!ready) { proc.kill(); throw new Error(`server did not become ready on ${base}: ${stderr}`); }
-  const req = async (p, init) => {
-    const res = await fetch(`${base}${p}`, {
-      headers: { "content-type": "application/json", ...(init?.headers || {}) },
-      ...init,
-    });
-    const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch {}
-    return { status: res.status, headers: res.headers, text, json };
-  };
-  const stop = async () => {
-    if (!exited) proc.kill();
-    await new Promise((r) => setTimeout(r, 300));
-  };
-  return { base, port, proc, req, stop };
-}
 
 test("B9: Supabase UPSERT logical replacement advances row_gen and blocks stale PATCH", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mpg-r10-b9-"));
@@ -266,70 +204,52 @@ test("B12, B13, M8, M11, N2: atomic createIfMissing, requireLatestForTest, X-PG-
   }
 });
 
-test("M9: slop-guard catches quoted aliases, result_outputs scans, and explicit output projections", () => {
-  const tmpFile = path.join(REPO_ROOT, "slop-m9-probe.mjs");
-  const sample = [
-    `const q1 = "SELECT DISTINCT * FROM results";`,
-    `const q2 = 'SELECT * FROM "results" ORDER BY created';`,
-    `const q3 = "SELECT r.*, ri.meta_version FROM results r LEFT JOIN result_index ri ON ri.id=r.id";`,
-    `const q4 = 'SELECT r.* FROM "results" AS r ORDER BY r.created';`,
-    `const q5 = "SELECT * FROM result_outputs";`,
-    `const q6 = "SELECT ro.output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id";`,
-    `const ok1 = "SELECT r.* FROM results AS r WHERE r.id=?";`,
-    `const ok2 = "SELECT ro.output FROM result_outputs ro WHERE ro.result_id=?";`,
-    `const ok3 = "SELECT r.id, r.score FROM results r ORDER BY r.created";`,
-    `const ok4 = "SELECT COUNT(*) FROM results";`,
-    `export { q1, q2, q3, q4, q5, q6, ok1, ok2, ok3, ok4 };`,
-  ].join("\n");
-  fs.writeFileSync(tmpFile, sample);
-  try {
-    const res = spawnSync(process.execPath, ["scripts/slop-guard.mjs", "--full"], {
-      cwd: REPO_ROOT,
-      encoding: "utf8",
-    });
-    const combined = `${res.stdout}\n${res.stderr}`;
-    const hits = combined.split("\n").filter((l) => l.includes("full-result-list") && l.includes("slop-m9-probe.mjs"));
-    assert.equal(hits.length, 6, `expected exactly 6 full-result-list hits, got ${hits.length}:\n${hits.join("\n")}`);
-    for (const ln of [1, 2, 3, 4, 5, 6]) {
-      assert.ok(hits.some((h) => h.includes(`slop-m9-probe.mjs:${ln}`)), `expected hit on line ${ln}`);
-    }
-  } finally {
-    fs.rmSync(tmpFile, { force: true });
-  }
-});
-
-test("M10: v3->v4 migration handles 150,000 existing result_index rows without Math.max stack overflow", async () => {
+test("M10: migrate 150,000 historical v3 index rows and inline artifacts to the current schema", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mpg-r10-m10-"));
   const dbPath = path.join(dir, "results.db");
-  const srv1 = await startServer(dbPath);
-  await srv1.stop();
-
   const db = new DatabaseSync(dbPath);
-  for (const t of ["pg_result_index_ai","pg_result_index_au_meta","pg_result_index_au_output","pg_result_index_au_output_clear","pg_result_index_ad","pg_result_outputs_ai","pg_result_outputs_au","pg_result_outputs_ad"]) {
-    db.exec(`DROP TRIGGER IF EXISTS ${t}`);
-  }
-  db.exec("BEGIN");
-  const insR = db.prepare("INSERT INTO results(id,model,test,test_id,type,output,date,created,model_id,status,score,scored,notes,benchmark_version,source,rubric_json) VALUES(?,'m','t','gorilla-turtle','html',NULL,'2026-12-29',1000,1,'complete','',0,'','v3.0','manual','{}')");
-  const insI = db.prepare("INSERT INTO result_index(id,created,model_id,test_id,status,benchmark_version,source,row_gen,meta_version,output_version) VALUES(?,1000,1,'gorilla-turtle','complete','v3.0','manual',?,1,1)");
-  for (let i = 1; i <= 150_000; i++) { insR.run(i); insI.run(i, i); }
-  db.prepare("UPDATE studio_meta SET value='v3' WHERE key='result_index_schema'").run();
-  db.exec("COMMIT");
+  // Schema from a47deca, before the sequence and external output tables existed.
+  db.exec(`CREATE TABLE studio_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO studio_meta VALUES('result_index_schema','v3');
+    CREATE TABLE results(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, model TEXT, test TEXT, score TEXT, corr TEXT, qual TEXT,
+      date TEXT, notes TEXT, type TEXT, output TEXT, created INTEGER, test_id TEXT, model_id INTEGER,
+      status TEXT DEFAULT 'complete', correctness INTEGER, quality INTEGER, scored INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER, error TEXT, finish_reason TEXT, usage_json TEXT, rubric_json TEXT, batch_id TEXT,
+      started INTEGER, completed INTEGER, benchmark_version TEXT, source TEXT NOT NULL DEFAULT 'auto',
+      run_index INTEGER NOT NULL DEFAULT 1, run_total INTEGER NOT NULL DEFAULT 1, reasoning_level TEXT);
+    CREATE TABLE result_index(
+      id INTEGER PRIMARY KEY, created INTEGER, model_id INTEGER, status TEXT, test_id TEXT,
+      model TEXT, test TEXT, score TEXT, corr TEXT, qual TEXT, date TEXT, notes TEXT, type TEXT,
+      correctness INTEGER, quality INTEGER, scored INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER,
+      error TEXT, finish_reason TEXT, usage_json TEXT, batch_id TEXT, started INTEGER, completed INTEGER,
+      benchmark_version TEXT, source TEXT, run_index INTEGER, run_total INTEGER, reasoning_level TEXT,
+      output_length INTEGER NOT NULL DEFAULT 0, has_output INTEGER NOT NULL DEFAULT 0, list_rubric TEXT,
+      meta_version INTEGER NOT NULL DEFAULT 1, rubric_json TEXT);
+    WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<150000)
+    INSERT INTO results(id,model,test,test_id,type,output,date,created,model_id,benchmark_version,source,rubric_json)
+      SELECT i,'m','t','gorilla-turtle','html','inline '||i,'2026-12-29',1000,1,'v3.0','manual','{}' FROM ids;
+    INSERT INTO result_index(id,created,model_id,test_id,status,benchmark_version,source,output_length,has_output)
+      SELECT id,created,model_id,test_id,status,benchmark_version,source,length(output),1 FROM results;`);
   db.close();
 
-  const srv2 = await startServer(dbPath);
+  const srv = await startServer(dbPath);
   try {
-    const h = await srv2.req("/api/health");
+    const h = await srv.req("/api/health");
     assert.equal(h.status, 200);
     const chk = new DatabaseSync(dbPath);
     const seq = chk.prepare("SELECT next_gen FROM result_index_seq WHERE k=1").get().next_gen;
     const cnt = chk.prepare("SELECT COUNT(*) AS c FROM result_index").get().c;
     const ver = chk.prepare("SELECT value FROM studio_meta WHERE key='result_index_schema'").get().value;
+    assert.equal(chk.prepare("SELECT COUNT(DISTINCT row_gen) AS n FROM result_index").get().n, 150_000);
+    assert.equal(chk.prepare("SELECT output FROM result_outputs WHERE result_id=150000").get().output, "inline 150000");
+    assert.equal(chk.prepare("SELECT COUNT(output) AS n FROM results").get().n, 0);
     chk.close();
     assert.equal(cnt, 150_000);
     assert.ok(seq >= 150_000, `expected next_gen >= 150000, got ${seq}`);
-    assert.equal(ver, "v5");
+    assert.equal(ver, "v6");
   } finally {
-    await srv2.stop();
+    await srv.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

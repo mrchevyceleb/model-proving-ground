@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { DatabaseSync } from "node:sqlite";
-import { startIsolatedUiServer } from "./ui-server-helper.mjs";
+import { holdJsonResponse, startIsolatedUiServer } from "./ui-server-helper.mjs";
 
 let srv, dbPath, BASE, modelId;
 const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
@@ -32,9 +32,10 @@ test("B8, B10 (A+B), B11, B12, B13, M7, M8, B1-override real-browser concurrency
     method: "POST",
     body: JSON.stringify({ modelId, testId: "gorilla-turtle", benchmarkVersion: "v3.0", output: "<html>b8-v1</html>", score: 50, autoScore: false }),
   })).body;
+  const transcript = rev => JSON.stringify({ turns: [{ turn: 1, prompt: "Hello", reply: `COLLAB_OUTPUT_V${rev}` }] });
   const b10Run = (await apiJson("/api/results", {
     method: "POST",
-    body: JSON.stringify({ modelId, testId: "collab-chat", benchmarkVersion: "v3.0", output: "COLLAB_OUTPUT_V1", score: 40, autoScore: false }),
+    body: JSON.stringify({ modelId, testId: "collab-chat", benchmarkVersion: "v3.0", output: transcript(1), score: 40, autoScore: false }),
   })).body;
   const b11Run = (await apiJson("/api/results", {
     method: "POST",
@@ -92,40 +93,32 @@ test("B8, B10 (A+B), B11, B12, B13, M7, M8, B1-override real-browser concurrency
   await page.locator("#inspectorHead [data-close]").click();
 
   // --- B10 Repro A: Delayed old full-detail response must NOT cache stale bytes under newer output_version ---
-  const gateB10A = defer();
-  let b10DetailHits = 0;
-  await page.route(`**/api/results/${b10Run.id}`, async (route) => {
-    b10DetailHits++;
-    if (b10DetailHits === 1) {
-      const resp = await route.fetch(); // fetches V1 (ov=1)
-      await gateB10A.promise;
-      await route.fulfill({ response: resp });
-      return;
-    }
-    await route.continue();
-  });
+  const detail = await holdJsonResponse(page, `**/api/results/${b10Run.id}`);
   const openB10P = page.evaluate((id) => openResultInspector(state.results.find((r) => r.id === id)), b10Run.id);
-  await expect.poll(() => b10DetailHits).toBe(1);
+  expect(await detail.body).toMatchObject({ output: transcript(1), output_version: 1 });
   const dbB10 = new DatabaseSync(dbPath);
-  dbB10.prepare("UPDATE results SET output='COLLAB_OUTPUT_V2' WHERE id=?").run(b10Run.id);
+  dbB10.prepare("UPDATE results SET output=? WHERE id=?").run(transcript(2), b10Run.id);
   dbB10.close();
   await page.evaluate(() => refreshResults());
-  gateB10A.resolve();
+  detail.release();
   await openB10P;
   await page.locator('[data-inspector-tab="raw"]').click();
   await expect(page.locator("#artifactPanel")).toContainText("COLLAB_OUTPUT_V2");
-  await page.unroute(`**/api/results/${b10Run.id}`);
 
   // --- B10 Repro B: Notes save while output changed on server must NOT label stale V2 bytes as V3 ---
   await page.locator('[data-inspector-tab="artifact"]').click();
+  await expect(page.locator("#artifactPanel .collab-feed")).toContainText("COLLAB_OUTPUT_V2");
   const dbB10B = new DatabaseSync(dbPath);
-  dbB10B.prepare("UPDATE results SET output='COLLAB_OUTPUT_V3' WHERE id=?").run(b10Run.id);
+  dbB10B.prepare("UPDATE results SET output=? WHERE id=?").run(transcript(3), b10Run.id);
   dbB10B.close();
   await page.locator("#scoreNotes").fill("saved after server output changed");
   await page.locator("#saveScore").click();
+  await page.waitForFunction(id => !savingResultPromises.has(id), b10Run.id);
   await expect.poll(async () => (await apiJson(`/api/results/${b10Run.id}?view=meta`)).body.notes).toBe("saved after server output changed");
   await page.locator('[data-inspector-tab="raw"]').click();
   await expect(page.locator("#artifactPanel")).toContainText("COLLAB_OUTPUT_V3");
+  await page.locator('[data-inspector-tab="artifact"]').click();
+  await expect(page.locator("#artifactPanel .collab-feed")).toContainText("COLLAB_OUTPUT_V3");
   await page.locator("#inspectorHead [data-close]").click();
 
   // --- B11: Replaced ID during openScoreOverride settles in <= 4 meta requests (zero loop) ---
@@ -177,31 +170,23 @@ test("B8, B10 (A+B), B11, B12, B13, M7, M8, B1-override real-browser concurrency
   await page2.close();
 
   // --- B13: Delayed POST response cannot resurrect a row deleted before response arrives ---
-  const gateB13 = defer();
-  let b13PostCaptured = false;
-  await page.route("**/api/results", async (route) => {
-    if (route.request().method() === "POST" && !b13PostCaptured) {
-      b13PostCaptured = true;
-      const resp = await route.fetch(); // persists on server
-      await gateB13.promise;
-      await route.fulfill({ response: resp });
-      return;
-    }
-    await route.continue();
-  });
+  const create = await holdJsonResponse(page, "**/api/results");
   await page.evaluate((m) => openScoreOverride(m, "elden-ring"), modelId);
   await expect(page.locator("#scoreOverrideModal.open")).toBeVisible();
   await page.locator("#scoreOverrideScore").fill("83");
   await page.locator("#scoreOverrideSave").click();
-  await expect.poll(() => b13PostCaptured).toBe(true);
+  const erCreated = await create.body;
+  expect(erCreated).toMatchObject({ test_id: "elden-ring", score: "83" });
   await page.evaluate(() => refreshResults());
-  const erCreated = (await apiJson(`/api/results?version=v3.0&modelId=${modelId}&testId=elden-ring`)).body[0];
-  expect(erCreated).toBeTruthy();
+  expect(await page.evaluate(id => state.results.some(r => r.id === id), erCreated.id)).toBe(true);
   const dbB13 = new DatabaseSync(dbPath);
   dbB13.prepare("DELETE FROM results WHERE id=?").run(erCreated.id);
   dbB13.close();
   await page.evaluate(() => refreshResults());
-  gateB13.resolve();
+  expect(await page.evaluate(() => pendingCreates.size)).toBe(1);
+  create.release();
+  await page.waitForFunction(() => pendingCreates.size === 0);
+  await expect(page.locator("#scoreOverrideModal.open")).toHaveCount(0);
   await expect.poll(() => page.evaluate((id) => state.results.some((r) => r.id === id), erCreated.id)).toBe(false);
   await page.unroute("**/api/results");
 
@@ -211,20 +196,27 @@ test("B8, B10 (A+B), B11, B12, B13, M7, M8, B1-override real-browser concurrency
     body: JSON.stringify({ modelId, testId: "nba-2k", benchmarkVersion: "v3.0", output: "<html>m7</html>", score: 15, autoScore: false }),
   })).body;
   const gateA = defer(), gateB = defer();
+  const m7Captured = defer();
   let m7ListCalls = 0;
   await page.route("**/api/results?*", async (route) => {
     m7ListCalls++;
     if (m7ListCalls === 1) { await gateA.promise; await route.continue(); return; }
-    if (m7ListCalls === 2) { const resp = await route.fetch(); await gateB.promise; await route.fulfill({ response: resp }); return; }
+    if (m7ListCalls === 2) {
+      const resp = await route.fetch();
+      m7Captured.resolve((await resp.json()).find(r => r.id === m7Run.id));
+      await gateB.promise;
+      return route.fulfill({ response: resp });
+    }
     await route.continue();
   });
   const pA = page.evaluate(() => refreshResults());
   await expect.poll(() => m7ListCalls).toBe(1);
   const pB = page.evaluate(() => refreshResults());
-  await expect.poll(() => m7ListCalls).toBe(2);
+  expect(await m7Captured.promise).toMatchObject({ score: "15", row_gen: m7Run.row_gen });
   await apiJson(`/api/results/${m7Run.id}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 97 }) });
   gateA.resolve();
   await pA;
+  expect(await page.evaluate(id => latestKnownResult.get(id)?.score, m7Run.id)).toBe("97");
   gateB.resolve();
   await pB;
   await page.unroute("**/api/results?*");

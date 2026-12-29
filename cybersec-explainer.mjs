@@ -556,10 +556,11 @@ export function explainerPaths(runDir) {
 }
 
 /** Last saved outcome. A video from an earlier success stays playable after a failed retry. */
-export function readExplainerStatus(runDir) {
+export function readExplainerStatus(runDir, rowGen) {
   const paths = explainerPaths(runDir);
   let saved = null;
   try { saved = JSON.parse(fs.readFileSync(paths.status, "utf8")); } catch {}
+  if (rowGen != null && saved?.row_gen != null && saved.row_gen !== rowGen) saved = null;
   return { status: "none", ...saved, videoAvailable: Boolean(saved?.video) && fs.existsSync(paths.video) };
 }
 
@@ -567,31 +568,40 @@ export function readExplainerStatus(runDir) {
  * Writes, renders and verifies the explainer, then saves the outcome to explainer/status.json.
  * Never throws: a failed video must not fail the benchmark run it describes.
  */
-export async function generateCybersecExplainer({ runDir, run, csp = "", render, onPhase = () => {}, env = process.env }) {
+export async function generateCybersecExplainer({ runDir, run, rowGen, isCurrent = () => true, csp = "", render, onPhase = () => {}, env = process.env }) {
   const paths = explainerPaths(runDir);
   const startedAt = Date.now();
-  const previous = readExplainerStatus(runDir);
-  const draft = path.join(paths.dir, "explainer.rendering.mp4");
-  const outcome = { model: EXPLAINER_MODEL, reasoningEffort: EXPLAINER_EFFORT, startedAt };
+  const previous = readExplainerStatus(runDir, rowGen);
+  let staging;
+  const outcome = { row_gen: rowGen, model: EXPLAINER_MODEL, reasoningEffort: EXPLAINER_EFFORT, startedAt };
   try {
     fs.mkdirSync(paths.dir, { recursive: true });
     onPhase("writing");
     const { html, ...written } = await writeComposition(buildExplainerPrompt(run), env);
+    if (!isCurrent()) return { status: "superseded" };
+    // Render in isolation, then publish to the established playback paths only for this run.
+    staging = fs.mkdtempSync(path.join(paths.dir, ".render-"));
+    const draft = path.join(staging, "explainer.rendering.mp4");
+    const source = path.join(staging, "index.html");
     Object.assign(outcome, written);
     const policy = csp ? `<meta http-equiv="Content-Security-Policy" content="${csp}">` : "";
-    fs.writeFileSync(paths.html, html.replace(/<head\b[^>]*>/i.test(html) ? /<head\b[^>]*>/i : /<html\b[^>]*>/i, tag => tag + policy));
+    fs.writeFileSync(source, html.replace(/<head\b[^>]*>/i.test(html) ? /<head\b[^>]*>/i : /<html\b[^>]*>/i, tag => tag + policy));
     onPhase("rendering");
-    const { error } = await render({ cwd: paths.dir, out: draft });
+    const { error } = await render({ cwd: staging, out: draft });
     if (error) throw new Error(error);
     onPhase("verifying");
     outcome.video = await probeExplainerVideo(draft);
+    if (!isCurrent()) return { status: "superseded" };
+    fs.renameSync(source, paths.html);
     fs.renameSync(draft, paths.video);
     outcome.status = "ready";
   } catch (error) {
-    fs.rmSync(draft, { force: true });
+    if (!isCurrent()) return { status: "superseded" };
     outcome.status = "error";
     outcome.error = redactSecretValues(String(error?.message || error), env).slice(0, 1500);
     if (previous.videoAvailable) outcome.video = previous.video;
+  } finally {
+    if (staging) fs.rmSync(staging, { recursive: true, force: true });
   }
   outcome.completedAt = Date.now();
   try { fs.writeFileSync(paths.status, JSON.stringify(outcome, null, 2)); } catch {}

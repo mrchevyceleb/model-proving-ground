@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { startIsolatedUiServer } from "./ui-server-helper.mjs";
+import { holdJsonResponse, startIsolatedUiServer } from "./ui-server-helper.mjs";
 
 let srv, BASE;
 let modelId;
@@ -159,31 +159,12 @@ test("delayed save response never replaces fresher external metadata after reope
   await page.locator("text=Gorilla vs Turtle").first().click();
   await expect(page.locator("#scoreValue")).toHaveText("41");
 
-  let releasePatch;
-  let patchCalls = 0;
-  const patchGate = new Promise((r) => { releasePatch = r; });
-  await page.route(`**/api/results/${htmlResultId}?view=score`, async (route) => {
-    if (route.request().method() === "PATCH") {
-      patchCalls += 1;
-      if (patchCalls === 1) {
-        // Let server persist 91, then hold the HTTP response in flight
-        const resp = await route.fetch();
-        const body = await resp.text();
-        await patchGate;
-        await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
-        return;
-      }
-    }
-    await route.continue();
-  });
-
+  const patch = await holdJsonResponse(page, `**/api/results/${htmlResultId}?view=score`);
   await page.locator("#scoreRange").fill("91");
   await page.locator("#scoreRange").dispatchEvent("input");
   await page.locator("#scoreNotes").fill("older save");
   await page.locator("#saveScore").click();
-  await expect.poll(() => patchCalls).toBe(1);
-  // Wait until DB actually reflects 91 so the external client writes strictly AFTER our PATCH
-  await expect.poll(async () => (await apiJson(`/api/results/${htmlResultId}?view=meta`)).score).toBe("91");
+  expect((await patch.body).score).toBe("91");
 
   // External client saves newer 97 + notes while our 91 response is still delayed
   await apiJson(`/api/results/${htmlResultId}?view=score`, {
@@ -197,8 +178,8 @@ test("delayed save response never replaces fresher external metadata after reope
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
 
   // Release delayed 91 response -> list must stay 97 and reopening must show 97 / "external 97"
-  releasePatch();
-  await page.waitForTimeout(300);
+  patch.release();
+  await page.waitForFunction(id => !savingResultPromises.has(id), htmlResultId);
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
 
   await page.locator("text=Gorilla vs Turtle").first().click();
