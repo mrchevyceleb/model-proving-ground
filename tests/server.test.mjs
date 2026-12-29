@@ -833,6 +833,7 @@ test("score-only PATCH preserves newer notes saved by another client and ?view=m
   const tabB=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({score:75,notes:"tab B fresher notes"})});
   assert.equal(tabB.response.status,200);
   assert.equal(tabB.body.notes,"tab B fresher notes");
+  assert.ok(Number(tabB.body.meta_version)>=2,"PATCH should bump meta_version");
 
   // Tab A fetches lightweight ?view=meta before opening inspector (must carry fresh notes, zero output blob).
   const meta=await request(`/api/results/${id}?view=meta`);
@@ -840,17 +841,33 @@ test("score-only PATCH preserves newer notes saved by another client and ?view=m
   assert.equal(meta.body.notes,"tab B fresher notes");
   assert.equal("output" in meta.body,false);
   assert.equal(meta.body.has_output,true);
+  assert.equal(meta.body.meta_version,tabB.body.meta_version);
 
   // Tab A changes only the score without touching notes -> Tab B's notes must survive.
   const scoreOnly=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({score:88})});
   assert.equal(scoreOnly.response.status,200);
   assert.equal(scoreOnly.body.score,"88");
   assert.equal(scoreOnly.body.notes,"tab B fresher notes");
+  assert.ok(Number(scoreOnly.body.meta_version)>Number(tabB.body.meta_version));
 
-  // Explicit empty string still clears notes intentionally.
-  const cleared=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({score:89,notes:""})});
+  // Notes-only PATCH on an already-scored run preserves score atomically and bumps meta_version.
+  const notesOnly=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({notes:"notes only update"})});
+  assert.equal(notesOnly.response.status,200);
+  assert.equal(notesOnly.body.score,"88");
+  assert.equal(notesOnly.body.notes,"notes only update");
+  assert.ok(Number(notesOnly.body.meta_version)>Number(scoreOnly.body.meta_version));
+
+  // Explicit empty string still clears notes intentionally (even notes-only).
+  const cleared=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({notes:""})});
   assert.equal(cleared.response.status,200);
+  assert.equal(cleared.body.score,"88");
   assert.equal(cleared.body.notes,"");
+
+  // Notes-only PATCH on an unscored run must still require a score (400).
+  const unscored=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"gorilla-turtle",benchmarkVersion:"v3.0",output:"<html>ok</html>",autoScore:false})});
+  assert.ok([200,201].includes(unscored.response.status));
+  const unscoredNotes=await request(`/api/results/${unscored.body.id}?view=score`,{method:"PATCH",body:JSON.stringify({notes:"no score yet"})});
+  assert.equal(unscoredNotes.response.status,400);
 
   // Whitespace-only output (e.g., scoreOnly or synced blank row) must report has_output: false.
   const blank=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"gorilla-turtle",benchmarkVersion:"v3.0",output:"   \n\t  ",scoreOnly:true,score:10})});
@@ -860,21 +877,21 @@ test("score-only PATCH preserves newer notes saved by another client and ?view=m
   assert.ok(blankRow);
   assert.equal(blankRow.has_output,false);
 
-  // Verify the COMPLETE production V3 list query (all V3 test IDs, LIST_RUBRIC projection & V3 predicate) uses COVERING INDEX idx_results_list_v2.
+  // Verify the COMPLETE production V3 list query uses COVERING INDEX idx_result_index_list on result_index
+  // (no output column in table or index) and score-save triggers/indexes never reference results.output.
   const cfg=(await request("/api/config?version=v3.0")).body;
   const v3TestIds=[...(cfg.tests||[]),...(cfg.extraTests||[]),...(cfg.retiredTests||[])].map(t=>t.id);
   assert.ok(v3TestIds.length>=8,`expected full V3 test battery, got ${v3TestIds.length}`);
   const inPlaceholders=v3TestIds.map(()=>"?").join(",");
   const dbCheck=new DatabaseSync(dbPath,{readOnly:true});
   try{
-    const listRubric=`CASE WHEN json_valid(rubric_json) THEN json_object(
-      'battery',json_extract(rubric_json,'$.battery'),
-      'toolsUsed',coalesce(json_extract(rubric_json,'$.toolsUsed'),json_extract(rubric_json,'$.agent.toolsUsed')),
-      'hasCybersec',coalesce(json_type(rubric_json,'$.cybersec'),json_type(rubric_json,'$.agent.cybersec'))='object',
-      'hasVideo',json_type(rubric_json,'$.agent.video')='object') END`;
-    const plan=dbCheck.prepare(`EXPLAIN QUERY PLAN SELECT id,created,model_id,status,test_id,model,test,score,corr,qual,date,notes,type,correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,started,completed,benchmark_version,source,run_index,run_total,reasoning_level,length(output) AS output_length,length(trim(output,char(9,10,13,32)))>0 AS has_output,${listRubric} AS rubric_json FROM results INDEXED BY idx_results_list_v2 WHERE test_id IN (${inPlaceholders}) AND (instr(benchmark_version,?) OR json_extract(${listRubric},'$.battery')=?) ORDER BY created DESC,id DESC`).all(...v3TestIds,"v3.0","v3.0");
+    const plan=dbCheck.prepare(`EXPLAIN QUERY PLAN SELECT id,created,model_id,status,test_id,model,test,score,corr,qual,date,notes,type,correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,started,completed,benchmark_version,source,run_index,run_total,reasoning_level,output_length,has_output,list_rubric AS rubric_json,meta_version FROM result_index INDEXED BY idx_result_index_list WHERE test_id IN (${inPlaceholders}) AND (instr(benchmark_version,?) OR json_extract(list_rubric,'$.battery')=?) ORDER BY created DESC,id DESC`).all(...v3TestIds,"v3.0","v3.0");
     const details=plan.map(r=>String(r.detail||""));
-    assert.ok(details.some(d=>/COVERING INDEX idx_results_list_v2/i.test(d)),`expected COVERING INDEX idx_results_list_v2, got: ${details.join(" | ")}`);
+    assert.ok(details.some(d=>/COVERING INDEX idx_result_index_list/i.test(d)),`expected COVERING INDEX idx_result_index_list, got: ${details.join(" | ")}`);
+    const resultIndexes=dbCheck.prepare("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name='results' AND sql IS NOT NULL").all();
+    assert.equal(resultIndexes.some(ix=>/\boutput\b/i.test(ix.sql)),false,`unexpected output-touching index on results: ${JSON.stringify(resultIndexes)}`);
+    const metaTrigger=dbCheck.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='pg_result_index_au_meta'").get();
+    assert.ok(metaTrigger && !/\boutput\b/i.test(metaTrigger.sql),`pg_result_index_au_meta must not touch output: ${metaTrigger?.sql}`);
   }finally{
     dbCheck.close();
   }

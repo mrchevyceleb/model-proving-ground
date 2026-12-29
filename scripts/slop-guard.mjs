@@ -205,10 +205,11 @@ function extractJsStringLiterals(source) {
 }
 
 function scanSqlFullResultLists(source, file, lines, addedLines) {
-  const startRe = /SELECT\s+\*\s+FROM\s+results\b/gi;
-  const orderRe = /ORDER\s+BY\s+(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?created["`[\]]?\s+DESC(?:\s*,\s*(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?id["`[\]]?\s+DESC)?/i;
+  const startRe = /SELECT\s+(?:[a-z_][a-z0-9_]*\.)?\*\s+FROM\s+results\b/gi;
+  const singleRowWhereRe = /^\s*(?:(?:AS\s+)?[a-z_][a-z0-9_]*\b(?:\s+(?:LEFT|INNER|CROSS)?\s*JOIN\s+[\s\S]*?)?)?\bWHERE\s+(?:(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?id["`[\]]?)\s*=\s*(?:\?|\$[a-z0-9_]+|:[a-z0-9_]+|\d+)\s*(?:\)|$)/i;
+  const limitOneRe = /\bLIMIT\s+1(?:\s+OFFSET\s+\d+)?\s*(?:\)|$)/i;
   for (const lit of extractJsStringLiterals(source)) {
-    if (!/SELECT\s+\*\s+FROM\s+results\b/i.test(lit.value)) continue;
+    if (!/SELECT\s+(?:[a-z_][a-z0-9_]*\.)?\*\s+FROM\s+results\b/i.test(lit.value)) continue;
     const maskedSql = lit.value.replace(/'(?:''|[^'])*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, " ")}'`);
     let offset = 0;
     for (const stmt of maskedSql.split(";")) {
@@ -220,15 +221,20 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
         const rest = stmt.slice(sm.index + sm[0].length, sm.index + sm[0].length + 400);
         const subCut = rest.match(/\bSELECT\s+/i);
         const body = subCut ? rest.slice(0, subCut.index) : rest;
-        const om = orderRe.exec(body);
-        if (!om) continue;
-        const tailAfterOrder = body.slice(om.index + om[0].length);
-        if (/^\s*LIMIT\s+1(?:\s+OFFSET\s+\d+)?\s*(?:\)|$)/i.test(tailAfterOrder)) continue;
+        if (singleRowWhereRe.test(body) || limitOneRe.test(body)) continue;
         const absStart = stmtStartOffset + sm.index;
         const bodyTrimLen = body.trimEnd().length;
         const absEnd = Math.max(absStart, absStart + sm[0].length + bodyTrimLen - 1);
         const startLine = lit.charLines[absStart] ?? lit.startLine;
         const endLine = lit.charLines[absEnd] ?? lit.endLine;
+        let allowMarker = false;
+        for (let ln = startLine; ln <= endLine; ln++) {
+          if (/slop-guard:\s*allow-full-result-list/i.test(lines[ln - 1] || "")) {
+            allowMarker = true;
+            break;
+          }
+        }
+        if (allowMarker) continue;
         if (addedLines) {
           let touchesAdded = false;
           for (let ln = startLine; ln <= endLine; ln++) {

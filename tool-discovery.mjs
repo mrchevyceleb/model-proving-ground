@@ -475,7 +475,8 @@ export function detectTools({ refresh = false, rootDir = __dirname, versions = "
   const key = cacheKey(resolvedRoot);
   const now = Date.now();
 
-  if (refresh || !cachedEntry || cachedEntry.key !== key || now - cachedEntry.at >= CACHE_TTL_MS) {
+  const refreshInFlight = refresh && cachedEntry && cachedEntry.key === key && cachedEntry.probed && !cachedEntry.versionsReady;
+  if ((refresh && !refreshInFlight) || !cachedEntry || cachedEntry.key !== key || now - cachedEntry.at >= CACHE_TTL_MS) {
     const data = {
       blender: detectBlender(), godot: detectGodot(), ...detectCargoAndRustc(),
       ffmpeg: detectFfmpeg(), hyperframes: detectHyperframes(resolvedRoot),

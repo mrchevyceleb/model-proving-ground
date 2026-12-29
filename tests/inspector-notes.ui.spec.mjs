@@ -318,11 +318,16 @@ test("in-flight inspector metadata catches pre-started list refreshes and multi-
   releaseList1();
   await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
 
-  // Release meta #1 (41) -> inspector detects resultsInstallSeq changed and starts meta #2 (94)
+  // Release meta #1 (41) -> inspector immediately shows 94 / "refreshed 94" without rolling back
   releaseMeta1();
-  await expect.poll(() => metaCalls).toBe(2);
+  await expect(page.locator("#scoreValue")).toHaveText("94");
+  await expect(page.locator("#scoreNotes")).toHaveValue("refreshed 94");
+  await page.locator("#inspectorHead [data-close]").click();
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
 
-  // Case 2: Second refresh overtakes meta #2 with 97 before meta #2 returns
+  // Case 2: Second open pauses at meta #2 (94) while a refresh overtakes it with 97
+  await page.locator("text=Gorilla vs Turtle").first().click();
+  await expect.poll(() => metaCalls).toBe(2);
   await apiJson(`/api/results/${htmlResultId}?view=score`, {
     method: "PATCH",
     body: JSON.stringify({ score: 97, notes: "refreshed 97" }),
