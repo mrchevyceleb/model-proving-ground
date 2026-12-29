@@ -1,14 +1,7 @@
 import { test, expect } from "@playwright/test";
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { startIsolatedUiServer } from "./ui-server-helper.mjs";
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mpg-save-races-ui-"));
-const dbPath = path.join(tmpDir, "results.db");
-const port = 19500 + Math.floor(Math.random() * 400);
-const BASE = `http://127.0.0.1:${port}`;
-let server;
+let srv, BASE;
 let modelId;
 let htmlResultId;
 let textRunIds = [];
@@ -22,18 +15,8 @@ async function apiJson(pathname, init) {
 }
 
 test.beforeAll(async () => {
-  server = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
-    cwd: path.resolve(import.meta.dirname, ".."),
-    env: { ...process.env, PG_PORT: String(port), PG_DB_PATH: dbPath, PG_NO_OPEN: "1", PG_PAUSE_QUEUE: "1", PG_SUPABASE_SYNC: "0" },
-    stdio: "ignore",
-  });
-  for (let i = 0; i < 60; i++) {
-    try {
-      const r = await fetch(`${BASE}/api/health`);
-      if (r.ok) break;
-    } catch {}
-    await new Promise((r) => setTimeout(r, 150));
-  }
+  srv = await startIsolatedUiServer("mpg-save-races-ui-");
+  BASE = srv.baseUrl;
   const mod = await apiJson("/api/models", {
     method: "POST",
     body: JSON.stringify({ source: "manual", displayName: "Race QA Model", provider: "Test" }),
@@ -71,9 +54,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  if (server) server.kill();
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  if (srv) await srv.stop();
 });
 
 test("reopening or returning during an unpersisted save never rolls back the slider score", async ({ page }) => {

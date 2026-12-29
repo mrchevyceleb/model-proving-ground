@@ -205,11 +205,18 @@ function extractJsStringLiterals(source) {
 }
 
 function scanSqlFullResultLists(source, file, lines, addedLines) {
-  const selectFromRe = /\bSELECT\s+(?:(?:DISTINCT|ALL)\s+)?([\s\S]{1,400}?)\bFROM\s+(?:(?:["`\[]?[a-z_][a-z0-9_]*["`\]]?\.)?["`\[]?results["`\]]?)\b/gi;
-  const SQL_KW = new Set(["where","order","group","limit","join","left","inner","cross","right","full","natural","outer","on","using","union","except","intersect","having","window","indexed","set","values"]);
+  const selectFromRe = /\bSELECT\s+(?:(?:DISTINCT|ALL)\s+)?([\s\S]{1,600}?)\bFROM\s+/gi;
+  const SQL_KW = new Set(["where","order","group","limit","join","left","inner","cross","right","full","natural","outer","on","using","union","except","intersect","having","window","indexed","set","values","as"]);
   const limitOneRe = /\bLIMIT\s+1(?:\s+OFFSET\s+\d+)?\s*(?:\)|$)/i;
+  const QIDENT = '(?:"([a-z_][a-z0-9_]*)"|`([a-z_][a-z0-9_]*)`|\\[([a-z_][a-z0-9_]*)\\]|([a-z_][a-z0-9_]*))';
+  const targetTableRe = new RegExp(
+    `(?:^|\\bJOIN\\s+|,\\s*)(?:${QIDENT}\\.)?(?:"(results|result_outputs)"|\`(results|result_outputs)\`|\\[(results|result_outputs)\\]|(results|result_outputs))(?![a-z0-9_])(?:\\s+(?:AS\\s+)?${QIDENT}(?![a-z0-9_]))?`,
+    "gi"
+  );
+  const pickIdent = (...groups) => groups.find(Boolean)?.toLowerCase() || null;
+  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   for (const lit of extractJsStringLiterals(source)) {
-    if (!/\bSELECT\b[\s\S]*\bFROM\s+(?:(?:["`\[]?[a-z_][a-z0-9_]*["`\]]?\.)?["`\[]?results["`\]]?)\b/i.test(lit.value)) continue;
+    if (!/\bSELECT\b[\s\S]*\bFROM\b[\s\S]*(?:results|result_outputs)\b/i.test(lit.value)) continue;
     const maskedSql = lit.value.replace(/'(?:''|[^'])*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, " ")}'`);
     let offset = 0;
     for (const stmt of maskedSql.split(";")) {
@@ -224,31 +231,53 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
           selectFromRe.lastIndex = sm.index + 6;
           continue;
         }
-        const rest = stmt.slice(sm.index + sm[0].length, sm.index + sm[0].length + 500);
+        const rest = stmt.slice(sm.index + sm[0].length, sm.index + sm[0].length + 600);
         const subCut = rest.match(/\bSELECT\s+/i);
         const body = subCut ? rest.slice(0, subCut.index) : rest;
-        const aliasMatch = /^\s*(?:AS\s+)?["`\[]?([a-z_][a-z0-9_]*)["`\]]?\b/i.exec(body);
-        const alias = aliasMatch && !SQL_KW.has(aliasMatch[1].toLowerCase()) ? aliasMatch[1].toLowerCase() : null;
-        const afterAlias = alias ? body.slice(aliasMatch[0].length) : body;
-        const starPattern = alias
-          ? new RegExp(`(?:^|[\\s,])(?:\\*|["\`\\[]?(?:${alias}|results)["\`\\]]?\\.\\*)(?:[\\s,]|$)`, "i")
-          : /(?:^|[\s,])(?:\*|["`\[]?results["`\]]?\.\*)(?:[\s,]|$)/i;
-        if (!starPattern.test(selectList)) continue;
-        const hasJoin = /\bJOIN\b/i.test(afterAlias);
-        const whereIdx = afterAlias.search(/\bWHERE\b/i);
+        const clauseCut = body.search(/\b(?:WHERE|ORDER\s+BY|GROUP\s+BY|LIMIT|HAVING|UNION|EXCEPT|INTERSECT)\b|\)/i);
+        const fromSegment = clauseCut === -1 ? body : body.slice(0, clauseCut);
+        const refs = [];
+        targetTableRe.lastIndex = 0;
+        let tm;
+        while ((tm = targetTableRe.exec(fromSegment))) {
+          const table = pickIdent(tm[5], tm[6], tm[7], tm[8]);
+          const rawAlias = pickIdent(tm[9], tm[10], tm[11], tm[12]);
+          const alias = rawAlias && !SQL_KW.has(rawAlias) ? rawAlias : null;
+          if (table) refs.push({ table, alias });
+        }
+        if (!refs.length) continue;
+        const qualifiers = [...new Set(refs.flatMap((r) => (r.alias ? [r.table, r.alias] : [r.table])))];
+        const qualPattern = qualifiers.map(escapeRe).join("|");
+        // Strip parenthesized function args like COUNT(*) when testing bare `*`, while preserving
+        // qualified `r.*`, `r.output`, `ro.output`, and bare `output` inside expressions (e.g. COALESCE).
+        const topLevelSelect = selectList.replace(/\([^()]*\)/g, "()");
+        const bareStar = /(?:^|[\s,])\*(?:[\s,]|$)/.test(topLevelSelect);
+        const qualStar = new RegExp(`(?:"(?:${qualPattern})"|\`(?:${qualPattern})\`|\\[(?:${qualPattern})\\]|\\b(?:${qualPattern}))\\.\\*`, "i").test(selectList);
+        const qualOutput = new RegExp(`(?:"(?:${qualPattern})"|\`(?:${qualPattern})\`|\\[(?:${qualPattern})\\]|\\b(?:${qualPattern}))\\.(?:"output"|\`output\`|\\[output\\]|output\\b)`, "i").test(selectList);
+        const bareOutput = /(?:^|[\s,(])(?:"output"|`output`|\[output\]|output\b)(?!\s*\()/i.test(selectList);
+        if (!bareStar && !qualStar && !qualOutput && !bareOutput) continue;
+        const hasJoin = /\bJOIN\b/i.test(fromSegment);
+        const whereIdx = body.search(/\bWHERE\b/i);
         let isSingleRowWhere = false;
         if (whereIdx !== -1) {
-          const whereClause = afterAlias.slice(whereIdx + 5);
+          const tail = body.slice(whereIdx + 5);
+          const whereEnd = tail.search(/\b(?:ORDER\s+BY|GROUP\s+BY|LIMIT|HAVING|UNION|EXCEPT|INTERSECT)\b|\)/i);
+          const whereClause = whereEnd === -1 ? tail : tail.slice(0, whereEnd);
           if (!/\bOR\b/i.test(whereClause)) {
-            const qual = alias ? `(?:${alias}|results)` : "results";
-            const idCol = hasJoin
-              ? `["\`\\[]?${qual}["\`\\]]?\\.["\`\\[]?id["\`\\]]?`
-              : `(?:["\`\\[]?${qual}["\`\\]]?\\.)?["\`\\[]?id["\`\\]]?`;
-            const singleRowRe = new RegExp(`^\\s*${idCol}\\s*=\\s*(?:\\?|\\$[a-z0-9_]+|:[a-z0-9_]+|\\d+)(?:\\s+(?:AND\\b[\\s\\S]*)?)?\\s*(?:\\)|$)`, "i");
-            isSingleRowWhere = singleRowRe.test(whereClause);
+            const rhs = `(?:\\?|\\$[a-z0-9_]+|:[a-z0-9_]+|\\d+|(?:NEW|OLD)\\.[a-z_][a-z0-9_]*)`;
+            const idPatterns = [];
+            for (const r of refs) {
+              const q = r.alias ? `(?:${escapeRe(r.alias)}|${escapeRe(r.table)})` : escapeRe(r.table);
+              const col = r.table === "result_outputs" ? "result_id" : "id";
+              const qcol = `(?:"${col}"|\`${col}\`|\\[${col}\\]|${col})`;
+              const qref = `(?:"${q}"|\`${q}\`|\\[${q}\\]|\\b${q})`;
+              idPatterns.push(hasJoin ? `${qref}\\.${qcol}` : `(?:${qref}\\.)?${qcol}`);
+            }
+            const singleRowRe = new RegExp(`(?:^|\\bAND\\s+)(?:${idPatterns.join("|")})\\s*=\\s*${rhs}(?:\\s+AND\\b|\\s*$)`, "i");
+            isSingleRowWhere = singleRowRe.test(whereClause.trim());
           }
         }
-        if (isSingleRowWhere || limitOneRe.test(afterAlias)) continue;
+        if (isSingleRowWhere || limitOneRe.test(body)) continue;
         const absStart = stmtStartOffset + sm.index;
         const bodyTrimLen = body.trimEnd().length;
         const absEnd = Math.max(absStart, absStart + sm[0].length + bodyTrimLen - 1);
@@ -282,7 +311,7 @@ function scanFile(file, addedLines = null) {
   if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
   const source = fs.readFileSync(file, "utf8");
   const lines = source.split(/\r?\n/);
-  if (file === "server.mjs" || file === "supabase-sync.mjs") {
+  if (/\.(?:[cm]?[jt]sx?|sql)$/i.test(file) && !TEST_FILE_RE.test(file)) {
     scanSqlFullResultLists(source, file, lines, null);
   }
   lines.forEach((ln, idx) => {

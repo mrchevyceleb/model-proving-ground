@@ -207,15 +207,19 @@ export async function initSupabaseSync({
     tableCols[store] = new Set(db.prepare(`PRAGMA table_info(${quoteIdent(store)})`).all().map(r => r.name));
   }
   const useResultOutputs = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_outputs'").get());
+  const decodeBlob = (v) => v instanceof Uint8Array ? Buffer.from(v).toString("utf8") : String(v ?? "");
   function selectStoreRow(store, id){
     if(store === "results" && useResultOutputs){
-      return db.prepare("SELECT r.*, COALESCE(r.output, ro.output, '') AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(id);
+      const row = db.prepare("SELECT r.*, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(id);
+      if(row) row.output = decodeBlob(row.output);
+      return row;
     }
     return db.prepare(`SELECT * FROM ${quoteIdent(store)} WHERE id=?`).get(id);
   }
   function selectStoreRows(store){
     if(store === "results" && useResultOutputs){
-      return db.prepare("SELECT r.*, COALESCE(r.output, ro.output, '') AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id").all(); // slop-guard: allow-full-result-list
+      return db.prepare("SELECT r.*, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id").all() // slop-guard: allow-full-result-list
+        .map(row => ({ ...row, output: decodeBlob(row.output) }));
     }
     return db.prepare(`SELECT * FROM ${quoteIdent(store)}`).all();
   }

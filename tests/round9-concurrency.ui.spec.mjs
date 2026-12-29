@@ -1,15 +1,8 @@
 import { test, expect } from "@playwright/test";
-import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { startIsolatedUiServer } from "./ui-server-helper.mjs";
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mpg-r9-races-ui-"));
-const dbPath = path.join(tmpDir, "results.db");
-const port = 19500 + Math.floor(Math.random() * 350);
-const BASE = `http://127.0.0.1:${port}`;
-let server, modelId;
+let srv, dbPath, BASE, modelId;
 
 const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
@@ -19,24 +12,16 @@ async function apiJson(pathname, init) {
 }
 
 test.beforeAll(async () => {
-  server = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
-    cwd: path.resolve(import.meta.dirname, ".."),
-    env: { ...process.env, PG_PORT: String(port), PG_DB_PATH: dbPath, PG_NO_OPEN: "1", PG_PAUSE_QUEUE: "1", PG_SUPABASE_SYNC: "0" },
-    stdio: "ignore",
-  });
-  for (let i = 0; i < 60; i++) {
-    try { if ((await fetch(`${BASE}/api/health`)).ok) break; } catch {}
-    await new Promise((r) => setTimeout(r, 150));
-  }
+  srv = await startIsolatedUiServer("mpg-r9-races-ui-");
+  dbPath = srv.dbPath;
+  BASE = srv.baseUrl;
   modelId = (await apiJson("/api/models", {
     method: "POST", body: JSON.stringify({ source: "manual", displayName: "R9 Race Model", provider: "Test" }),
   })).body.id;
 });
 
 test.afterAll(async () => {
-  if (server) server.kill();
-  await new Promise((r) => setTimeout(r, 400));
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  if (srv) await srv.stop();
 });
 
 test("B1, B2, B3, B4, B5, B6, M2, M3 real-browser concurrency regressions", async ({ page }) => {

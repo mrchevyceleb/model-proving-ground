@@ -1093,13 +1093,15 @@ test("Round 9: supabase-sync push/pull interoperates with result_outputs externa
     assert.equal(sync.enabled,true);
 
     // Insert a result with HTML output -> triggers externalize it and mark sync_dirty ONCE.
+    // Pre-seed sync_clock above wall clock so pg_sync_results_ai bumps to futureBase+1 exactly;
+    // any spurious pg_sync_results_au bump on the internal NULL clear would produce futureBase+2.
     sdb.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,color,source,created) VALUES(1,'m/r9','R9 Sync','manual','#ff6b35','manual',1000)").run();
-    const beforeIns=Date.now();
+    const futureBase=Date.now()+60_000;
+    sdb.prepare("INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('results','10',?)").run(futureBase);
     sdb.prepare("INSERT INTO results(id,model,test,test_id,type,output,date,created,model_id,status,score,scored,notes,benchmark_version,source,rubric_json) VALUES(10,'R9 Sync','Gorilla','gorilla-turtle','html','<html>BIG_SYNC_HTML</html>','2026-12-29',2000,1,'complete','80',1,'hi','v3.0','manual','{}')").run();
-    const afterIns=Date.now();
     const clkAfterIns=sdb.prepare("SELECT mtime FROM sync_clock WHERE store='results' AND id='10'").get();
     assert.ok(clkAfterIns,"sync_clock recorded on insert");
-    assert.ok(clkAfterIns.mtime>=beforeIns-5 && clkAfterIns.mtime<=afterIns+50,"pg_sync_results_au must not spuriously re-bump sync_clock on internal output NULL clear");
+    assert.equal(clkAfterIns.mtime,futureBase+1,"pg_sync_results_au must not spuriously re-bump sync_clock on internal output NULL clear");
     assert.equal(sdb.prepare("SELECT output FROM results WHERE id=10").get().output,null);
     assert.equal(sdb.prepare("SELECT output FROM result_outputs WHERE result_id=10").get().output,"<html>BIG_SYNC_HTML</html>");
 
