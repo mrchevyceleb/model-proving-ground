@@ -860,10 +860,15 @@ test("score-only PATCH preserves newer notes saved by another client and ?view=m
   assert.ok(blankRow);
   assert.equal(blankRow.has_output,false);
 
-  // Verify the list query uses idx_results_list_v2 as a COVERING INDEX (zero table overflow reads).
+  // Verify the COMPLETE production V3 list query (including LIST_RUBRIC projection & V3 predicate) uses COVERING INDEX idx_results_list_v2.
   const dbCheck=new DatabaseSync(dbPath,{readOnly:true});
   try{
-    const plan=dbCheck.prepare(`EXPLAIN QUERY PLAN SELECT id,created,model_id,status,test_id,model,test,score,corr,qual,date,notes,type,correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,started,completed,benchmark_version,source,run_index,run_total,reasoning_level,length(output) AS output_length,length(trim(output,char(9,10,13,32)))>0 AS has_output FROM results INDEXED BY idx_results_list_v2 ORDER BY created DESC,id DESC`).all();
+    const listRubric=`CASE WHEN json_valid(rubric_json) THEN json_object(
+      'battery',json_extract(rubric_json,'$.battery'),
+      'toolsUsed',coalesce(json_extract(rubric_json,'$.toolsUsed'),json_extract(rubric_json,'$.agent.toolsUsed')),
+      'hasCybersec',coalesce(json_type(rubric_json,'$.cybersec'),json_type(rubric_json,'$.agent.cybersec'))='object',
+      'hasVideo',json_type(rubric_json,'$.agent.video')='object') END`;
+    const plan=dbCheck.prepare(`EXPLAIN QUERY PLAN SELECT id,created,model_id,status,test_id,model,test,score,corr,qual,date,notes,type,correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,started,completed,benchmark_version,source,run_index,run_total,reasoning_level,length(output) AS output_length,length(trim(output,char(9,10,13,32)))>0 AS has_output,${listRubric} AS rubric_json FROM results INDEXED BY idx_results_list_v2 WHERE test_id IN (?) AND (instr(benchmark_version,?) OR json_extract(${listRubric},'$.battery')=?) ORDER BY created DESC,id DESC`).all("gorilla-turtle","v3.0","v3.0");
     const details=plan.map(r=>String(r.detail||""));
     assert.ok(details.some(d=>/COVERING INDEX idx_results_list_v2/i.test(d)),`expected COVERING INDEX idx_results_list_v2, got: ${details.join(" | ")}`);
   }finally{

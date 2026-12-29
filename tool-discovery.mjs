@@ -497,12 +497,19 @@ export function detectTools({ refresh = false, rootDir = __dirname, versions = "
       entry.probed = Promise.all(pending).then(() => { entry.versionsReady = true; });
     }
   } else if (versions && !cachedEntry.versionsReady) {
+    let allResolved = true;
     for (const [name, tool] of Object.entries(base)) {
       if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
-      tool.version = probeVersion(tool, name, false);
+      const value = probeVersion(tool, name, false);
+      if (value != null) tool.version = value;
+      else allResolved = false;
     }
-    cachedEntry.versionsReady = true;
-    cachedEntry.probed = Promise.resolve();
+    if (!cachedEntry.probed) {
+      cachedEntry.versionsReady = true;
+      cachedEntry.probed = Promise.resolve();
+    } else if (allResolved) {
+      cachedEntry.versionsReady = true;
+    }
   }
 
   // Always compute secret-presence boolean and cybersec module probe live (zero-cost checks).

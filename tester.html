@@ -3519,19 +3519,31 @@ function renderLeaderRow(model,index,ranked=[],officialRank=new Map()){
   const rowClasses=[tiedWithPrev||tiedWithNext?"leader-tied":"",stats.finalScore!=null&&rankNum===1?"rank-1":""].filter(Boolean).join(" ");
   return`<tr data-leader-model="${model.id}"${rowClasses?` class="${rowClasses}"`:""}><td class="leader-rank"><span class="rank-badge${podiumClass}">${String(rankNum).padStart(2,"0")}</span></td><td><div class="leader-model" style="--leader-color:${escapeHtml(model.color)}"><i></i><div><b>${escapeHtml(model.display_name)}${model.source==="lm-studio"?`<span class="source-badge">Local</span>`:model.source==="manual"?`<span class="source-badge manual">Manual</span>`:""}${tiedWithPrev||tiedWithNext?`<span class="source-badge" title="Same average as neighbor · lower cost ranks above">Tie · cost</span>`:""}</b><span class="leader-sub">${escapeHtml(model.openrouter_id)} · ${escapeHtml(thinkLabel)}</span></div></div></td><td><div class="mini-bars">${state.config.tests.map(test=>{const result=currentTestResult(model.id,test),score=officialTestScore(model.id,test.id),runThink=result?resultReasoningLevel(result,model):think;return`<i style="--bar-color:${escapeHtml(test.accent)};--bar-score:${score||0}" title="${escapeHtml(test.name)}: ${score!=null?score:isScoredResult(result)?result.score:"pending"} · thinking ${reasoningShort(runThink)}"></i>`}).join("")}</div></td><td class="leader-cov">${stats.scored.length}/${state.config.tests.length} ${stats.official?"full":"partial"}${stats.finalScore!=null&&stats.flatAverage!=null&&stats.flatAverage!==stats.finalScore?` · flat ${stats.flatAverage}`:""}</td><td class="leader-total ${stats.finalScore==null?"pending":""}" title="${totalTitle}">${stats.finalScore??"··"}</td><td>${costCell}</td><td>${taskCell}</td><td>${tpsCell}</td><td>${timeCell}</td></tr>`;
 }
+let inspectorLoadSeq=0;
 async function openResultInspector(result,tab){
   if(!result){toast("Run this test first");return}
   if(result.status==="queued"||result.status==="running"){toast("This test is still running");return}
   const test=testById(result.test_id);
   const allowCyberDiag=test?.outputType==="cybersec"&&(result.has_output||result.rubric?.hasCybersec||result.rubric?.cybersec);
   if(!tab&&!allowCyberDiag&&(result.status==="error"||result.status==="interrupted"||result.status==="cancelled")){toast(result.error||"This run needs a retry");return}
-  const prevId=state.inspectorId;
-  state.inspectorId=result.id;
+  const seq=++inspectorLoadSeq;
+  const displayedId=state.inspectorResult?.id??null;
   try{
-    const detail=canPlayHtmlArtifact(result,test)||hasVideo(result,test)
-      ?await api(`/api/results/${result.id}?view=meta`)
-      :await getResultDetail(result);
-    if(state.inspectorId!==result.id)return;
+    let detail;
+    if(canPlayHtmlArtifact(result,test)||hasVideo(result,test)){
+      detail=await api(`/api/results/${result.id}?view=meta`);
+    }else if(detailCache.has(result.id)||result.output!==undefined){
+      const [cached,freshMeta]=await Promise.all([
+        getResultDetail(result),
+        api(`/api/results/${result.id}?view=meta`)
+      ]);
+      detail={...cached,...freshMeta};
+      if(detail.output!==undefined)detailCache.set(detail.id,Promise.resolve(detail));
+    }else{
+      detail=await getResultDetail(result);
+    }
+    if(seq!==inspectorLoadSeq)return;
+    state.inspectorId=detail.id;
     const listRow=state.results.find(r=>r.id===detail.id);
     if(listRow){
       const {score,scored,notes,status}=detail;
@@ -3541,10 +3553,10 @@ async function openResultInspector(result,tab){
     state.inspectorResult=detail;state.inspectorTab=tab||"artifact";
     renderInspector();openModal("inspectorModal");
   }catch(error){
-    if(state.inspectorId===result.id){
-      state.inspectorId=prevId;
+    if(seq===inspectorLoadSeq){
+      state.inspectorId=displayedId;
       const runSel=$("inspectorHead")?.querySelector("[data-run-switch]");
-      if(runSel&&prevId!=null)runSel.value=String(prevId);
+      if(runSel&&displayedId!=null)runSel.value=String(displayedId);
     }
     toast(error.message);
   }
@@ -4033,17 +4045,24 @@ function renderScorePanel(result,test){
     $("scoreMetaValue").textContent=score+"/100";
     return{score};
   };
-  const initialNotes=result.notes||"";
+  let lastSavedNotes=result.notes||"";
   recalc();
   $("scoreRange").addEventListener("input",recalc);
   $("saveScore").addEventListener("click",async event=>{
     const button=event.currentTarget;
     button.disabled=true;
     try{
-      const currentNotes=$("scoreNotes").value;
+      const notesEl=$("scoreNotes");
+      const currentNotes=notesEl.value;
       const patchBody={...recalc()};
-      if(currentNotes!==initialNotes)patchBody.notes=currentNotes;
+      const sentNotes=currentNotes!==lastSavedNotes;
+      if(sentNotes)patchBody.notes=currentNotes;
       const updated=await api(`/api/results/${result.id}?view=score`,{method:"PATCH",body:JSON.stringify(patchBody)});
+      const persistedNotes=updated.notes??(sentNotes?currentNotes:lastSavedNotes);
+      if(!sentNotes&&notesEl.isConnected&&notesEl.value===lastSavedNotes&&persistedNotes!==lastSavedNotes){
+        notesEl.value=persistedNotes;
+      }
+      lastSavedNotes=persistedNotes;
       applySavedResult(updated);
       if(state.inspectorId===result.id)renderInspectorHead();
       toast("Score saved");
@@ -4325,6 +4344,7 @@ async function saveManualResult(){
     applySavedResult(created);
     if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Save and score";}
     closeModal("manualResultModal");
+    inspectorLoadSeq++;
     state.inspectorId=created.id;state.inspectorResult=created;state.inspectorTab="artifact";renderInspector();openModal("inspectorModal");
     toast(`${batteryShortLabel()} result documented · score it now`);
   }catch(error){toast(error.message);if(btn){btn.dataset.busy="";btn.disabled=false;btn.textContent="Save and score";}}
@@ -4332,6 +4352,7 @@ async function saveManualResult(){
 function openModal(id){$(id).classList.add("open");document.body.style.overflow="hidden"}
 function closeModal(id){
   if(id==="inspectorModal"){
+    inspectorLoadSeq++;
     state.inspectorId=null;state.inspectorResult=null;
     $("artifactPanel")?.replaceChildren();
     $("scorePanel")?.replaceChildren();

@@ -102,13 +102,21 @@ function scanFile(file, addedLines = null) {
   const lines = source.split(/\r?\n/);
   if (file === "server.mjs") {
     const stripped = source.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
-    const re = /SELECT\s+\*\s+FROM\s+results\b[^`"';]*ORDER\s+BY\s+created\s+DESC/gi;
+    const re = /SELECT\s+\*\s+FROM\s+results\b[\s\S]{0,400}?ORDER\s+BY\s+(?:[a-z_][a-z0-9_]*\.)?created\s+DESC(?:\s*,\s*(?:[a-z_][a-z0-9_]*\.)?id\s+DESC)?(?:\s+LIMIT\s+\d+)?/gi;
     let m;
     while ((m = re.exec(stripped))) {
-      const lineNo = stripped.slice(0, m.index).split("\n").length;
-      if (addedLines && !addedLines.has(lineNo)) continue;
+      if (/[;`]/.test(m[0])) continue;
       if (/\bLIMIT\s+1\b/i.test(m[0])) continue;
-      report("full-result-list", file, lineNo, lines, m[0]);
+      const startLine = stripped.slice(0, m.index).split("\n").length;
+      const endLine = stripped.slice(0, m.index + m[0].length).split("\n").length;
+      if (addedLines) {
+        let touchesAdded = false;
+        for (let ln = startLine; ln <= endLine; ln++) {
+          if (addedLines.has(ln)) { touchesAdded = true; break; }
+        }
+        if (!touchesAdded) continue;
+      }
+      report("full-result-list", file, startLine, lines, m[0]);
     }
   }
   lines.forEach((ln, idx) => {
