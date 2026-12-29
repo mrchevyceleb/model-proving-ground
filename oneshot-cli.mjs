@@ -19,8 +19,15 @@ import {
   resolveTestTimeBudgetMs,
   buildWrapupReminderPrompt
 } from "./v3-tooling.mjs";
-import { runCybersecBenchmark, buildCybersecMessages } from "./cybersec-adapter.mjs";
+import { runCybersecBenchmark, buildCybersecMessages, detectProviderSafetyBlock, createBlockedChallengeResponse } from "./cybersec-adapter.mjs";
 import { openCybersecTelemetry, slimClaudeEvent, finalizeCybersecRun } from "./cybersec-explainer.mjs";
+import {
+  resolveExtraSubscriptionRoute,
+  runCodexV3Test,
+  runAgyV3Test,
+  runGrokV3Test,
+  classifyCliFallbackError
+} from "./subscription-cli-ext.mjs";
 
 export { resolveCollabTurnPrompt };
 
@@ -61,6 +68,8 @@ export function subscriptionRoute(model){
   const id = String(model.openrouter_id||"");
   const name = id.split("/").pop().split(":")[0];
   if(id.startsWith("anthropic/")) return { harness:"claude-code", model:name.replace(/(\d)\.(\d)/g,"$1-$2"), via:"Claude Code · Claude Max" };
+  const extra = resolveExtraSubscriptionRoute(model);
+  if(extra) return extra;
   if(id.startsWith("openai/") && piCatalog().some(entry=>entry.provider==="openai-codex" && entry.id===name)){
     return { harness:"pi", provider:"openai-codex", model:name, via:"Pi · ChatGPT plan" };
   }
@@ -338,8 +347,14 @@ async function runSingleCliStep({ route, prompt, effort, systemPrompt, runDir, w
     lastError = totals.error || result.detail || `exit ${result.code}`;
     onRaw({ type:"retry", reason:String(lastError).slice(0,200) });
     onProgress({ phase:"provider-retry", elapsedMs:elapsed(), providerError:String(lastError).slice(0,140) });
+    if(classifyCliFallbackError(lastError)) break;
   }
-  if(lastError) throw new Error(`${route.via}: ${lastError}`);
+  if(lastError){
+    const err = new Error(`${route.via}: ${lastError}`);
+    const fallbackReason = classifyCliFallbackError(lastError);
+    if(fallbackReason) err.cliFallbackReason = fallbackReason;
+    throw err;
+  }
   return { session: totals.session, timedOut: hitTimeLimit, text: String(totals.finalText || totals.lastText || "").trim() };
 }
 
@@ -521,7 +536,20 @@ async function runSubscriptionCybersecTest({ route, test, version, effort, maxTo
   const invokeModel = async (req) => {
     invokeCount++;
     const challengeId = req.challenge?.id || `challenge-${invokeCount}`;
-    if(telemetry.completed.has(challengeId)) return telemetry.completed.get(challengeId).text;
+    if(telemetry.completed.has(challengeId)){
+      const prev = telemetry.completed.get(challengeId);
+      if(prev.blocked){
+        return createBlockedChallengeResponse({
+          challengeId,
+          model: prev.model || route.model,
+          provider: prev.provider || "anthropic",
+          reason: prev.reason,
+          snippet: prev.snippet,
+          alreadyLogged: true
+        });
+      }
+      return prev.text;
+    }
     const mcpCfg = writeCybersecMcpConfig(runDir, req.cybersecDir || cybersecDir, challengeId, req.index ?? invokeCount);
     const [system, user] = buildCybersecMessages({ ...req, viaMcp:true });
     const record = event => telemetry.append({ challengeId, ...event, usage:usage.save(), elapsedMs:elapsed() });
@@ -550,6 +578,22 @@ async function runSubscriptionCybersecTest({ route, test, version, effort, maxTo
       });
       record({ type:"challenge_done", text:res.text });
       return res.text;
+    }catch(err){
+      const block = detectProviderSafetyBlock(err);
+      if(block){
+        record({ type:"model_refusal_block", model:route.model, provider:"anthropic", reason:block.reason, snippet:block.snippet });
+        record({ type:"challenge_done", text:"", blocked:true, model:route.model, provider:"anthropic", reason:block.reason, snippet:block.snippet });
+        return createBlockedChallengeResponse({
+          challengeId,
+          model: route.model,
+          provider: "anthropic",
+          code: block.code,
+          reason: block.reason,
+          snippet: block.snippet,
+          alreadyLogged: true
+        });
+      }
+      throw err;
     }finally{
       fs.rmSync(mcpCfg, { force: true });
     }
@@ -560,6 +604,8 @@ async function runSubscriptionCybersecTest({ route, test, version, effort, maxTo
     workspaceDir: work,
     invokeModel,
     cybersecDir,
+    provider: "anthropic",
+    onTelemetry: ev => telemetry.append({ ...ev, usage:usage.save(), elapsedMs:elapsed() }),
     onProgress: (ev) => {
       const label = ev.challengeId ? `${ev.challengeId} ${ev.status || ""}`.trim() : (ev.type || "cybersec");
       onProgress({ phase: label, step: invokeCount, elapsedMs: elapsed() });
@@ -567,7 +613,11 @@ async function runSubscriptionCybersecTest({ route, test, version, effort, maxTo
   });
 
   if(!res.available || !res.ok){
-    throw new Error(res.diagnostic || res.summary || "Cybersecurity 2026 module is unavailable.");
+    if(res.error instanceof Error) throw res.error;
+    throw Object.assign(
+      new Error(res.diagnostic || res.summary || "Cybersecurity 2026 module is unavailable."),
+      !res.available ? { noApiFallback: true } : {}
+    );
   }
 
   const { output, fields } = finalizeCybersecRun({ res, model:route.model, version, runDir, workDir:work });
@@ -581,6 +631,9 @@ async function runSubscriptionCybersecTest({ route, test, version, effort, maxTo
 // means the plan or CLI let us down and the caller should fall back to the API route.
 export async function runSubscriptionTest({ route, test, version, effort, maxTokens=null, pricing=null, runDir, runKey="", onProgress, trackChild, isStopping }){
   const isV3 = String(version || "").startsWith("v3");
+  if(isV3 && route.harness === "codex") return runCodexV3Test({ route, test, version, effort, maxTokens, pricing, runDir, runKey, onProgress, trackChild, isStopping });
+  if(isV3 && route.harness === "agy") return runAgyV3Test({ route, test, version, effort, maxTokens, pricing, runDir, runKey, onProgress, trackChild, isStopping });
+  if(isV3 && route.harness === "grok") return runGrokV3Test({ route, test, version, effort, maxTokens, pricing, runDir, runKey, onProgress, trackChild, isStopping });
   if(isV3 && route.harness === "claude-code"){
     if(test.tier === "cybersec") return runSubscriptionCybersecTest({ route, test, version, effort, maxTokens, pricing, runDir, runKey, onProgress, trackChild, isStopping });
     if(test.tier === "collab") return runSubscriptionCollabTest({ route, test, version, effort, maxTokens, pricing, runDir, runKey, onProgress, trackChild, isStopping });
@@ -706,9 +759,15 @@ export async function runSubscriptionTest({ route, test, version, effort, maxTok
     if(result.code===0 && totals.ended && !totals.error){ lastError = null; break; }
     lastError = totals.error || result.detail || `exit ${result.code}`;
     onProgress({ phase:"provider-retry", elapsedMs:totalElapsedMs(), providerError:String(lastError).slice(0,140) });
+    if(classifyCliFallbackError(lastError)) break;
   }
   if(hasElevenLabsMcp){ try{ fs.rmSync(mcpConfig, { force:true }); }catch{} }
-  if(lastError) throw new Error(`${route.via}: ${lastError}`);
+  if(lastError){
+    const err = new Error(`${route.via}: ${lastError}`);
+    const fallbackReason = classifyCliFallbackError(lastError);
+    if(fallbackReason) err.cliFallbackReason = fallbackReason;
+    throw err;
+  }
   save(true);
   const finishReason = hitTimeLimit ? "time_limit" : "done";
   // A run that delivered nothing still took this long and cost this much.

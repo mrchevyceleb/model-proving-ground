@@ -1,17 +1,10 @@
 import { test, expect } from "@playwright/test";
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { startIsolatedUiServer } from "./ui-server-helper.mjs";
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mpg-tags-ui-"));
-const dbPath = path.join(tmpDir, "results.db");
-const port = 18900 + Math.floor(Math.random() * 500);
-const BASE = `http://127.0.0.1:${port}`;
 let server;
 
 async function seed(pathname, body) {
-  const res = await fetch(`${BASE}${pathname}`, {
+  const res = await fetch(`${server.baseUrl}${pathname}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -20,25 +13,18 @@ async function seed(pathname, body) {
 }
 
 test.beforeAll(async () => {
-  server = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
-    cwd: path.resolve(import.meta.dirname, ".."),
-    env: { ...process.env, PG_PORT: String(port), PG_DB_PATH: dbPath, PG_NO_OPEN: "1", PG_PAUSE_QUEUE: "1", PG_SUPABASE_SYNC: "0" },
-    stdio: "ignore",
-  });
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  server = await startIsolatedUiServer("mpg-tags-ui-");
   await seed("/api/models", { source: "manual", displayName: "GPT Class Test", provider: "OpenAI", tags: ["closed", "frontier"] });
   await seed("/api/models", { source: "manual", displayName: "Llama Open Test", provider: "Meta", tags: ["open"] });
   await seed("/api/models", { source: "manual", displayName: "Mistral Untagged", provider: "Mistral" });
 });
 
 test.afterAll(async () => {
-  if (server) server.kill();
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  await server?.stop();
 });
 
 test("tag feature: filter chips, tag a model, add/delete custom tag", async ({ page }) => {
-  await page.goto(BASE);
+  await page.goto(server.baseUrl);
 
   // Default filter chips render with All + 4 built-ins + manage
   await expect(page.locator("#rosterTagFilters")).toBeVisible();
@@ -48,7 +34,8 @@ test("tag feature: filter chips, tag a model, add/delete custom tag", async ({ p
   await expect(page.locator('[data-roster-tag="frontier"]')).toBeVisible();
   await expect(page.locator('[data-roster-tag="local"]')).toBeVisible();
 
-  // Three models seeded
+  // The seeded models are unscored and hidden by the default filter.
+  await page.locator("#rosterShowAllBtn").click();
   await expect(page.locator(".model-card")).toHaveCount(3);
 
   // GPT Class Test shows its tags

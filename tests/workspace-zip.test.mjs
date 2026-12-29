@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { startServer } from "./ui-server-helper.mjs";
+
+const PYTHON_BIN = (() => {
+  for (const bin of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
+    try {
+      execFileSync(bin, ["-c", "import zipfile"], { stdio: "ignore", windowsHide: true });
+      return bin;
+    } catch {}
+  }
+  return "python3";
+})();
 import { DatabaseSync } from "node:sqlite";
 import {
   buildWorkspaceZip,
@@ -13,7 +24,6 @@ import {
   resolveWorkPlayFile
 } from "../workspace-zip.mjs";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 function mkTmpDir(prefix = "pg-wzip-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -59,7 +69,7 @@ test("buildWorkspaceZip packages work/ cleanly, skips secrets & caches, keeps bi
     writeFile(path.join(workDir, ".env"), "SECRET=123");
     writeFile(path.join(workDir, ".env.local"), "OPENROUTER_API_KEY=sk-test");
     writeFile(path.join(workDir, "key.local.js"), "export const k = 1;");
-    writeFile(path.join(workDir, "cert.pem"), "-----BEGIN PRIVATE KEY-----");
+    writeFile(path.join(workDir, "cert.pem"), "excluded certificate fixture");
     writeFile(path.join(workDir, "my_api_key.txt"), "nope");
     writeFile(path.join(workDir, "auth-token.json"), "{}");
 
@@ -84,7 +94,7 @@ test("buildWorkspaceZip packages work/ cleanly, skips secrets & caches, keeps bi
     const extractDir = path.join(outsideDir, "extracted");
     fs.writeFileSync(zipPath, zip.buffer);
     const out = execFileSync(
-      "python3",
+      PYTHON_BIN,
       [
         "-c",
         `import sys, zipfile, json
@@ -190,7 +200,6 @@ test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts re
   const tmpDir = mkTmpDir("pg-wzip-srv-");
   const dbPath = path.join(tmpDir, "results.db");
   const arenaRoot = path.join(tmpDir, "arena");
-  const port = 18870 + Math.floor(Math.random() * 500);
 
   // Seed minimal SQLite DB with a completed V3 weather-app result + an empty result
   const db = new DatabaseSync(dbPath);
@@ -236,33 +245,8 @@ test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts re
   writeFile(path.join(workDir, ".env"), "SHOULD_NOT_BE_ZIPPED=1");
   writeFile(path.join(workDir, ".scratch", "shot.png"), "scratch");
 
-  const proc = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      PG_PORT: String(port),
-      PG_DB_PATH: dbPath,
-      PG_ARENA_ROOT: arenaRoot,
-      PG_NO_OPEN: "1",
-      PG_PAUSE_QUEUE: "1",
-      PG_SYNC_DISABLED: "1"
-    },
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-
+  const { base, port, stop } = await startServer(dbPath, { PG_ARENA_ROOT: arenaRoot });
   try {
-    const base = `http://127.0.0.1:${port}`;
-    // Wait for health
-    let ready = false;
-    for (let i = 0; i < 60; i++) {
-      try {
-        const res = await fetch(`${base}/api/health`);
-        if (res.ok) { ready = true; break; }
-      } catch {}
-      await new Promise(r => setTimeout(r, 150));
-    }
-    assert.equal(ready, true, "server failed to boot");
-
     // 1. /artifacts reports hasWorkspaceZip: true for r9200901 and false for r9200902
     const art1 = await (await fetch(`${base}/api/results/9200901/artifacts`)).json();
     assert.equal(art1.hasWorkspaceZip, true);
@@ -293,7 +277,7 @@ test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts re
     fs.writeFileSync(zipFile, buf);
     const listed = JSON.parse(
       execFileSync(
-        "python3",
+        PYTHON_BIN,
         [
           "-c",
           `import sys, zipfile, json
@@ -399,8 +383,7 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     assert.equal(playV2.status, 200);
     assert.match(await playV2.text(), /<iframe/i);
   } finally {
-    proc.kill();
-    await new Promise(r => setTimeout(r, 200));
+    await stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

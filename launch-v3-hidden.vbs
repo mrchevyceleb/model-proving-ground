@@ -1,0 +1,1 @@
+CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""C:\DEV-PROJECTS\model-proving-ground-v3\run-v3-service.ps1""", 0, True

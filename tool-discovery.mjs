@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolveCybersecModule } from "./cybersec-adapter.mjs";
 
@@ -192,28 +192,25 @@ function findSubdirExecutables(parentDir, dirRegex, exeName, { sortDesc = true }
   }
 }
 
-function probeVersion(binPath, versionArgs = ["--version"]) {
-  if (!binPath) return null;
+function probeVersion(tool, name, asyncProbe) {
+  const args = [name === "ffmpeg" ? "-version" : "--version"];
+  const options = {
+    encoding: "utf8", timeout: 2500, maxBuffer: 256 * 1024,
+    env: scrubChildEnv(process.env), windowsHide: true,
+    shell: IS_WIN && /\.(?:cmd|bat)$/i.test(tool.path)
+  };
+  const firstLine = out => out.split(/\r?\n/).map(l => l.trim()).find(Boolean)?.slice(0, 120) || null;
+  if (asyncProbe) return new Promise(resolve => {
+    try {
+      const child = execFile(tool.path, args, options, (err, out) => resolve(err ? null : firstLine(out)));
+      child?.stdin?.end?.();
+    } catch {
+      resolve(null);
+    }
+  });
   try {
-    const useShell = IS_WIN && /\.(?:cmd|bat)$/i.test(binPath);
-    const out = execFileSync(binPath, versionArgs, {
-      encoding: "utf8",
-      timeout: 2500,
-      maxBuffer: 256 * 1024,
-      env: scrubChildEnv(process.env),
-      windowsHide: true,
-      shell: useShell,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    const firstLine = String(out || "").split(/\r?\n/).map(l => l.trim()).find(Boolean);
-    return firstLine ? firstLine.slice(0, 120) : null;
-  } catch (err) {
-    // Some binaries (e.g. older python) print version to stderr even on exit 0, or emit output before failing.
-    const combined = `${err?.stdout || ""}\n${err?.stderr || ""}`;
-    const firstLine = combined.split(/\r?\n/).map(l => l.trim()).find(Boolean);
-    if (err?.status === 0 && firstLine) return firstLine.slice(0, 120);
-    return null;
-  }
+    return firstLine(execFileSync(tool.path, args, { ...options, stdio: ["ignore", "pipe", "pipe"] }));
+  } catch { return null; }
 }
 
 function unavailableTool() {
@@ -223,8 +220,7 @@ function unavailableTool() {
 function resolveBinary({
   envVar,
   pathNames = [],
-  standardCandidates = [],
-  versionArgs = ["--version"]
+  standardCandidates = []
 }) {
   const envVal = envVar ? String(process.env[envVar] || "").trim() : "";
   if (envVal) {
@@ -233,7 +229,7 @@ function resolveBinary({
         available: true,
         command: envVal,
         path: path.resolve(envVal),
-        version: probeVersion(envVal, versionArgs),
+        version: null,
         source: "env"
       };
     }
@@ -243,7 +239,7 @@ function resolveBinary({
         available: true,
         command: viaPath.command,
         path: viaPath.path,
-        version: probeVersion(viaPath.path, versionArgs),
+        version: null,
         source: "env"
       };
     }
@@ -255,7 +251,7 @@ function resolveBinary({
       available: true,
       command: fromPath.command,
       path: fromPath.path,
-      version: probeVersion(fromPath.path, versionArgs),
+      version: null,
       source: "path"
     };
   }
@@ -266,7 +262,7 @@ function resolveBinary({
         available: true,
         command: candidate,
         path: path.resolve(candidate),
-        version: probeVersion(candidate, versionArgs),
+        version: null,
         source: "standard"
       };
     }
@@ -303,8 +299,7 @@ function detectBlender() {
   return resolveBinary({
     envVar: "PG_BLENDER_BIN",
     pathNames: ["blender"],
-    standardCandidates: standard,
-    versionArgs: ["--version"]
+    standardCandidates: standard
   });
 }
 
@@ -343,8 +338,7 @@ function detectGodot() {
   return resolveBinary({
     envVar: "PG_GODOT_BIN",
     pathNames: ["godot4", "godot"],
-    standardCandidates: standard,
-    versionArgs: ["--version"]
+    standardCandidates: standard
   });
 }
 
@@ -357,8 +351,7 @@ function detectCargoAndRustc() {
   const cargo = resolveBinary({
     envVar: "PG_CARGO_BIN",
     pathNames: ["cargo"],
-    standardCandidates: [path.join(cargoBinDir, cargoExe)],
-    versionArgs: ["--version"]
+    standardCandidates: [path.join(cargoBinDir, cargoExe)]
   });
 
   // Check sibling rustc alongside PG_CARGO_BIN first when cargo came from env.
@@ -372,7 +365,7 @@ function detectCargoAndRustc() {
           available: true,
           command: sibling,
           path: path.resolve(sibling),
-          version: probeVersion(sibling, ["--version"]),
+          version: null,
           source: "env"
         }
       };
@@ -383,8 +376,7 @@ function detectCargoAndRustc() {
   const rustc = resolveBinary({
     envVar: null,
     pathNames: ["rustc"],
-    standardCandidates: rustcCandidates,
-    versionArgs: ["--version"]
+    standardCandidates: rustcCandidates
   });
 
   return { cargo, rustc };
@@ -408,63 +400,19 @@ function detectFfmpeg() {
   return resolveBinary({
     envVar: "PG_FFMPEG_BIN",
     pathNames: ["ffmpeg"],
-    standardCandidates: standard,
-    versionArgs: ["-version"]
+    standardCandidates: standard
   });
 }
 
 function detectHyperframes(rootDir) {
-  const envVal = String(process.env.PG_HYPERFRAMES_BIN || "").trim();
-  if (envVal) {
-    if (isExecutableFile(envVal)) {
-      return {
-        available: true,
-        command: envVal,
-        path: path.resolve(envVal),
-        version: probeVersion(envVal, ["--version"]),
-        source: "env",
-        viaNpx: false
-      };
-    }
-    const viaPath = findInPath([envVal]);
-    if (viaPath) {
-      return {
-        available: true,
-        command: viaPath.command,
-        path: viaPath.path,
-        version: probeVersion(viaPath.path, ["--version"]),
-        source: "env",
-        viaNpx: false
-      };
-    }
-  }
-
-  const localBinNames = IS_WIN ? ["hyperframes.cmd", "hyperframes.exe", "hyperframes"] : ["hyperframes"];
-  for (const name of localBinNames) {
-    const candidate = path.join(rootDir, "node_modules", ".bin", name);
-    if (isExecutableFile(candidate)) {
-      return {
-        available: true,
-        command: candidate,
-        path: path.resolve(candidate),
-        version: probeVersion(candidate, ["--version"]),
-        source: "standard",
-        viaNpx: false
-      };
-    }
-  }
-
-  const fromPath = findInPath(["hyperframes"]);
-  if (fromPath) {
-    return {
-      available: true,
-      command: fromPath.command,
-      path: fromPath.path,
-      version: probeVersion(fromPath.path, ["--version"]),
-      source: "path",
-      viaNpx: false
-    };
-  }
+  // The checkout's pinned binary takes precedence over a global install.
+  const names = IS_WIN ? ["hyperframes.cmd", "hyperframes.exe", "hyperframes"] : ["hyperframes"];
+  const local = resolveBinary({
+    envVar: "PG_HYPERFRAMES_BIN",
+    standardCandidates: names.map(name => path.join(rootDir, "node_modules", ".bin", name))
+  });
+  const direct = local.available ? local : resolveBinary({ pathNames: ["hyperframes"] });
+  if (direct.available) return { ...direct, viaNpx: false };
 
   const npx = findInPath(["npx"]);
   if (npx) {
@@ -494,8 +442,7 @@ function detectPython() {
   return resolveBinary({
     envVar: null,
     pathNames: ["python3", "python"],
-    standardCandidates: standard,
-    versionArgs: ["--version"]
+    standardCandidates: standard
   });
 }
 
@@ -523,34 +470,43 @@ function cacheKey(rootDir) {
   ].join("|");
 }
 
-export function detectTools({ refresh = false, rootDir = __dirname } = {}) {
+export function detectTools({ refresh = false, rootDir = __dirname, versions = "sync" } = {}) {
   const resolvedRoot = path.resolve(rootDir || __dirname);
   const key = cacheKey(resolvedRoot);
   const now = Date.now();
 
-  let base;
-  if (!refresh && cachedEntry && cachedEntry.key === key && (now - cachedEntry.at) < CACHE_TTL_MS) {
-    base = cachedEntry.data;
-  } else {
-    const blender = detectBlender();
-    const godot = detectGodot();
-    const { cargo, rustc } = detectCargoAndRustc();
-    const ffmpeg = detectFfmpeg();
-    const hyperframes = detectHyperframes(resolvedRoot);
-    const node = detectNode();
-    const python = detectPython();
-    base = {
-      blender,
-      godot,
-      cargo,
-      rustc,
-      ffmpeg,
-      hyperframes,
-      node,
-      python,
-      detectedAt: new Date(now).toISOString()
+  const refreshInFlight = refresh && cachedEntry && cachedEntry.key === key && cachedEntry.probed && !cachedEntry.versionsReady;
+  if ((refresh && !refreshInFlight) || !cachedEntry || cachedEntry.key !== key || now - cachedEntry.at >= CACHE_TTL_MS) {
+    const data = {
+      blender: detectBlender(), godot: detectGodot(), ...detectCargoAndRustc(),
+      ffmpeg: detectFfmpeg(), hyperframes: detectHyperframes(resolvedRoot),
+      node: detectNode(), python: detectPython(), detectedAt: new Date(now).toISOString()
     };
-    cachedEntry = { key, at: now, data: base };
+    cachedEntry = { key, at: now, data, versionsReady: false, probed: null };
+  }
+  const base = cachedEntry.data;
+  const startAsyncVersionProbes = (entry) => {
+    if (entry.versionsReady || entry.probed) return;
+    const pending = [];
+    for (const [name, tool] of Object.entries(entry.data)) {
+      if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
+      pending.push(probeVersion(tool, name, true).then(value => { if (tool.version == null) tool.version = value; }).catch(() => {}));
+    }
+    entry.probed = Promise.all(pending).then(() => { entry.versionsReady = true; });
+  };
+  // Runners need synchronous discovery. HTTP tool readiness returns immediately
+  // while version probes run in the background ("background"), and callers that
+  // require version strings await the shared probe ("async").
+  if (versions === "async" || versions === "background") {
+    startAsyncVersionProbes(cachedEntry);
+  } else if (versions && !cachedEntry.versionsReady && !cachedEntry.probed) {
+    for (const [name, tool] of Object.entries(base)) {
+      if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
+      const value = probeVersion(tool, name, false);
+      if (value != null) tool.version = value;
+    }
+    cachedEntry.versionsReady = true;
+    cachedEntry.probed = Promise.resolve();
   }
 
   // Always compute secret-presence boolean and cybersec module probe live (zero-cost checks).
@@ -566,11 +522,15 @@ export function detectTools({ refresh = false, rootDir = __dirname } = {}) {
     reason: cybersecRaw.reason || null
   };
 
-  return {
-    ...base,
-    elevenlabsConfigured,
-    cybersec
+  const entry = cachedEntry;
+  const buildResult = () => {
+    const cloned = {};
+    for (const [k, v] of Object.entries(base)) cloned[k] = v && typeof v === "object" ? { ...v } : v;
+    return { ...cloned, elevenlabsConfigured, cybersec, versionsPending: !entry.versionsReady };
   };
+  return versions === "async"
+    ? (entry.probed ? entry.probed.then(buildResult) : Promise.resolve(buildResult()))
+    : buildResult();
 }
 
 function sanitizeBinaryEntry(entry, includePaths) {
