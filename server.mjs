@@ -400,11 +400,11 @@ const LIST_RUBRIC=listRubricExpr("rubric_json");
 const LIST_RUBRIC_NEW=listRubricExpr("NEW.rubric_json");
 const RI_META_COLS=["created",...RESULT_META_COLS,"rubric_json"];
 const SQL_JS_WS="char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
-const HAS_OUT_NEW=`CASE WHEN instr(CAST(NEW.output AS BLOB),X'00')>0 THEN 1 ELSE COALESCE(length(trim(NEW.output,${SQL_JS_WS}))>0,0) END`;
-const OUT_LEN_NEW=`CASE WHEN NEW.output IS NULL THEN 0 WHEN instr(CAST(NEW.output AS BLOB),X'00')>0 THEN (WITH RECURSIVE p(rem,n) AS (SELECT CAST(NEW.output AS BLOB),0 UNION ALL SELECT CASE WHEN instr(rem,X'00')>0 THEN substr(rem,instr(rem,X'00')+1) ELSE X'' END, n+CASE WHEN instr(rem,X'00')>0 THEN length(CAST(substr(rem,1,instr(rem,X'00')-1) AS TEXT))+1 ELSE length(CAST(rem AS TEXT)) END FROM p WHERE length(rem)>0) SELECT max(n) FROM p) ELSE COALESCE(length(NEW.output),0) END`;
+const HAS_OUT_NEW=`CASE WHEN NEW.output IS NULL THEN 0 WHEN instr(CAST(NEW.output AS BLOB),X'00')>0 THEN 1 ELSE COALESCE(length(trim(CAST(NEW.output AS TEXT),${SQL_JS_WS}))>0,0) END`;
+const OUT_LEN_NEW=`CASE WHEN NEW.output IS NULL THEN 0 WHEN typeof(NEW.output) NOT IN ('text','blob') THEN length(CAST(NEW.output AS TEXT)) WHEN instr(CAST(NEW.output AS BLOB),X'00')=0 THEN COALESCE(length(CAST(NEW.output AS TEXT)),0) ELSE length(json_extract(replace(replace(json_quote(CAST(NEW.output AS TEXT)),'\\\\','A'),'\\u0000','A'),'$')) END`;
 const decodeBlobText=(val)=>val instanceof Uint8Array?Buffer.from(val).toString("utf8"):String(val??"");
 const RI_IDENTITY_CHANGED="(OLD.created IS NOT NEW.created OR OLD.model_id IS NOT NEW.model_id OR OLD.test_id IS NOT NEW.test_id OR OLD.benchmark_version IS NOT NEW.benchmark_version OR OLD.source IS NOT NEW.source OR OLD.batch_id IS NOT NEW.batch_id)";
-const RI_SCHEMA_VER="v4";
+const RI_SCHEMA_VER="v5";
 db.exec("DROP INDEX IF EXISTS idx_results_list");
 db.exec("DROP INDEX IF EXISTS idx_results_list_v2");
 // Install tables, covering indexes, triggers, output externalization, and backfill inside
@@ -478,6 +478,9 @@ try{
   db.exec("DROP TRIGGER IF EXISTS pg_result_index_au_output");
   db.exec("DROP TRIGGER IF EXISTS pg_result_index_au_output_clear");
   db.exec("DROP TRIGGER IF EXISTS pg_result_index_ad");
+  db.exec("DROP TRIGGER IF EXISTS pg_result_outputs_ai");
+  db.exec("DROP TRIGGER IF EXISTS pg_result_outputs_au");
+  db.exec("DROP TRIGGER IF EXISTS pg_result_outputs_ad");
   const riNeedsSync=riVer!==RI_SCHEMA_VER
     || Number(db.prepare("SELECT COUNT(*) AS c FROM results").get().c)!==Number(db.prepare("SELECT COUNT(*) AS c FROM result_index").get().c)
     || Boolean(db.prepare("SELECT 1 FROM results r LEFT JOIN result_index ri ON ri.id=r.id WHERE ri.id IS NULL LIMIT 1").get())
@@ -580,17 +583,43 @@ try{
     DELETE FROM result_outputs WHERE result_id=NEW.id AND length(CAST(NEW.output AS BLOB))=0;
     UPDATE results SET output=NULL WHERE id=NEW.id AND output IS NOT NULL;
   END`);
-  db.exec(`CREATE TRIGGER pg_result_index_au_output_clear AFTER UPDATE OF output ON results
-    WHEN OLD.output IS NULL AND NEW.output IS NULL
-      AND EXISTS(SELECT 1 FROM result_outputs WHERE result_id=NEW.id)
+  // External-storage write contract:
+  // - Non-NULL output on results (including '' to clear) transfers into result_outputs,
+  //   updates result_index, and clears inline results.output back to NULL.
+  // - NULL -> NULL updates on results.output (e.g. SET output=output or COALESCE(NULL, output))
+  //   preserve existing externalized content untouched.
+  // - Direct writes/deletes on result_outputs (from any connection while results.output IS NULL)
+  //   keep result_index synchronized without double-bumping writes initiated via results.
+  db.exec(`CREATE TRIGGER pg_result_outputs_ai AFTER INSERT ON result_outputs
+    WHEN EXISTS(SELECT 1 FROM results WHERE id=NEW.result_id AND output IS NULL)
     BEGIN
-      DELETE FROM result_outputs WHERE result_id=NEW.id;
+      UPDATE result_index SET
+        output_length=${OUT_LEN_NEW},
+        has_output=${HAS_OUT_NEW},
+        meta_version=meta_version+1,
+        output_version=output_version+1
+      WHERE id=NEW.result_id;
+    END`);
+  db.exec(`CREATE TRIGGER pg_result_outputs_au AFTER UPDATE OF output ON result_outputs
+    WHEN CAST(OLD.output AS BLOB) IS NOT CAST(NEW.output AS BLOB)
+      AND EXISTS(SELECT 1 FROM results WHERE id=NEW.result_id AND output IS NULL)
+    BEGIN
+      UPDATE result_index SET
+        output_length=${OUT_LEN_NEW},
+        has_output=${HAS_OUT_NEW},
+        meta_version=meta_version+1,
+        output_version=output_version+1
+      WHERE id=NEW.result_id;
+    END`);
+  db.exec(`CREATE TRIGGER pg_result_outputs_ad AFTER DELETE ON result_outputs
+    WHEN EXISTS(SELECT 1 FROM results WHERE id=OLD.result_id AND output IS NULL)
+    BEGIN
       UPDATE result_index SET
         output_length=0,
         has_output=0,
         meta_version=meta_version+1,
         output_version=output_version+1
-      WHERE id=NEW.id;
+      WHERE id=OLD.result_id;
     END`);
   db.exec(`CREATE TRIGGER pg_result_index_ad AFTER DELETE ON results BEGIN
     UPDATE result_index_seq SET next_gen=next_gen+1 WHERE k=1;
@@ -1507,23 +1536,25 @@ function isCoveredRow(row){
   if(isScoredRow(row)) return true;
   if(row.status==="running" || row.status==="queued") return true;
   if(row.status!=="complete" && row.status!=="override") return false;
-  return Boolean(row.has_output || Number.isFinite(Number(row.correctness)));
+  const hasCorrectness=row.correctness!=null && String(row.correctness).trim()!=="" && Number.isFinite(Number(row.correctness));
+  return Boolean(row.has_output || hasCorrectness);
 }
+// Current Score Override target for (modelId, testId, version): newest covered run
+// in the active battery (whether already scored or a newer completed rerun awaiting
+// grading), falling back to the newest run if none is covered. Matches client
+// scoreOverrideTarget() in tester.html.
 function findCurrentBatteryResult(modelId, testId, version){
   const query=db.prepare(`SELECT id,created,model_id,test_id,status,scored,score,has_output,correctness,benchmark_version,list_rubric AS rubric_json
     FROM result_index INDEXED BY idx_result_index_model_test
     WHERE model_id=? AND test_id=?
     ORDER BY created DESC, id DESC`);
-  let newest=null,firstCovered=null;
+  let newest=null;
   for(const row of query.iterate(Number(modelId), testId)){
     if(classifyResultVersion(row)!==version) continue;
     if(!newest) newest=row;
-    if(isCoveredRow(row)){
-      if(isScoredRow(row)) return row;
-      if(!firstCovered) firstCovered=row;
-    }
+    if(isCoveredRow(row)) return row;
   }
-  return firstCovered || newest;
+  return newest;
 }
 function hasCompletedBatteryResult(modelId, testId, version){
   if(!getTestById(testId, version)) return false;
@@ -2820,13 +2851,14 @@ async function handleApi(req,res,url){
     if(match && req.method==="GET"){
       const id=Number(match[1]),view=url.searchParams.get("view");
       if(view==="output"){
-        const row=db.prepare("SELECT CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS source, ri.row_gen, ri.output_version FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id LEFT JOIN result_index ri ON ri.id=r.id WHERE r.id=?").get(id);
+        const row=db.prepare("SELECT CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS source, ri.row_gen, ri.meta_version, ri.output_version FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id LEFT JOIN result_index ri ON ri.id=r.id WHERE r.id=?").get(id);
         if(!row)return sendJson(res,404,{ error:"result not found" });
         res.writeHead(200,{
           "Content-Type":"text/plain; charset=utf-8",
           "X-Content-Type-Options":"nosniff",
           "Cache-Control":"no-store",
           "X-PG-Row-Gen":String(row.row_gen||0),
+          "X-PG-Meta-Version":String(row.meta_version||0),
           "X-PG-Output-Version":String(row.output_version||0)
         });
         return res.end(row.source);
@@ -2862,6 +2894,11 @@ async function handleApi(req,res,url){
       if(expectedRowGen!=null && (!Number.isSafeInteger(expectedRowGen) || expectedRowGen<=0)){
         return sendJson(res,400,{ error:"expectedRowGen must be a positive integer" });
       }
+      const rawExpectedOutputVer=body.expectedOutputVersion;
+      const expectedOutputVersion=rawExpectedOutputVer!=null && String(rawExpectedOutputVer).trim()!=="" ? Number(rawExpectedOutputVer) : null;
+      if(expectedOutputVersion!=null && (!Number.isSafeInteger(expectedOutputVersion) || expectedOutputVersion<=0)){
+        return sendJson(res,400,{ error:"expectedOutputVersion must be a positive integer" });
+      }
       const singleScore=clampInt(body.score,0,100);
       const correctness=clampInt(body.correctness,0,70);
       const quality=clampInt(body.quality,0,30);
@@ -2876,11 +2913,13 @@ async function handleApi(req,res,url){
       let statusCode=200,payload=null;
       db.exec("BEGIN IMMEDIATE");
       try{
-        const row=db.prepare("SELECT id,created,model_id,test_id,benchmark_version,row_gen,status,score,scored,rubric_json FROM result_index WHERE id=?").get(id);
+        const row=db.prepare("SELECT id,created,model_id,test_id,benchmark_version,row_gen,output_version,status,score,scored,rubric_json FROM result_index WHERE id=?").get(id);
         if(!row){
           statusCode=404;payload={ error:"result not found" };
         }else if(expectedRowGen!=null && Number(row.row_gen)!==expectedRowGen){
           statusCode=409;payload={ error:"This run was deleted and replaced. Refresh to load the current run." };
+        }else if(expectedOutputVersion!=null && Number(row.output_version)!==expectedOutputVersion){
+          statusCode=409;payload={ error:"This artifact changed while you were grading it. Refresh to review the current output before saving." };
         }else{
           const rowVersion=classifyResultVersion(row);
           const currentForTest=requireLatestForTest ? findCurrentBatteryResult(row.model_id,row.test_id,rowVersion) : null;

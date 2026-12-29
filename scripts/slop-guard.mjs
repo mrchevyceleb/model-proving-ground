@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 
 const started = performance.now();
 const SELF = "scripts/slop-guard.mjs";
-const ALLOW_RE = /(?:\/\/|\/\*|#|<!--)\s*slop-guard:allow\(\s*([a-z0-9-]+)\s*\)\s*(?:—|--)\s*\S.{7,}/i;
+const ALLOW_RE = /(?:\/\/|\/\*|--|#|<!--)\s*slop-guard:allow\(\s*([a-z0-9-]+)\s*\)\s*(?:—|--)\s*\S.{7,}/i;
 
 const SECRET_RE =
   /\b(?:sk-(?:live-|live_|test_|proj-|ant-|or-)[A-Za-z0-9_-]{20,}|rk_live_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/;
@@ -204,18 +204,66 @@ function extractJsStringLiterals(source) {
   return out;
 }
 
+function extractRawSqlUnit(source) {
+  let out = "";
+  const charLines = [];
+  let line = 1;
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const nx = source[i + 1];
+    if (ch === "'") {
+      out += ch; charLines.push(line); i++;
+      while (i < source.length) {
+        const c = source[i];
+        out += c; charLines.push(line);
+        if (c === "\n") line++;
+        i++;
+        if (c === "'") {
+          if (source[i] === "'") { out += "'"; charLines.push(line); i++; }
+          else break;
+        }
+      }
+      continue;
+    }
+    if (ch === "-" && nx === "-") {
+      while (i < source.length && source[i] !== "\n") { out += " "; charLines.push(line); i++; }
+      continue;
+    }
+    if (ch === "/" && nx === "*") {
+      out += "  "; charLines.push(line, line); i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        const c = source[i];
+        out += c === "\n" ? "\n" : " "; charLines.push(line);
+        if (c === "\n") line++;
+        i++;
+      }
+      if (i < source.length) { out += "  "; charLines.push(line, line); i += 2; }
+      continue;
+    }
+    out += ch; charLines.push(line);
+    if (ch === "\n") line++;
+    i++;
+  }
+  return [{ value: out, charLines, startLine: 1, endLine: line }];
+}
+
 function scanSqlFullResultLists(source, file, lines, addedLines) {
   const selectFromRe = /\bSELECT\s+(?:(?:DISTINCT|ALL)\s+)?([\s\S]{1,600}?)\bFROM\s+/gi;
-  const SQL_KW = new Set(["where","order","group","limit","join","left","inner","cross","right","full","natural","outer","on","using","union","except","intersect","having","window","indexed","set","values","as"]);
+  const SQL_KW_LIST = ["where","order","group","limit","join","left","inner","cross","right","full","natural","outer","on","using","union","except","intersect","having","window","indexed","set","values","as"];
+  const SQL_KW = new Set(SQL_KW_LIST);
+  const NOT_KW = `(?!(?:${SQL_KW_LIST.join("|")})(?![a-z0-9_]))`;
   const limitOneRe = /\bLIMIT\s+1(?:\s+OFFSET\s+\d+)?\s*(?:\)|$)/i;
   const QIDENT = '(?:"([a-z_][a-z0-9_]*)"|`([a-z_][a-z0-9_]*)`|\\[([a-z_][a-z0-9_]*)\\]|([a-z_][a-z0-9_]*))';
+  const ALIAS_IDENT = `(?:"([a-z_][a-z0-9_]*)"|\`([a-z_][a-z0-9_]*)\`|\\[([a-z_][a-z0-9_]*)\\]|${NOT_KW}([a-z_][a-z0-9_]*))`;
   const targetTableRe = new RegExp(
-    `(?:^|\\bJOIN\\s+|,\\s*)(?:${QIDENT}\\.)?(?:"(results|result_outputs)"|\`(results|result_outputs)\`|\\[(results|result_outputs)\\]|(results|result_outputs))(?![a-z0-9_])(?:\\s+(?:AS\\s+)?${QIDENT}(?![a-z0-9_]))?`,
+    `(?:^|\\bJOIN\\s+|,\\s*)(?:${QIDENT}\\.)?(?:"(results|result_outputs)"|\`(results|result_outputs)\`|\\[(results|result_outputs)\\]|(results|result_outputs))(?![a-z0-9_])(?:\\s+(?:AS\\s+${QIDENT}|${ALIAS_IDENT})(?![a-z0-9_]))?`,
     "gi"
   );
   const pickIdent = (...groups) => groups.find(Boolean)?.toLowerCase() || null;
   const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  for (const lit of extractJsStringLiterals(source)) {
+  const units = /\.sql$/i.test(file) ? extractRawSqlUnit(source) : extractJsStringLiterals(source);
+  for (const lit of units) {
     if (!/\bSELECT\b[\s\S]*\bFROM\b[\s\S]*(?:results|result_outputs)\b/i.test(lit.value)) continue;
     const maskedSql = lit.value.replace(/'(?:''|[^'])*'/g, (m) => `'${m.slice(1, -1).replace(/[^\n]/g, " ")}'`);
     let offset = 0;
@@ -241,7 +289,7 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
         let tm;
         while ((tm = targetTableRe.exec(fromSegment))) {
           const table = pickIdent(tm[5], tm[6], tm[7], tm[8]);
-          const rawAlias = pickIdent(tm[9], tm[10], tm[11], tm[12]);
+          const rawAlias = pickIdent(tm[9], tm[10], tm[11], tm[12], tm[13], tm[14], tm[15], tm[16]);
           const alias = rawAlias && !SQL_KW.has(rawAlias) ? rawAlias : null;
           if (table) refs.push({ table, alias });
         }
@@ -256,25 +304,52 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
         const qualOutput = new RegExp(`(?:"(?:${qualPattern})"|\`(?:${qualPattern})\`|\\[(?:${qualPattern})\\]|\\b(?:${qualPattern}))\\.(?:"output"|\`output\`|\\[output\\]|output\\b)`, "i").test(selectList);
         const bareOutput = /(?:^|[\s,(])(?:"output"|`output`|\[output\]|output\b)(?!\s*\()/i.test(selectList);
         if (!bareStar && !qualStar && !qualOutput && !bareOutput) continue;
-        const hasJoin = /\bJOIN\b/i.test(fromSegment);
+        const hasMultiTable = /\bJOIN\b/i.test(fromSegment) || /,/.test(fromSegment);
         const whereIdx = body.search(/\bWHERE\b/i);
         let isSingleRowWhere = false;
         if (whereIdx !== -1) {
           const tail = body.slice(whereIdx + 5);
           const whereEnd = tail.search(/\b(?:ORDER\s+BY|GROUP\s+BY|LIMIT|HAVING|UNION|EXCEPT|INTERSECT)\b|\)/i);
           const whereClause = whereEnd === -1 ? tail : tail.slice(0, whereEnd);
-          if (!/\bOR\b/i.test(whereClause)) {
+          if (!/\bOR\b/i.test(whereClause) && !/\bOR\b/i.test(fromSegment)) {
             const rhs = `(?:\\?|\\$[a-z0-9_]+|:[a-z0-9_]+|\\d+|(?:NEW|OLD)\\.[a-z_][a-z0-9_]*)`;
-            const idPatterns = [];
-            for (const r of refs) {
+            const pkExprFor = (r, requireQual) => {
               const q = r.alias ? `(?:${escapeRe(r.alias)}|${escapeRe(r.table)})` : escapeRe(r.table);
               const col = r.table === "result_outputs" ? "result_id" : "id";
               const qcol = `(?:"${col}"|\`${col}\`|\\[${col}\\]|${col})`;
               const qref = `(?:"${q}"|\`${q}\`|\\[${q}\\]|\\b${q})`;
-              idPatterns.push(hasJoin ? `${qref}\\.${qcol}` : `(?:${qref}\\.)?${qcol}`);
+              return requireQual ? `${qref}\\.${qcol}` : `(?:${qref}\\.)?${qcol}`;
+            };
+            const pinned = new Set();
+            const trimmedWhere = whereClause.trim();
+            refs.forEach((r, idx) => {
+              const pk = pkExprFor(r, hasMultiTable);
+              const directRe = new RegExp(`(?:^|\\bAND\\s+)(?:${pk}\\s*=\\s*${rhs}|${rhs}\\s*=\\s*${pk})(?:\\s+AND\\b|\\s*$)`, "i");
+              if (directRe.test(trimmedWhere)) pinned.add(idx);
+            });
+            // Every joined target table (e.g. result_outputs) must also be pinned by its own PK
+            // equality or linked to an already-pinned target table's PK in ON/WHERE.
+            if (pinned.size > 0 && pinned.size < refs.length) {
+              const linkScope = `${fromSegment} AND ${trimmedWhere}`;
+              let progress = true;
+              while (progress && pinned.size < refs.length) {
+                progress = false;
+                for (let i = 0; i < refs.length; i++) {
+                  if (pinned.has(i)) continue;
+                  const pkI = pkExprFor(refs[i], true);
+                  for (const j of pinned) {
+                    const pkJ = pkExprFor(refs[j], true);
+                    const eqRe = new RegExp(`(?:\\bON\\s+|\\bAND\\s+|\\(\\s*)(?:${pkI}\\s*=\\s*${pkJ}|${pkJ}\\s*=\\s*${pkI})(?![a-z0-9_])`, "i");
+                    if (eqRe.test(linkScope)) {
+                      pinned.add(i);
+                      progress = true;
+                      break;
+                    }
+                  }
+                }
+              }
             }
-            const singleRowRe = new RegExp(`(?:^|\\bAND\\s+)(?:${idPatterns.join("|")})\\s*=\\s*${rhs}(?:\\s+AND\\b|\\s*$)`, "i");
-            isSingleRowWhere = singleRowRe.test(whereClause.trim());
+            isSingleRowWhere = pinned.size === refs.length;
           }
         }
         if (isSingleRowWhere || limitOneRe.test(body)) continue;

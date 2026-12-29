@@ -150,6 +150,7 @@ function installSyncSchema(db, activeStores){
   for(const store of ALL_STORES){
     for(const evt of ["ai","au","ad"]) db.exec(`DROP TRIGGER IF EXISTS pg_sync_${store}_${evt}`);
   }
+  for(const evt of ["ai","au","ad"]) db.exec(`DROP TRIGGER IF EXISTS pg_sync_result_outputs_${evt}`);
   const activeSet = new Set(activeStores);
   for(const store of ALL_STORES){
     if(!activeSet.has(store)){
@@ -165,18 +166,26 @@ function installSyncSchema(db, activeStores){
     const bump = `MAX(COALESCE((SELECT mtime FROM sync_clock WHERE store='${store}' AND id=CAST(NEW.id AS TEXT)), 0) + 1, ${SQL_NOW_MS})`;
     // Output externalization clears inline results.output to NULL inside an AFTER INSERT/UPDATE
     // trigger after moving the text to result_outputs; skip re-bumping sync_clock/dirty for that
-    // internal clear when every other column is unchanged.
+    // internal clear or for NULL-preserving no-ops (e.g. SET output=output) when every other
+    // column is unchanged.
     let auGuard = silent;
     if(store === "results"){
       const nonOutCols = db.prepare(`PRAGMA table_info("results")`).all().map(r => r.name).filter(c => c !== "output");
       if(nonOutCols.length){
         const sameMeta = nonOutCols.map(c => `NEW.${quoteIdent(c)} IS OLD.${quoteIdent(c)}`).join(" AND ");
-        auGuard = `(${silent}) AND NOT (NEW."output" IS NULL AND OLD."output" IS NOT NULL AND ${sameMeta})`;
+        auGuard = `(${silent}) AND NOT (NEW."output" IS NULL AND ${sameMeta})`;
       }
     }
     db.exec(`CREATE TRIGGER pg_sync_${store}_ai AFTER INSERT ON ${T} WHEN ${silent} BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('${store}', CAST(NEW.id AS TEXT), ${bump}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('${store}', CAST(NEW.id AS TEXT)); DELETE FROM sync_tombstone WHERE store='${store}' AND id=CAST(NEW.id AS TEXT); END`);
     db.exec(`CREATE TRIGGER pg_sync_${store}_au AFTER UPDATE ON ${T} WHEN ${auGuard} BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('${store}', CAST(NEW.id AS TEXT), ${bump}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('${store}', CAST(NEW.id AS TEXT)); END`);
     db.exec(`CREATE TRIGGER pg_sync_${store}_ad AFTER DELETE ON ${T} WHEN ${silent} BEGIN INSERT OR REPLACE INTO sync_tombstone(store,id,deleted_at) VALUES('${store}', CAST(OLD.id AS TEXT), ${SQL_NOW_MS}); DELETE FROM sync_clock WHERE store='${store}' AND id=CAST(OLD.id AS TEXT); DELETE FROM sync_dirty WHERE store='${store}' AND id=CAST(OLD.id AS TEXT); END`);
+    if(store === "results" && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_outputs'").get()){
+      const bumpNew = `MAX(COALESCE((SELECT mtime FROM sync_clock WHERE store='results' AND id=CAST(NEW.result_id AS TEXT)), 0) + 1, ${SQL_NOW_MS})`;
+      const bumpOld = `MAX(COALESCE((SELECT mtime FROM sync_clock WHERE store='results' AND id=CAST(OLD.result_id AS TEXT)), 0) + 1, ${SQL_NOW_MS})`;
+      db.exec(`CREATE TRIGGER pg_sync_result_outputs_ai AFTER INSERT ON "result_outputs" WHEN (${silent}) AND EXISTS(SELECT 1 FROM "results" WHERE id=NEW.result_id AND "output" IS NULL) BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('results', CAST(NEW.result_id AS TEXT), ${bumpNew}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('results', CAST(NEW.result_id AS TEXT)); END`);
+      db.exec(`CREATE TRIGGER pg_sync_result_outputs_au AFTER UPDATE OF "output" ON "result_outputs" WHEN (${silent}) AND CAST(OLD."output" AS BLOB) IS NOT CAST(NEW."output" AS BLOB) AND EXISTS(SELECT 1 FROM "results" WHERE id=NEW.result_id AND "output" IS NULL) BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('results', CAST(NEW.result_id AS TEXT), ${bumpNew}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('results', CAST(NEW.result_id AS TEXT)); END`);
+      db.exec(`CREATE TRIGGER pg_sync_result_outputs_ad AFTER DELETE ON "result_outputs" WHEN (${silent}) AND EXISTS(SELECT 1 FROM "results" WHERE id=OLD.result_id AND "output" IS NULL) BEGIN INSERT OR REPLACE INTO sync_clock(store,id,mtime) VALUES('results', CAST(OLD.result_id AS TEXT), ${bumpOld}); INSERT OR IGNORE INTO sync_dirty(store,id) VALUES('results', CAST(OLD.result_id AS TEXT)); END`);
+    }
   }
 }
 

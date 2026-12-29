@@ -43,11 +43,16 @@ async function startServer(dbPath, extraEnv = {}) {
   });
   proc.stderr.on("data", (d) => { stderr += d.toString(); });
   proc.on("exit", (code, sig) => { exited = { code, sig }; });
+  let ready = false;
   for (let i = 0; i < 240; i++) {
     if (exited) throw new Error(`server exited (${exited.code}/${exited.sig}): ${stderr}`);
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {}
+    try {
+      const r = await fetch(`${base}/api/health`);
+      if (r.ok && (await r.json())?.processId === proc.pid) { ready = true; break; }
+    } catch {}
     await new Promise((r) => setTimeout(r, 125));
   }
+  if (!ready) { proc.kill(); throw new Error(`server did not become ready on ${base}: ${stderr}`); }
   const req = async (p, init) => {
     const res = await fetch(`${base}${p}`, {
       headers: { "content-type": "application/json", ...(init?.headers || {}) },
@@ -212,22 +217,24 @@ test("B12, B13, M8, M11, N2: atomic createIfMissing, requireLatestForTest, X-PG-
     assert.equal(freshTarget.status, 200);
     assert.equal(String(freshTarget.json.score), "93");
 
-    // M11: direct SQL `UPDATE results SET output=NULL` clears externalized result_outputs and bumps output_version
+    // B14: NULL -> NULL output no-op preserves artifact; explicit '' or DELETE FROM result_outputs clears it
     const sdb = new DatabaseSync(dbPath);
     try {
       const beforeOv = sdb.prepare("SELECT output_version FROM result_index WHERE id=?").get(runA.id).output_version;
-      sdb.prepare("UPDATE results SET output=NULL WHERE id=?").run(runA.id);
-      assert.equal(sdb.prepare("SELECT output FROM result_outputs WHERE result_id=?").get(runA.id), undefined);
-      const riAfter = sdb.prepare("SELECT output_length,has_output,output_version FROM result_index WHERE id=?").get(runA.id);
-      assert.equal(riAfter.output_length, 0);
-      assert.equal(riAfter.has_output, 0);
-      assert.equal(riAfter.output_version, beforeOv + 1);
+      sdb.prepare("UPDATE results SET notes='kept', output=COALESCE(?, output) WHERE id=?").run(null, runA.id);
+      assert.equal(sdb.prepare("SELECT output FROM result_outputs WHERE result_id=?").get(runA.id)?.output, "<html>A</html>");
+      assert.equal(sdb.prepare("SELECT output_version FROM result_index WHERE id=?").get(runA.id).output_version, beforeOv);
+      sdb.prepare("UPDATE results SET output='' WHERE id=?").run(runA.id);
+      const riCleared = sdb.prepare("SELECT output_length,has_output,output_version FROM result_index WHERE id=?").get(runA.id);
+      assert.equal(riCleared.output_length, 0);
+      assert.equal(riCleared.has_output, 0);
+      assert.equal(riCleared.output_version, beforeOv + 1);
       const outCleared = await srv.req(`/api/results/${runA.id}?view=output`);
       assert.equal(outCleared.text, "");
 
       // N2: embedded NUL bytes match JS length/presence across direct SQL, JSON detail, ?view=output, and meta
       sdb.prepare("UPDATE results SET output=char(0)||'abc' WHERE id=?").run(runA.id);
-      const nulRi = sdb.prepare("SELECT output_length,has_output,output_version,row_gen FROM result_index WHERE id=?").get(runA.id);
+      const nulRi = sdb.prepare("SELECT output_length,has_output,output_version,meta_version,row_gen FROM result_index WHERE id=?").get(runA.id);
       assert.equal(nulRi.output_length, 4);
       assert.equal(nulRi.has_output, 1);
       const nulMeta = await srv.req(`/api/results/${runA.id}?view=meta`);
@@ -239,6 +246,7 @@ test("B12, B13, M8, M11, N2: atomic createIfMissing, requireLatestForTest, X-PG-
       const nulBuf = Buffer.from(await nulOutRes.arrayBuffer());
       assert.deepEqual([...nulBuf], [0, 97, 98, 99]);
       assert.equal(Number(nulOutRes.headers.get("X-PG-Row-Gen")), nulRi.row_gen);
+      assert.equal(Number(nulOutRes.headers.get("X-PG-Meta-Version")), nulRi.meta_version);
       assert.equal(Number(nulOutRes.headers.get("X-PG-Output-Version")), nulRi.output_version);
 
       // B13 server contract: X-PG-Max-Row-Gen strictly advances on DELETE
@@ -297,11 +305,9 @@ test("M10: v3->v4 migration handles 150,000 existing result_index rows without M
   await srv1.stop();
 
   const db = new DatabaseSync(dbPath);
-  db.exec("DROP TRIGGER IF EXISTS pg_result_index_ai");
-  db.exec("DROP TRIGGER IF EXISTS pg_result_index_au_meta");
-  db.exec("DROP TRIGGER IF EXISTS pg_result_index_au_output");
-  db.exec("DROP TRIGGER IF EXISTS pg_result_index_au_output_clear");
-  db.exec("DROP TRIGGER IF EXISTS pg_result_index_ad");
+  for (const t of ["pg_result_index_ai","pg_result_index_au_meta","pg_result_index_au_output","pg_result_index_au_output_clear","pg_result_index_ad","pg_result_outputs_ai","pg_result_outputs_au","pg_result_outputs_ad"]) {
+    db.exec(`DROP TRIGGER IF EXISTS ${t}`);
+  }
   db.exec("BEGIN");
   const insR = db.prepare("INSERT INTO results(id,model,test,test_id,type,output,date,created,model_id,status,score,scored,notes,benchmark_version,source,rubric_json) VALUES(?,'m','t','gorilla-turtle','html',NULL,'2026-12-29',1000,1,'complete','',0,'','v3.0','manual','{}')");
   const insI = db.prepare("INSERT INTO result_index(id,created,model_id,test_id,status,benchmark_version,source,row_gen,meta_version,output_version) VALUES(?,1000,1,'gorilla-turtle','complete','v3.0','manual',?,1,1)");
@@ -321,7 +327,7 @@ test("M10: v3->v4 migration handles 150,000 existing result_index rows without M
     chk.close();
     assert.equal(cnt, 150_000);
     assert.ok(seq >= 150_000, `expected next_gen >= 150000, got ${seq}`);
-    assert.equal(ver, "v4");
+    assert.equal(ver, "v5");
   } finally {
     await srv2.stop();
     fs.rmSync(dir, { recursive: true, force: true });

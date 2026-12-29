@@ -39,7 +39,10 @@ export async function startIsolatedUiServer(prefix) {
     }
     try {
       const r = await fetch(`${baseUrl}/api/health`);
-      if (r.ok) { ready = true; break; }
+      if (r.ok) {
+        const h = await r.json();
+        if (h?.ok && h.processId === server.pid) { ready = true; break; }
+      }
     } catch {}
     await new Promise((r) => setTimeout(r, 125));
   }
