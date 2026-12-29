@@ -223,7 +223,7 @@ function scanSqlFullResultLists(source, file, lines, addedLines) {
         const om = orderRe.exec(body);
         if (!om) continue;
         const tailAfterOrder = body.slice(om.index + om[0].length);
-        if (/^\s*LIMIT\s+1\b/i.test(tailAfterOrder)) continue;
+        if (/^\s*LIMIT\s+1(?:\s+OFFSET\s+\d+)?\s*(?:\)|$)/i.test(tailAfterOrder)) continue;
         const absStart = stmtStartOffset + sm.index;
         const bodyTrimLen = body.trimEnd().length;
         const absEnd = Math.max(absStart, absStart + sm[0].length + bodyTrimLen - 1);

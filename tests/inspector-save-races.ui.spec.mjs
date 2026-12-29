@@ -224,3 +224,114 @@ test("delayed save response never replaces fresher external metadata after reope
   await expect(page.locator("#scoreValue")).toHaveText("97");
   await expect(page.locator("#scoreNotes")).toHaveValue("external 97");
 });
+
+test("Score Override waits for in-flight save, failed meta revalidation preserves refresh, and save never drops unrelated refresh", async ({ page }) => {
+  const [, collabRunId] = textRunIds;
+  // 1. Inspector save held BEFORE persistence -> close -> open Score Override -> release -> notes-only save keeps 91
+  await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "" }) });
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await page.locator("text=Gorilla vs Turtle").first().click();
+  await expect(page.locator("#scoreValue")).toHaveText("41");
+
+  let releasePatch1, patch1Seen = 0;
+  const patch1Gate = new Promise((r) => { releasePatch1 = r; });
+  await page.route(`**/api/results/${htmlResultId}?view=score`, async (route) => {
+    if (route.request().method() === "PATCH" && ++patch1Seen === 1) await patch1Gate;
+    await route.continue();
+  });
+  await page.locator("#scoreRange").fill("91");
+  await page.locator("#scoreRange").dispatchEvent("input");
+  await page.locator("#scoreNotes").fill("draft");
+  await page.locator("#saveScore").click();
+  await expect.poll(() => patch1Seen).toBe(1);
+
+  await page.locator("#inspectorHead [data-close]").click();
+  const gtCard = page.locator(".test-card", { hasText: "Gorilla vs Turtle" }).first();
+  await gtCard.hover();
+  await gtCard.locator('[data-score-test="gorilla-turtle"]').click();
+  releasePatch1();
+  await expect(page.locator("#scoreOverrideModal")).toHaveClass(/open/);
+  await expect(page.locator("#scoreOverrideValue")).toHaveText("91");
+  await expect(page.locator("#scoreOverrideNotes")).toHaveValue("draft");
+  await page.locator("#scoreOverrideNotes").fill("override refined");
+  await page.locator("#scoreOverrideSave").click();
+  await expect.poll(async () => {
+    const m = await apiJson(`/api/results/${htmlResultId}?view=meta`);
+    return `${m.score}|${m.notes}`;
+  }).toBe("91|override refined");
+  await page.unroute(`**/api/results/${htmlResultId}?view=score`);
+
+  // 2. Failed ?view=meta revalidation after delayed save preserves refreshed 97
+  await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "base" }) });
+  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await page.locator("text=Gorilla vs Turtle").first().click();
+  await expect(page.locator("#scoreValue")).toHaveText("41");
+
+  let releasePatch2, patch2Seen = 0, failMeta = false, failedMetaCalls = 0;
+  const patch2Gate = new Promise((r) => { releasePatch2 = r; });
+  await page.route(`**/api/results/${htmlResultId}?view=score`, async (route) => {
+    if (route.request().method() === "PATCH" && ++patch2Seen === 1) {
+      const resp = await route.fetch();
+      const body = await resp.text();
+      await patch2Gate;
+      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
+      return;
+    }
+    await route.continue();
+  });
+  await page.route(`**/api/results/${htmlResultId}?view=meta`, async (route) => {
+    if (failMeta) {
+      failedMetaCalls += 1;
+      await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "meta down" }) });
+      return;
+    }
+    await route.continue();
+  });
+  await page.locator("#scoreRange").fill("91");
+  await page.locator("#scoreRange").dispatchEvent("input");
+  await page.locator("#saveScore").click();
+  await expect.poll(async () => (await apiJson(`/api/results/${htmlResultId}?view=meta`)).score).toBe("91");
+  await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 97, notes: "ext 97" }) });
+  await page.locator("#inspectorHead [data-close]").click();
+  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
+  failMeta = true;
+  releasePatch2();
+  await expect.poll(() => failedMetaCalls).toBeGreaterThan(0);
+  await page.waitForTimeout(250);
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("97");
+  await page.unroute(`**/api/results/${htmlResultId}?view=score`);
+  await page.unroute(`**/api/results/${htmlResultId}?view=meta`);
+
+  // 3. In-flight refresh carrying newer unrelated run (97) survives concurrent save (91)
+  await apiJson(`/api/results/${htmlResultId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 41, notes: "" }) });
+  await apiJson(`/api/results/${collabRunId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 30, notes: "" }) });
+  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await expect(page.locator("button", { hasText: "Collaboration" })).toContainText("30/100");
+  await apiJson(`/api/results/${collabRunId}?view=score`, { method: "PATCH", body: JSON.stringify({ score: 97, notes: "" }) });
+
+  let releaseList1, listCalls = 0;
+  const list1Gate = new Promise((r) => { releaseList1 = r; });
+  await page.route("**/api/results?version=*", async (route) => {
+    listCalls += 1;
+    if (listCalls === 1) {
+      const resp = await route.fetch();
+      const body = await resp.text();
+      await list1Gate;
+      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
+      return;
+    }
+    await route.continue();
+  });
+  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await expect.poll(() => listCalls).toBe(1);
+  await page.locator("text=Gorilla vs Turtle").first().click();
+  await page.locator("#scoreRange").fill("91");
+  await page.locator("#scoreRange").dispatchEvent("input");
+  await page.locator("#saveScore").click();
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("91");
+  releaseList1();
+  await expect.poll(() => listCalls).toBeGreaterThanOrEqual(2);
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("91");
+  await expect(page.locator("button", { hasText: "Collaboration" })).toContainText("97/100");
+});
