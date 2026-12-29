@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   BENCHMARK_VERSION, V2_VERSION, V3_VERSION, BATTERIES, TESTS, TEST_BY_ID, ALL_TESTS_BY_ID,
   isValidVersion, normalizeVersion, getBattery, getTestsForVersion, getTestById,
-  classifyResultVersion, resultBelongsToBattery, publicBenchmarkConfig,
+  classifyResultVersion, resultBelongsToBattery, publicBenchmarkConfig, CARRY_FORWARD_IDS, V2_ONLY_TEST_IDS, V3_LAUNCH_EPOCH_MS,
   defaultRuns, testWeight
 } from "./benchmark-config.mjs";
 import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
@@ -403,7 +403,17 @@ const SQL_JS_WS="char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,81
 const HAS_OUT_NEW=`CASE WHEN NEW.output IS NULL THEN 0 WHEN instr(CAST(NEW.output AS BLOB),X'00')>0 THEN 1 ELSE COALESCE(length(trim(CAST(NEW.output AS TEXT),${SQL_JS_WS}))>0,0) END`;
 const OUT_LEN_NEW=`CASE WHEN NEW.output IS NULL THEN 0 WHEN typeof(NEW.output) NOT IN ('text','blob') THEN length(CAST(NEW.output AS TEXT)) WHEN instr(CAST(NEW.output AS BLOB),X'00')=0 THEN COALESCE(length(CAST(NEW.output AS TEXT)),0) ELSE length(json_extract(replace(replace(json_quote(CAST(NEW.output AS TEXT)),'\\\\','A'),'\\u0000','A'),'$')) END`;
 const decodeBlobText=(val)=>val instanceof Uint8Array?Buffer.from(val).toString("utf8"):String(val??"");
-const RI_IDENTITY_CHANGED="(OLD.created IS NOT NEW.created OR OLD.model_id IS NOT NEW.model_id OR OLD.test_id IS NOT NEW.test_id OR OLD.benchmark_version IS NOT NEW.benchmark_version OR OLD.source IS NOT NEW.source OR OLD.batch_id IS NOT NEW.batch_id)";
+// Mirror classifyResultVersion for SQLite writers outside this process, including pre-launch runs.
+const batterySql=r=>`CASE CASE WHEN json_valid(${r}.rubric_json) THEN json_extract(${r}.rubric_json,'$.battery') END
+  WHEN '${V2_VERSION}' THEN '${V2_VERSION}' WHEN '${V3_VERSION}' THEN '${V3_VERSION}'
+  ELSE CASE WHEN trim(${r}.benchmark_version)='${V3_VERSION}' AND
+    (${r}.test_id IN ('${[...V2_ONLY_TEST_IDS].join("','")}') OR
+     (${r}.test_id IN ('${[...CARRY_FORWARD_IDS].join("','")}') AND ${r}.created>0 AND ${r}.created<${V3_LAUNCH_EPOCH_MS}))
+    THEN '${V2_VERSION}' ELSE trim(${r}.benchmark_version) END END`;
+const videoSql=r=>`CASE WHEN json_valid(${r}.rubric_json) THEN coalesce(json_extract(${r}.rubric_json,'$.agent.video'),json_extract(${r}.rubric_json,'$.video')) END`;
+const RI_IDENTITY_CHANGED=`(OLD.created IS NOT NEW.created OR OLD.model_id IS NOT NEW.model_id OR OLD.test_id IS NOT NEW.test_id
+  OR OLD.benchmark_version IS NOT NEW.benchmark_version OR OLD.source IS NOT NEW.source OR OLD.batch_id IS NOT NEW.batch_id
+  OR CASE WHEN OLD.rubric_json IS NEW.rubric_json THEN 0 ELSE ${batterySql("OLD")} IS NOT ${batterySql("NEW")} END)`;
 const RI_SCHEMA_VER="v6";
 db.exec("DROP INDEX IF EXISTS idx_results_list");
 db.exec("DROP INDEX IF EXISTS idx_results_list_v2");
@@ -569,11 +579,12 @@ try{
     UPDATE result_index SET
       created=NEW.created,
       ${RESULT_META_COLS.map(c=>`${c}=NEW.${c}`).join(",")},
-      list_rubric=${LIST_RUBRIC_NEW},
+      list_rubric=CASE WHEN OLD.rubric_json IS NEW.rubric_json THEN list_rubric ELSE ${LIST_RUBRIC_NEW} END,
       rubric_json=NEW.rubric_json,
       row_gen=CASE WHEN ${RI_IDENTITY_CHANGED} THEN (SELECT next_gen FROM result_index_seq WHERE k=1) ELSE row_gen END,
       meta_version=CASE WHEN ${RI_IDENTITY_CHANGED} THEN 1 ELSE meta_version+1 END,
-      output_version=CASE WHEN ${RI_IDENTITY_CHANGED} THEN 1 ELSE output_version END
+      output_version=CASE WHEN ${RI_IDENTITY_CHANGED} THEN 1 WHEN OLD.rubric_json IS NEW.rubric_json THEN output_version
+        WHEN ${videoSql("OLD")} IS NOT ${videoSql("NEW")} THEN output_version+1 ELSE output_version END
     WHERE id=NEW.id;
   END`);
   db.exec(`CREATE TRIGGER pg_result_index_au_output AFTER UPDATE OF output ON results WHEN NEW.output IS NOT NULL BEGIN
@@ -1990,7 +2001,7 @@ function publicExplainer(row){
   };
 }
 function cybersecRow(id,requireCybersec=true){
-  const row=db.prepare("SELECT r.*, ri.row_gen, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r JOIN result_index ri ON ri.id=r.id LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(id));
+  const row=db.prepare("SELECT r.*, ri.row_gen, ri.output_version, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r JOIN result_index ri ON ri.id=r.id LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(id));
   if(row) row.output=decodeBlobText(row.output);
   return row && (!requireCybersec || row.type==="cybersec" || row.test_id==="cybersec-2026") ? row : null;
 }
@@ -2675,13 +2686,16 @@ async function handleApi(req,res,url){
       const {rows,maxRowGen}=listResultsSnapshot(ver.version,{modelId,testId,limit:clampInt(limit||1000,1,5000)});
       return sendJson(res,200,rows,{ "X-PG-Max-Row-Gen": String(maxRowGen) });
     }
-    const asset=routeMatch(pathname,/^\/api\/results\/(\d+)\//);
-    if(asset && url.searchParams.has("row_gen") && !currentGeneration({id:Number(asset[1]),row_gen:Number(url.searchParams.get("row_gen"))})){
-      return sendJson(res,409,{error:"This run was deleted and replaced. Refresh to load the current run."});
+    const requestedGen=url.searchParams.get("row_gen");
+    function staleAsset(row){
+      if(requestedGen===null || row?.row_gen===Number(requestedGen)) return false;
+      sendJson(res,409,{error:"This run was deleted and replaced. Refresh to load the current run."});
+      return true;
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec$/);
     if(match && req.method==="GET"){
       const row=cybersecRow(match[1],false);
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const rubric=parseJson(row.rubric_json,{})||{};
       const runDir=oneShotDir(row.id,row.benchmark_version);
@@ -2689,6 +2703,7 @@ async function handleApi(req,res,url){
         readJailedTextFile(runDir,["result.json","work/result.json"]),
         readJailedTextFile(runDir,["events.jsonl","work/events.jsonl"])
       ]);
+      if(!currentGeneration(row)) return sendJson(res,409,{error:"This run was deleted or replaced."});
       const diskResult=diskResultRaw?parseJson(diskResultRaw,null):null;
       const diskEvents=diskEventsRaw?parseJsonlEvents(diskEventsRaw):null;
       const outputJson=row.type==="cybersec"?parseJson(row.output,null):null;
@@ -2703,7 +2718,7 @@ async function handleApi(req,res,url){
       const maxScore=Number(cybersecResult?.maxScore ?? rubricCybersec?.maxScore ?? 100) || 100;
       const mod=resolveCybersecModule();
       return sendJson(res,200,{
-        resultId:Number(row.id),row_gen:row.row_gen,
+        resultId:Number(row.id),row_gen:row.row_gen,output_version:row.output_version,
         score,
         maxScore,
         result:cybersecResult,
@@ -2718,6 +2733,7 @@ async function handleApi(req,res,url){
     if(match && req.method==="POST"){
       if(isCrossOriginRequest(req)) return sendJson(res,403,{ error:"Cross-origin request blocked" });
       const row=cybersecRow(match[1]);
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"Cybersec result not found" });
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before generating its explainer" });
       const key=explainerKey(row);
@@ -2743,6 +2759,7 @@ async function handleApi(req,res,url){
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec\/video$/);
     if(match && (req.method==="GET" || req.method==="HEAD")){
       const row=cybersecRow(match[1]);
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"Cybersec result not found" });
       const runDir=oneShotDir(row.id,row.benchmark_version);
       if(!readExplainerStatus(runDir,row.row_gen).videoAvailable) return sendJson(res,404,{ error:"This run has no explainer video yet" });
@@ -2750,7 +2767,8 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/artifacts$/);
     if(match && req.method==="GET"){
-      const row=db.prepare("SELECT id,test_id,benchmark_version,created,list_rubric AS rubric_json FROM result_index WHERE id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT id,row_gen,test_id,benchmark_version,created,list_rubric AS rubric_json FROM result_index WHERE id=?").get(Number(match[1]));
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const runDir=oneShotDir(row.id,row.benchmark_version);
       const listing=listSafeArtifacts(runDir);
@@ -2763,7 +2781,8 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/workspace\.zip$/);
     if(match && (req.method==="GET" || req.method==="HEAD")){
-      const row=db.prepare("SELECT id,test_id,model,model_id,status,date,benchmark_version FROM result_index WHERE id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT id,row_gen,test_id,model,model_id,status,date,benchmark_version FROM result_index WHERE id=?").get(Number(match[1]));
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const model=row.model_id!=null?db.prepare("SELECT openrouter_id,display_name FROM models WHERE id=?").get(Number(row.model_id)):null;
       const slug=`${safeDownloadPart(row.test_id,"test")}__${safeDownloadPart(model?.openrouter_id||row.model,"model")}__r${Number(row.id)}`;
@@ -2783,6 +2802,7 @@ async function handleApi(req,res,url){
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/video$/);
     if(match && req.method==="GET"){
       const row=db.prepare("SELECT id,row_gen,test_id,benchmark_version,created,rubric_json FROM result_index WHERE id=?").get(Number(match[1]));
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{error:"Trailer result not found"});
       const effectiveVersion=classifyResultVersion(row);
       const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
@@ -2800,7 +2820,8 @@ async function handleApi(req,res,url){
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/work-play(?:\/(.*))?$/);
     if(match && (req.method==="GET" || req.method==="HEAD")){
-      const row=db.prepare("SELECT id,test_id,benchmark_version,created,type,status FROM result_index WHERE id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT id,row_gen,test_id,benchmark_version,created,type,status,list_rubric AS rubric_json FROM result_index WHERE id=?").get(Number(match[1]));
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const effectiveVersion=classifyResultVersion(row);
       const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
@@ -2837,7 +2858,8 @@ async function handleApi(req,res,url){
       // Full-tab player uses a trusted wrapper plus an opaque-origin sandboxed
       // iframe for single-file HTML builds, or serves the isolated multi-file
       // work/ build (Godot .wasm + .pck, or pages that load local files at runtime).
-      const row=db.prepare("SELECT r.*, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(match[1]));
+      const row=db.prepare("SELECT r.*, ri.row_gen, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r JOIN result_index ri ON ri.id=r.id LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(match[1]));
+      if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"result not found" });
       row.output=decodeBlobText(row.output);
       const effectiveVersion=classifyResultVersion(row);
@@ -2960,9 +2982,8 @@ async function handleApi(req,res,url){
                 db.prepare("UPDATE results SET notes=COALESCE(?,notes),rubric_json=COALESCE(?,rubric_json) WHERE id=?")
                   .run(notes,submitted?JSON.stringify(rubric):null,id);
               }
-              const updated=db.prepare(`SELECT id,created,${RESULT_META},output_length,has_output,row_gen,meta_version,output_version FROM result_index WHERE id=?`).get(id);
-              payload=publicResult({...updated,rubric});
-              if(url.searchParams.get("view")==="score")delete payload.rubric;
+              const updated=db.prepare(`SELECT id,created,${RESULT_META},output_length,has_output,row_gen,meta_version,output_version,list_rubric AS rubric_json FROM result_index WHERE id=?`).get(id);
+              payload=publicResult(url.searchParams.get("view")==="score"?updated:{...updated,rubric});
             }
           }
           }

@@ -91,7 +91,7 @@ test("B20: another model reusing an ID cannot supply the download, prompt or Com
   await expect(pane).toContainText("Could not load artifact");
   await expect(pane.locator("iframe")).toHaveCount(0);
   expect(downloads).toEqual([]);
-  for (const resource of ["play", "video", "workspace.zip", "artifacts"]) {
+  for (const resource of ["play", "work-play/index.html", "video", "workspace.zip", "artifacts"]) {
     const answer = await srv.req(`/api/results/${run.id}/${resource}?row_gen=${run.row_gen}`);
     expect(answer.status, resource).toBe(409);
   }
@@ -206,6 +206,15 @@ test("M18: newer video and reasoning metadata survive late lists without retaini
     expect(JSON.stringify(row).length).toBeLessThan(3000);
   }
   await expect(pane.locator("video")).toHaveCount(1);
+  const playing = await pane.locator("video").elementHandle();
+  update.run("high", '{"battery":"v3.0","agent":{"video":{"bytes":401}}}', run.id);
+  await page.evaluate(async () => { await refreshResults(); render(); });
+  await expect.poll(() => playing.evaluate(video => video.isConnected)).toBe(false);
+  const stale = await srv.req(`/api/results/${run.id}?view=score`, { method: "PATCH", body: JSON.stringify({
+    expectedRowGen: run.row_gen, expectedOutputVersion: newer[0].output_version, score: 93,
+  }) });
+  expect(stale.status).toBe(409);
+  expect(stale.json.error).toContain("artifact changed");
   await expect(pane.locator(".thinking-chip")).toHaveText("High");
   db.prepare("UPDATE results SET reasoning_level='medium' WHERE id=?").run(run.id);
   await page.evaluate(async () => { await refreshResults(); render(); });
@@ -213,4 +222,82 @@ test("M18: newer video and reasoning metadata survive late lists without retaini
   update.run("low", '{"battery":"v3.0"}', run.id);
   await page.evaluate(async () => { await refreshResults(); render(); });
   await expect(pane.locator("video")).toHaveCount(0);
+});
+
+test("Overtaken inspector reads retain detailed rubrics and rendered video opens on metadata alone", async ({ page }) => {
+  const fullReads = [];
+  page.on("request", r => { if (/\/api\/results\/\d+$/.test(r.url())) fullReads.push(r.url()); });
+  for (const [testId, rubric] of [
+    ["universe-video", { agent: { video: { bytes: 400 } } }],
+    ["collab-chat", { agent: { renderError: "renderer diagnostics" } }],
+    ["cybersec-2026", { cybersec: { score: 58, diagnostic: "saved details" } }],
+  ]) {
+    const run = await post("/api/results", { testId, modelId: first.id, benchmarkVersion: "v3.0", output: "{}", rubric, score: 32 });
+    await openBoard(page);
+    const url = `/api/results/${run.id}`, video = testId === "universe-video";
+    const held = await holdJsonResponse(page, "**" + url + (video ? "?view=meta" : ""));
+    const open = () => page.evaluate(id => openResultInspector(state.results.find(r => r.id === id)), run.id);
+    const opening = open();
+    expect(await held.body).toMatchObject({ rubric, score: "32" });
+    await srv.req(url + "?view=score", { method: "PATCH", body: '{"score":81}' });
+    await page.evaluate(() => refreshResults());
+    held.release();
+    await opening;
+    expect(await page.evaluate(() => state.inspectorResult)).toMatchObject({ rubric, score: "81" });
+    if (!video) {
+      expect(await page.evaluate(async id => (await detailCache.get(id).promise).rubric, run.id)).toMatchObject(rubric);
+      continue;
+    }
+    await open();
+    expect(fullReads).toEqual([]);
+    await expect(page.locator("#artifactPanel video")).toHaveCount(1);
+    db.prepare("UPDATE results SET rubric_json=? WHERE id=?").run('{"battery":"v3.0","toolsUsed":["render"],"cybersec":{}}', run.id);
+    await page.fill("#scoreNotes", "new note");
+    await page.click("#saveScore");
+    await expect(page.locator("#toast")).toContainText("Score saved");
+    await expect(page.locator("#artifactPanel video")).toHaveCount(0);
+    expect(await page.evaluate(() => state.inspectorResult.rubric.agent?.video)).toBeUndefined();
+    const flags = await page.evaluate(id => latestKnownResult.get(id).rubric, run.id);
+    expect(flags).toMatchObject({ battery: "v3.0", toolsUsed: ["render"], hasCybersec: 1 });
+    expect(flags.hasVideo).toBeFalsy();
+  }
+});
+
+for (const battery of ["v3.0", "v2.0"]) test(`A late save reports replacement by a ${battery} run and leaves the old inspector alone`, async ({ page }) => {
+  const run = await create("nba-2k", "<html>first</html>");
+  await openBoard(page);
+  await page.evaluate(() => openResultInspector(state.results[0]));
+  const held = await holdJsonResponse(page, `**/api/results/${run.id}?view=score`);
+  await page.fill("#scoreRange", "91");
+  await page.fill("#scoreNotes", "my grade");
+  await page.click("#saveScore");
+  expect(await held.body).toMatchObject({ score: "91", row_gen: run.row_gen });
+  db.prepare("DELETE FROM results WHERE id=?").run(run.id);
+  db.prepare(`INSERT INTO results(id,model_id,test_id,created,benchmark_version,score,notes,scored)
+    VALUES(?,?,'nba-2k',?,?,'12','replacement',1)`).run(run.id, second.id, run.created + 1, battery);
+  await page.evaluate(() => refreshResults());
+  expect(await page.evaluate(() => state.results.map(r => r.score))).toEqual(battery === "v3.0" ? ["12"] : []);
+  held.release();
+  await page.waitForFunction(() => !savingResultPromises.size);
+  await expect(page.locator("#toast")).toContainText("deleted and replaced");
+  await expect(page.locator("#scoreRange")).toHaveValue("91");
+  await expect(page.locator("#scoreNotes")).toHaveValue("my grade");
+});
+
+test("Late cybersec responses cannot replace current data and polling keeps the opened generation", async ({ page }) => {
+  const run = await create("cybersec-2026", '{"score":34}');
+  await openBoard(page);
+  const path = `/api/results/${run.id}/cybersec`;
+  const held = await holdJsonResponse(page, "**" + path + "*");
+  const delayed = page.evaluate(() => fetchCybersecData(state.results[0]));
+  expect(await held.body).toMatchObject({ score: 34, output_version: run.output_version });
+  db.prepare("UPDATE result_outputs SET output=? WHERE result_id=?").run('{"score":78}', run.id);
+  await page.evaluate(async () => { await refreshResults(); await openResultInspector(state.results[0]); });
+  await page.waitForFunction(id => cybersecCache.get(id)?.score === 78, run.id);
+  held.release();
+  expect(await delayed).toBeNull();
+  expect(await page.evaluate(id => cybersecCache.get(id).score, run.id)).toBe(78);
+  const poll = page.waitForRequest(req => new URL(req.url()).pathname === path);
+  await page.evaluate(() => pollCyberExplainer(document.querySelector("#artifactPanel"), state.inspectorResult));
+  expect(new URL((await poll).url()).searchParams.get("row_gen")).toBe(String(run.row_gen));
 });

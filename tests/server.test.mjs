@@ -567,7 +567,8 @@ test("POST /api/results documents a manual result that flows through scoring",as
   assert.deepEqual((await request(`/api/results/${id}?view=prompt`)).body,{row_gen:listed.body[0].row_gen,sent_messages:null});
   const quick=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:'{"score":0}'});
   assert.equal(quick.body.score,"0");
-  assert.ok(!("rubric" in quick.body));
+  assert.deepEqual(quick.body.rubric,listed.body[0].rubric);
+  assert.ok(JSON.stringify(quick.body).length<2000);
   assert.deepEqual((await request(`/api/results/${id}`)).body.rubric,rubric);
   const scored=await request(`/api/results/${created.body.id}`,{method:"PATCH",body:JSON.stringify({correctness:60,quality:25,rubric:{checked:[0,1,2]}})});
   assert.equal(scored.body.score,"85");

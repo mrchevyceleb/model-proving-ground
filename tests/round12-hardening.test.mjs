@@ -58,6 +58,43 @@ test("B21/M19: v5 migration distinguishes equal-length bytes and locks both owne
   } finally { await srv.stop(); }
 });
 
+test("A rubric battery switch at player read advances membership and invalidates V3 grading", async t => {
+  const { file, dir } = fixture(t);
+  // Switch batteries at the actual output SELECT, after any separate ownership preflight.
+  const hook = path.join(dir, "move.cjs");
+  fs.writeFileSync(hook, `
+    const { DatabaseSync, StatementSync } = require("node:sqlite");
+    const get = StatementSync.prototype.get;
+    StatementSync.prototype.get = function(...args) {
+      if (args[0] === 23 && this.sourceSQL.includes("JOIN result_outputs")) {
+        StatementSync.prototype.get = get;
+        const peer = new DatabaseSync(process.env.PG_DB_PATH);
+        peer.exec(\`UPDATE results SET rubric_json='{"battery":"v2.0"}' WHERE id=23\`);
+        peer.close();
+      }
+      return get.apply(this, args);
+    };
+  `);
+  const srv = await startServer(file, { NODE_OPTIONS: `--require="${hook}"` });
+  try {
+    const db = new DatabaseSync(file);
+    db.exec(`INSERT INTO results(id,model_id,test_id,type,created,benchmark_version,status,output)
+      VALUES(23,1,'nba-2k','html',${Date.UTC(2027, 0, 1)},'v3.0','complete','<html>original</html>')`);
+    db.close();
+    const before = await srv.req("/api/results?version=v3.0");
+    const gen = before.json[0].row_gen;
+    assert.equal((await srv.req("/api/results/23/play?row_gen=" + gen)).status, 409);
+    const after = await srv.req("/api/results?version=v3.0");
+    assert.deepEqual(after.json, []);
+    assert.ok(Number(after.headers.get("X-PG-Max-Row-Gen")) > gen);
+    const stale = await srv.req("/api/results/23?view=score", { method: "PATCH", body: JSON.stringify({
+      score: 99, requireLatestForTest: true, expectedRowGen: gen, rubric: { scoreOverride: true },
+    }) });
+    assert.equal(stale.status, 409);
+    assert.equal((await srv.req("/api/results?version=v2.0")).json[0].scored, 0);
+  } finally { await srv.stop(); }
+});
+
 test("M20: a replaced generation cannot join an explainer read or an active job", { timeout: 20_000 }, async t => {
   const { file, dir } = fixture(t);
   const reading = Promise.withResolvers(), dispatched = Promise.withResolvers();
@@ -72,6 +109,7 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
   });
   local.listen(0, "127.0.0.1");
   await once(local, "listening");
+  t.after(() => { local.closeAllConnections(); local.close(); });
   const base = `http://127.0.0.1:${local.address().port}`;
   const preload = path.join(dir, "hold-read.cjs");
   fs.writeFileSync(preload, `
@@ -102,10 +140,21 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
     const post = () => srv.req(url + "/explainer", { method: "POST", body: "{}", signal: AbortSignal.timeout(6000) });
     fs.mkdirSync(path.join(dir, "r7"), { recursive: true });
     fs.writeFileSync(path.join(dir, "r7", "result.json"), "{}");
-    replace("obsolete-run", [{ id: "one" }]);
+    const first = replace("obsolete-run", [{ id: "one" }]);
+    const legacy = path.join(dir, "r7", "explainer");
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(path.join(legacy, "status.json"), '{"status":"ready","video":{"bytes":3}}');
+    fs.writeFileSync(path.join(legacy, "explainer.mp4"), "mp4");
+    assert.equal((await srv.req(url + "/video?row_gen=" + first)).text, "mp4");
+    fs.writeFileSync(path.join(legacy, "status.json"), JSON.stringify({ status: "ready", video: { bytes: 3 }, row_gen: first }));
     const old = post();
     const held = await reading.promise;
     const generation = replace("current-run", [{ id: "two" }]);
+    assert.equal((await srv.req(url + "/video?row_gen=" + generation)).status, 404);
+    for (const suffix of ["", "/video", "/explainer"]) {
+      const method = suffix === "/explainer" ? "POST" : "GET";
+      assert.equal((await srv.req(url + suffix + "?row_gen=" + first, { method })).status, 409);
+    }
     const fresh = await post();
     assert.equal(fresh.status, 202);
     assert.equal(fresh.json.row_gen, generation);
@@ -125,8 +174,6 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
     provider.writeHead(400).end();
   } finally {
     db.close();
-    local.closeAllConnections();
-    local.close();
     await srv.stop();
   }
 });
