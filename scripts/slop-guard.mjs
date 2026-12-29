@@ -101,8 +101,15 @@ function scanFile(file, addedLines = null) {
   const source = fs.readFileSync(file, "utf8");
   const lines = source.split(/\r?\n/);
   if (file === "server.mjs") {
-    const bulk = /SELECT\s+\*\s+FROM\s+results\b[^`"';]*ORDER\s+BY\s+created\s+DESC/i.exec(source);
-    if (bulk) report("full-result-list", file, source.slice(0, bulk.index).split("\n").length, lines, bulk[0]);
+    const stripped = source.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
+    const re = /SELECT\s+\*\s+FROM\s+results\b[^`"';]*ORDER\s+BY\s+created\s+DESC/gi;
+    let m;
+    while ((m = re.exec(stripped))) {
+      const lineNo = stripped.slice(0, m.index).split("\n").length;
+      if (addedLines && !addedLines.has(lineNo)) continue;
+      if (/\bLIMIT\s+1\b/i.test(m[0])) continue;
+      report("full-result-list", file, lineNo, lines, m[0]);
+    }
   }
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;

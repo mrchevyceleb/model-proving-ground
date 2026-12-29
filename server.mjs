@@ -393,8 +393,9 @@ const LIST_RUBRIC=`CASE WHEN json_valid(rubric_json) THEN json_object(
   'toolsUsed',coalesce(json_extract(rubric_json,'$.toolsUsed'),json_extract(rubric_json,'$.agent.toolsUsed')),
   'hasCybersec',coalesce(json_type(rubric_json,'$.cybersec'),json_type(rubric_json,'$.agent.cybersec'))='object',
   'hasVideo',json_type(rubric_json,'$.agent.video')='object') END`;
-db.exec(`CREATE INDEX IF NOT EXISTS idx_results_list ON results(
-  created DESC,id DESC,${RESULT_META},length(output),${LIST_RUBRIC})`);
+db.exec("DROP INDEX IF EXISTS idx_results_list");
+db.exec(`CREATE INDEX IF NOT EXISTS idx_results_list_v2 ON results(
+  created DESC,id DESC,${RESULT_META},length(output),length(trim(output,char(9,10,13,32)))>0,${LIST_RUBRIC})`);
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_model_status ON results(model_id,status)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_batch ON results(batch_id)");
 db.exec("CREATE INDEX IF NOT EXISTS idx_results_test_status ON results(test_id,status)");
@@ -649,7 +650,7 @@ function publicResult(row, includeOutput=false){
   result.rubric=row.rubric??parseJson(rubric_json,null);
   result.usage=parseJson(usage_json,{});
   result.effective_battery=classifyResultVersion(result);
-  result.has_output=Boolean(output || result.output_length || row.has_output);
+  result.has_output=output!==undefined?Boolean(String(output||"").trim()):Boolean(row.has_output);
   if(includeOutput) result.output=output;
   return result;
 }
@@ -669,8 +670,10 @@ function listResults(version,{modelId,testId,limit=Infinity}={}){
     }
   }
   const where=filters.length?"WHERE "+filters.join(" AND "):"";
+  // Force covering index even on filtered reads so SQLite never walks megabyte output overflow pages.
   const query=db.prepare(`SELECT id,created,${RESULT_META},length(output) AS output_length,
-    ${LIST_RUBRIC} AS rubric_json FROM results INDEXED BY idx_results_list ${where}
+    length(trim(output,char(9,10,13,32)))>0 AS has_output,
+    ${LIST_RUBRIC} AS rubric_json FROM results INDEXED BY idx_results_list_v2 ${where}
     ORDER BY created DESC,id DESC`);
   const rows=[];
   for(const row of query.iterate(...values)){
@@ -2534,6 +2537,12 @@ async function handleApi(req,res,url){
         res.writeHead(200,{"Content-Type":"text/plain; charset=utf-8","X-Content-Type-Options":"nosniff","Cache-Control":"no-store"});
         return res.end(row.source);
       }
+      if(view==="meta"){
+        const row=db.prepare(`SELECT id,created,${RESULT_META},length(output) AS output_length,
+          length(trim(output,char(9,10,13,32)))>0 AS has_output,rubric_json FROM results WHERE id=?`).get(id);
+        if(!row) return sendJson(res,404,{ error:"result not found" });
+        return sendJson(res,200,publicResult(row,false));
+      }
       const fields=view==="prompt"?`id,test_id,benchmark_version,created,${LIST_RUBRIC} AS rubric_json`:"*";
       const row=db.prepare(`SELECT ${fields} FROM results WHERE id=?`).get(id);
       if(!row) return sendJson(res,404,{ error:"result not found" });
@@ -2557,12 +2566,13 @@ async function handleApi(req,res,url){
       const legacyScore=correctness!=null && quality!=null ? correctness+quality : null;
       const finalScore=singleScore!=null ? singleScore : legacyScore;
       if(finalScore==null) return sendJson(res,400,{ error:"A score from 0 to 100 is required" });
-      const notes=String(body.notes || "").slice(0,4000);
+      const hasNotes=Object.prototype.hasOwnProperty.call(body,"notes") && body.notes!==undefined;
+      const notes=hasNotes ? String(body.notes ?? "").slice(0,4000) : null;
       const submitted=body.rubric && typeof body.rubric==="object";
       const rubric=submitted?{...rowRubric,...body.rubric}:rowRubric;
       if(rowRubric.battery && !rubric.battery) rubric.battery=rowRubric.battery;
-      const updated=db.prepare(`UPDATE results SET score=?,scored=1,correctness=COALESCE(?,correctness),quality=COALESCE(?,quality),corr=COALESCE(?,corr),qual=COALESCE(?,qual),notes=?,rubric_json=COALESCE(?,rubric_json) WHERE id=?
-        RETURNING id,created,${RESULT_META},octet_length(output)>0 AS has_output`)
+      const updated=db.prepare(`UPDATE results SET score=?,scored=1,correctness=COALESCE(?,correctness),quality=COALESCE(?,quality),corr=COALESCE(?,corr),qual=COALESCE(?,qual),notes=COALESCE(?,notes),rubric_json=COALESCE(?,rubric_json) WHERE id=?
+        RETURNING id,created,${RESULT_META},length(output) AS output_length,length(trim(output,char(9,10,13,32)))>0 AS has_output`)
         .get(String(finalScore),correctness,quality,correctness!=null?String(correctness):null,quality!=null?String(quality):null,notes,submitted?JSON.stringify(rubric):null,Number(match[1]));
       const result=publicResult({...updated,rubric});
       if(url.searchParams.get("view")==="score")delete result.rubric;

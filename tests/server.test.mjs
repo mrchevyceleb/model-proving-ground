@@ -822,3 +822,52 @@ test("syncTrailerVideos query uses idx_results_test_status instead of scanning r
     database.close();
   }
 });
+
+test("score-only PATCH preserves newer notes saved by another client and ?view=meta omits output blob",async()=>{
+  const model=await request("/api/models",{method:"POST",body:JSON.stringify({source:"manual",displayName:"Two Tab Model",provider:"Test"})});
+  const created=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"gorilla-turtle",benchmarkVersion:"v3.0",output:"<html><body>hi</body></html>",score:70,notes:"tab A initial"})});
+  assert.ok([200,201].includes(created.response.status));
+  const id=created.body.id;
+
+  // Tab B updates notes + score.
+  const tabB=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({score:75,notes:"tab B fresher notes"})});
+  assert.equal(tabB.response.status,200);
+  assert.equal(tabB.body.notes,"tab B fresher notes");
+
+  // Tab A fetches lightweight ?view=meta before opening inspector (must carry fresh notes, zero output blob).
+  const meta=await request(`/api/results/${id}?view=meta`);
+  assert.equal(meta.response.status,200);
+  assert.equal(meta.body.notes,"tab B fresher notes");
+  assert.equal("output" in meta.body,false);
+  assert.equal(meta.body.has_output,true);
+
+  // Tab A changes only the score without touching notes -> Tab B's notes must survive.
+  const scoreOnly=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({score:88})});
+  assert.equal(scoreOnly.response.status,200);
+  assert.equal(scoreOnly.body.score,"88");
+  assert.equal(scoreOnly.body.notes,"tab B fresher notes");
+
+  // Explicit empty string still clears notes intentionally.
+  const cleared=await request(`/api/results/${id}?view=score`,{method:"PATCH",body:JSON.stringify({score:89,notes:""})});
+  assert.equal(cleared.response.status,200);
+  assert.equal(cleared.body.notes,"");
+
+  // Whitespace-only output (e.g., scoreOnly or synced blank row) must report has_output: false.
+  const blank=await request("/api/results",{method:"POST",body:JSON.stringify({modelId:model.body.id,testId:"gorilla-turtle",benchmarkVersion:"v3.0",output:"   \n\t  ",scoreOnly:true,score:10})});
+  assert.ok([200,201].includes(blank.response.status));
+  const listed=await request(`/api/results?version=v3.0&modelId=${model.body.id}`);
+  const blankRow=listed.body.find(r=>r.id===blank.body.id);
+  assert.ok(blankRow);
+  assert.equal(blankRow.has_output,false);
+
+  // Verify the list query uses idx_results_list_v2 as a COVERING INDEX (zero table overflow reads).
+  const dbCheck=new DatabaseSync(dbPath,{readOnly:true});
+  try{
+    const plan=dbCheck.prepare(`EXPLAIN QUERY PLAN SELECT id,created,model_id,status,test_id,model,test,score,corr,qual,date,notes,type,correctness,quality,scored,duration_ms,error,finish_reason,usage_json,batch_id,started,completed,benchmark_version,source,run_index,run_total,reasoning_level,length(output) AS output_length,length(trim(output,char(9,10,13,32)))>0 AS has_output FROM results INDEXED BY idx_results_list_v2 ORDER BY created DESC,id DESC`).all();
+    const details=plan.map(r=>String(r.detail||""));
+    assert.ok(details.some(d=>/COVERING INDEX idx_results_list_v2/i.test(d)),`expected COVERING INDEX idx_results_list_v2, got: ${details.join(" | ")}`);
+  }finally{
+    dbCheck.close();
+  }
+});
+

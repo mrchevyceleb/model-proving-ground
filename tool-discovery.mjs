@@ -201,7 +201,12 @@ function probeVersion(tool, name, asyncProbe) {
   };
   const firstLine = out => out.split(/\r?\n/).map(l => l.trim()).find(Boolean)?.slice(0, 120) || null;
   if (asyncProbe) return new Promise(resolve => {
-    execFile(tool.path, args, options, (err, out) => resolve(err ? null : firstLine(out))).stdin.end();
+    try {
+      const child = execFile(tool.path, args, options, (err, out) => resolve(err ? null : firstLine(out)));
+      child?.stdin?.end?.();
+    } catch {
+      resolve(null);
+    }
   });
   try {
     return firstLine(execFileSync(tool.path, args, { ...options, stdio: ["ignore", "pipe", "pipe"] }));
@@ -476,20 +481,28 @@ export function detectTools({ refresh = false, rootDir = __dirname, versions = "
       ffmpeg: detectFfmpeg(), hyperframes: detectHyperframes(resolvedRoot),
       node: detectNode(), python: detectPython(), detectedAt: new Date(now).toISOString()
     };
-    cachedEntry = { key, at: now, data };
+    cachedEntry = { key, at: now, data, versionsReady: false, probed: null };
   }
   const base = cachedEntry.data;
   // Runners need synchronous discovery. HTTP callers share parallel probes,
   // while health only needs availability and any versions already known.
-  if (versions && !cachedEntry.probed) {
-    const pending = [];
-    for (const [name, tool] of Object.entries(base)) {
-      if (!tool.available || tool.viaNpx || name === "node") continue;
-      const version = probeVersion(tool, name, versions === "async");
-      if (versions === "async") pending.push(version.then(value => { tool.version = value; }));
-      else tool.version = version;
+  if (versions === "async") {
+    if (!cachedEntry.versionsReady && !cachedEntry.probed) {
+      const pending = [];
+      for (const [name, tool] of Object.entries(base)) {
+        if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
+        pending.push(probeVersion(tool, name, true).then(value => { if (tool.version == null) tool.version = value; }));
+      }
+      const entry = cachedEntry;
+      entry.probed = Promise.all(pending).then(() => { entry.versionsReady = true; });
     }
-    cachedEntry.probed = Promise.all(pending);
+  } else if (versions && !cachedEntry.versionsReady) {
+    for (const [name, tool] of Object.entries(base)) {
+      if (!tool.available || tool.viaNpx || name === "node" || tool.version) continue;
+      tool.version = probeVersion(tool, name, false);
+    }
+    cachedEntry.versionsReady = true;
+    cachedEntry.probed = Promise.resolve();
   }
 
   // Always compute secret-presence boolean and cybersec module probe live (zero-cost checks).
@@ -505,8 +518,14 @@ export function detectTools({ refresh = false, rootDir = __dirname, versions = "
     reason: cybersecRaw.reason || null
   };
 
-  const result = { ...base, elevenlabsConfigured, cybersec };
-  return versions === "async" ? cachedEntry.probed.then(() => result) : result;
+  const buildResult = () => {
+    const cloned = {};
+    for (const [k, v] of Object.entries(base)) cloned[k] = v && typeof v === "object" ? { ...v } : v;
+    return { ...cloned, elevenlabsConfigured, cybersec };
+  };
+  return versions === "async"
+    ? (cachedEntry.probed ? cachedEntry.probed.then(buildResult) : Promise.resolve(buildResult()))
+    : buildResult();
 }
 
 function sanitizeBinaryEntry(entry, includePaths) {
