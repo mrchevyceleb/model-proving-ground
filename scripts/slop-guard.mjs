@@ -102,13 +102,20 @@ function scanFile(file, addedLines = null) {
   const lines = source.split(/\r?\n/);
   if (file === "server.mjs") {
     const stripped = source.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
-    const re = /SELECT\s+\*\s+FROM\s+results\b[\s\S]{0,400}?ORDER\s+BY\s+(?:[a-z_][a-z0-9_]*\.)?created\s+DESC(?:\s*,\s*(?:[a-z_][a-z0-9_]*\.)?id\s+DESC)?(?:\s+LIMIT\s+\d+)?/gi;
-    let m;
-    while ((m = re.exec(stripped))) {
-      if (/[;`]/.test(m[0])) continue;
-      if (/\bLIMIT\s+1\b/i.test(m[0])) continue;
-      const startLine = stripped.slice(0, m.index).split("\n").length;
-      const endLine = stripped.slice(0, m.index + m[0].length).split("\n").length;
+    const startRe = /SELECT\s+\*\s+FROM\s+results\b/gi;
+    const orderRe = /ORDER\s+BY\s+(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?created["`[\]]?\s+DESC(?:\s*,\s*(?:["`[\]]?[a-z_][a-z0-9_]*["`[\]]?\.)?["`[\]]?id["`[\]]?\s+DESC)?/i;
+    let sm;
+    while ((sm = startRe.exec(stripped))) {
+      const rest = stripped.slice(sm.index + sm[0].length, sm.index + sm[0].length + 400);
+      const cutMatch = rest.match(/[;`]|(?:\bSELECT\s+)/i);
+      const body = cutMatch ? rest.slice(0, cutMatch.index) : rest;
+      const om = orderRe.exec(body);
+      if (!om) continue;
+      const tailAfterOrder = body.slice(om.index + om[0].length);
+      if (/^\s*LIMIT\s+1\b/i.test(tailAfterOrder)) continue;
+      const matchEnd = sm.index + sm[0].length + om.index + om[0].length;
+      const startLine = stripped.slice(0, sm.index).split("\n").length;
+      const endLine = stripped.slice(0, matchEnd).split("\n").length;
       if (addedLines) {
         let touchesAdded = false;
         for (let ln = startLine; ln <= endLine; ln++) {
@@ -116,7 +123,7 @@ function scanFile(file, addedLines = null) {
         }
         if (!touchesAdded) continue;
       }
-      report("full-result-list", file, startLine, lines, m[0]);
+      report("full-result-list", file, startLine, lines, stripped.slice(sm.index, matchEnd));
     }
   }
   lines.forEach((ln, idx) => {

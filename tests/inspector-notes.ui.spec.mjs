@@ -110,6 +110,26 @@ test("repeated inspector saves preserve other clients' notes and allow clearing"
     return `${m.score}|${m.notes}`;
   }).toBe("88|B newer");
   await expect(page.locator("#scoreNotes")).toHaveValue("B newer");
+
+  // 4,000-char boundary: programmatic 4,001-char note reconciles to 4,000 after save so Tab B's newer notes survive
+  await expect(page.locator("#scoreNotes")).toHaveAttribute("maxlength", "4000");
+  await page.locator("#scoreNotes").evaluate((el, val) => { el.value = val; }, "x".repeat(4001));
+  await page.locator("#saveScore").click();
+  await expect.poll(async () => (await apiJson(`/api/results/${htmlResultId}?view=meta`)).notes.length).toBe(4000);
+  await expect(page.locator("#scoreNotes")).toHaveValue("x".repeat(4000));
+
+  await apiJson(`/api/results/${htmlResultId}?view=score`, {
+    method: "PATCH",
+    body: JSON.stringify({ score: 89, notes: "B after 4000" }),
+  });
+  await page.locator("#scoreRange").fill("91");
+  await page.locator("#scoreRange").dispatchEvent("input");
+  await page.locator("#saveScore").click();
+  await expect.poll(async () => {
+    const m = await apiJson(`/api/results/${htmlResultId}?view=meta`);
+    return `${m.score}|${m.notes}`;
+  }).toBe("91|B after 4000");
+  await expect(page.locator("#scoreNotes")).toHaveValue("B after 4000");
 });
 
 test("cached non-HTML inspector never rolls back refreshed score and recovers from overlapping switch failure", async ({ page }) => {
@@ -128,9 +148,11 @@ test("cached non-HTML inspector never rolls back refreshed score and recovers fr
   await expect(page.locator("#scoreValue")).toHaveText("92");
   await expect(page.locator("#scoreNotes")).toHaveValue("external 92");
 
-  // Overlapping history switch: currently on runNew; select runMid (delayed) then runOld (aborted 500)
+  // Pending navigation disables saveScore so user cannot overwrite old run while new run loads
+  let releaseMid;
+  const midGate = new Promise((r) => { releaseMid = r; });
   await page.route(`**/api/results/${runMid}*`, async (route) => {
-    await new Promise((r) => setTimeout(r, 250));
+    await midGate;
     await route.continue();
   });
   await page.route(`**/api/results/${runOld}*`, async (route) => {
@@ -139,10 +161,54 @@ test("cached non-HTML inspector never rolls back refreshed score and recovers fr
 
   const sel = page.locator("#inspectorHead [data-run-switch]");
   await sel.selectOption(String(runMid));
+  await expect(page.locator("#saveScore")).toBeDisabled();
   await sel.selectOption(String(runOld));
-  await page.waitForTimeout(500);
+  releaseMid();
+  await page.waitForTimeout(300);
 
-  // Selector and score panel must both remain on runNew (92), never diverge onto runMid!
+  // Selector and score panel must both remain on runNew (92), and Save re-enables cleanly
   await expect(sel).toHaveValue(String(runNew));
   await expect(page.locator("#scoreValue")).toHaveText("92");
+  await expect(page.locator("#saveScore")).toBeEnabled();
+});
+
+test("in-flight inspector metadata never rolls back a newer list refresh", async ({ page }) => {
+  await apiJson(`/api/results/${htmlResultId}?view=score`, {
+    method: "PATCH",
+    body: JSON.stringify({ score: 41, notes: "initial 41" }),
+  });
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("41");
+
+  let releaseMeta;
+  let metaCalls = 0;
+  const metaGate = new Promise((r) => { releaseMeta = r; });
+  await page.route(`**/api/results/${htmlResultId}?view=meta`, async (route) => {
+    metaCalls += 1;
+    if (metaCalls === 1) {
+      const resp = await route.fetch();
+      const body = await resp.text();
+      await metaGate;
+      await route.fulfill({ status: resp.status(), headers: resp.headers(), body });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.locator("text=Gorilla vs Turtle").first().click();
+  await expect.poll(() => metaCalls).toBe(1);
+
+  // External client updates score to 94 and list refreshes BEFORE the first metadata response arrives
+  await apiJson(`/api/results/${htmlResultId}?view=score`, {
+    method: "PATCH",
+    body: JSON.stringify({ score: 94, notes: "refreshed 94" }),
+  });
+  await page.locator("#refreshBtn, button:has-text('Refresh')").first().click();
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
+
+  releaseMeta();
+  await expect(page.locator("#scoreValue")).toHaveText("94");
+  await expect(page.locator("#scoreNotes")).toHaveValue("refreshed 94");
+  await page.locator("#inspectorHead [data-close]").click();
+  await expect(page.locator(".test-card", { hasText: "Gorilla vs Turtle" })).toContainText("94");
 });
