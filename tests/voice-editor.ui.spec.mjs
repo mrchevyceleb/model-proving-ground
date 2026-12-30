@@ -56,7 +56,12 @@ for (const remote of [false, true]) test(`Voice Editor capture and downloads in 
       if (!remote && format === "stored") {
         for (const host of ["localhost", "[::1]"]) {
           await page.goto(`http://${host}:${srv.port}/api/results/${run.id}/play`);
-          await expect(page.frameLocator("#artifact").locator("body")).toHaveText(format);
+          const editor = page.frameLocator("#artifact");
+          await expect(editor.locator("body")).toHaveText(format);
+          const submitted = page.waitForEvent("framenavigated", frame => frame.url().endsWith("?cmd="));
+          await editor.locator("form").evaluate(form => form.submit());
+          await submitted;
+          await expect(editor.locator("body")).toHaveText(format);
         }
       }
       if (format === "workspace") {
@@ -151,6 +156,15 @@ for (const remote of [false, true]) test(`Voice Editor capture and downloads in 
         const file = await download;
         expect(file.suggestedFilename()).toBe("cut.webm");
         expect(fs.readFileSync(await file.path()).readUInt32BE(0)).toBe(0x1a45dfa3); // WebM container
+        if (remote) {
+          expect(await body.evaluate(() => new Promise(resolve => {
+            addEventListener("securitypolicyviolation", e => resolve(e.effectiveDirective), { once: true });
+            const form = document.body.appendChild(document.createElement("form"));
+            form.method = "post";
+            form.action = "/api/health";
+            form.submit();
+          }))).toBe("form-action");
+        }
       }
       await player.close();
     }

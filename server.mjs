@@ -825,8 +825,7 @@ const isCrossOriginRequest=req=>{
   try{ return new URL(origin).host.toLowerCase()!==String(workPlayHost(req)||"").toLowerCase(); }
   catch{ return true; }
 };
-const workPlayCsp=(host,id,voiceHost,mic)=>{
-  const connectTarget=voiceHost?"'self'":host?`${host}/api/results/${id}/work-play/`:"";
+const workPlayCsp=(connectTarget,mic)=>{
   // A remote editor shares Studio's host. Keep its workers and resources in the run too.
   const files=mic?connectTarget:"'self'";
   return `default-src 'self'; script-src ${files} 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src ${files} blob:; style-src ${files} 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src ${files} data: blob:; media-src ${files} data: blob:; font-src ${files} data: https://fonts.gstatic.com; connect-src ${connectTarget} blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action '${mic?"self":"none"}'`;
@@ -2903,6 +2902,7 @@ async function handleApi(req,res,url,voiceHost){
       }
       if(mic && req.headers["service-worker"]) return sendText(res,403,"Forbidden");
       const resolved=resolveWorkPlayFile(runDir,work[2]);
+      const connectTarget=voiceHost?"'self'":host?`${host}/api/results/${id}/work-play/`:"";
       const port=req.socket.localPort;
       const headers={
         "Permissions-Policy":mic?"microphone=(self), camera=()":"microphone=()",
@@ -2913,17 +2913,22 @@ async function handleApi(req,res,url,voiceHost){
         "Cross-Origin-Embedder-Policy":"require-corp",
         "Cross-Origin-Resource-Policy":"same-origin",
         // On every file, because a worker script follows its own policy, not the page's.
-        "Content-Security-Policy":workPlayCsp(host,id,voiceHost,mic)
+        "Content-Security-Policy":workPlayCsp(connectTarget,mic)
       };
       if(mic){
-        // Isolate just the remote editor from its Studio parent and enable SharedArrayBuffer in Chrome.
-        if(!voiceHost) headers["Document-Isolation-Policy"]="isolate-and-require-corp";
-        // Chrome ignores IPv6 literals in frame-ancestors. Only the [::1] wrapper sends
-        // its origin as Referer, and its own frame-ancestors 'self' checks the ancestor chain.
-        const ipv6Parent=voiceHost && req.headers.referer===`http://[::1]:${port}/`;
+        // Chrome ignores IPv6 literals in frame-ancestors. Verify the [::1] wrapper
+        // by origin on entry. Reloads and forms come from the already admitted voice frame.
+        const localFrame=voiceHost && req.headers["sec-fetch-dest"]==="iframe" &&
+          (req.headers.referer===`http://[::1]:${port}/` || req.headers["sec-fetch-site"]==="same-origin");
         const ancestors=voiceHost?`http://127.0.0.1:${port} http://localhost:${port}`:"'self'";
-        if(!ipv6Parent) headers["Content-Security-Policy"]+=`; frame-ancestors ${ancestors}`;
+        if(!localFrame) headers["Content-Security-Policy"]+=`; frame-ancestors ${ancestors}`;
         headers["Content-Security-Policy"]+=`; sandbox ${playerSandbox(test,mic)}`;
+        if(!voiceHost){
+          // Isolate the editor from Studio's DOM and enable SharedArrayBuffer in Chrome.
+          headers["Document-Isolation-Policy"]="isolate-and-require-corp";
+          // Intersect form-action 'self' with the run path so forms can't post to Studio APIs.
+          headers["Content-Security-Policy"]+=`, form-action ${connectTarget||"'none'"}`;
+        }
       }
       if(!resolved.ok){
         if(mic && resolved.status===404 && (!work[2]||work[2]==="index.html")){
