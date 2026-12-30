@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { startServer } from "./ui-server-helper.mjs";
+import { startIsolatedUiServer, startServer } from "./ui-server-helper.mjs";
 
 const PYTHON_BIN = (() => {
   for (const bin of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
@@ -196,6 +196,72 @@ test("only builds that load local files at runtime are routed to work-play", () 
   }
 });
 
+test("workspace playback serves seekable media and safe model assets", async t => {
+  const srv = await startIsolatedUiServer("pg-play-");
+  t.after(() => srv.stop());
+  const post = async (route, body) => (await srv.req(route, { method: "POST", body: JSON.stringify(body) })).json;
+  const { id: modelId } = await post("/api/models", { source: "manual", displayName: "Player" });
+  const { id } = await post("/api/results", { modelId, testId: "elden-ring", output: "<html></html>", benchmarkVersion: "v3.0" });
+  const run = path.join(srv.tmpDir, "arena", "v3", "r" + id);
+  const save = (name, data = "") => writeFile(path.join(run, "work", name), data);
+  const asset = (name, init) => fetch(`${srv.base}/api/results/${id}/work-play/${name}`, init);
+
+  await t.test("single byte ranges, full responses and unsatisfiable ranges", async () => {
+    save("clip.mp4", "0123456789");
+    save("empty.mp4");
+    for (const [method, range, status, contentRange, body] of [
+      ["GET", null, 200, null, "0123456789"], ["HEAD", null, 200, null, ""], ["HEAD", "bytes=1-2", 200, null, ""],
+      ["GET", "bytes=2-5", 206, "bytes 2-5/10", "2345"], ["GET", "bytes=7-", 206, "bytes 7-9/10", "789"],
+      ["GET", "bytes=-2", 206, "bytes 8-9/10", "89"], ["GET", "bytes=9-15", 206, "bytes 9-9/10", "9"],
+      ["GET", "bytes=-15", 206, "bytes 0-9/10", "0123456789"], ["GET", "bytes=10-", 416, "bytes */10", ""],
+      ["GET", "bytes=5-2", 416, "bytes */10", ""], ["GET", "bytes=-0", 416, "bytes */10", ""],
+      ["GET", "bytes=0-1,5-6", 200, null, "0123456789"], ["GET", "bytes=-", 200, null, "0123456789"]
+    ]) {
+      const res = await asset("clip.mp4", { method, headers: range ? { Range: range } : {} });
+      const header = name => res.headers.get(name);
+      assert.deepEqual([res.status, header("accept-ranges"), header("content-range"), header("content-length"), await res.text()],
+        [status, "bytes", contentRange, String(method === "HEAD" ? 10 : body.length), body], range || method);
+      assert.equal(header("content-type"), "video/mp4");
+      assert.equal(header("cross-origin-resource-policy"), "same-origin");
+    }
+    const empty = await asset("empty.mp4");
+    assert.deepEqual([empty.status, await empty.text()], [200, ""]);
+    const past = await asset("empty.mp4", { headers: { Range: "bytes=0-" } });
+    assert.deepEqual([past.status, past.headers.get("content-range")], [416, "bytes */0"]);
+  });
+
+  await t.test("media, captions, LUTs, models and archives have explicit MIME types", async () => {
+    for (const [ext, type] of Object.entries({
+      M4A: "audio/mp4", aac: "audio/aac", flac: "audio/flac", opus: "audio/ogg", vtt: "text/vtt",
+      srt: "application/x-subrip", cube: "text/plain", onnx: "application/octet-stream", ort: "application/octet-stream",
+      gz: "application/gzip", tgz: "application/gzip"
+    })) {
+      save("asset." + ext);
+      const res = await asset("asset." + ext, { method: "HEAD" });
+      assert.equal(res.headers.get("content-type")?.split(";")[0], type, ext);
+    }
+  });
+
+  await t.test("preview, artifact list and ZIP agree on vocabularies and credentials", async () => {
+    const vocab = ["tokens.txt", "tokens.json", "tokenizer.json", "tokenizer_config.json", "bpe_tokens.model"];
+    const blocked = [".envrc", "private.pem", "bpe_tokens.key", "bpe_tokens.api-token", "mySecrets.txt", "ApiKey.txt", "api_key.js", "credentials",
+      "auth-token.json", "access_token.txt", "refreshToken", "github.token", "bearer-token", "OAuthToken", "session_token", "api-token.json"];
+    for (const name of [...vocab, ...blocked]) save("models/" + name, name);
+    if (process.platform !== "win32") {
+      fs.symlinkSync("access_token.txt", path.join(run, "work/models/bpe_tokens.txt"));
+      blocked.push("bpe_tokens.txt");
+    }
+    const { files } = (await srv.req(`/api/results/${id}/artifacts`)).json;
+    const zip = collectWorkspaceZipFiles(run);
+    for (const name of [...vocab, ...blocked]) {
+      const rel = "models/" + name, allowed = vocab.includes(name);
+      assert.equal(files.some(f => f.path === "work/" + rel), allowed, name);
+      assert.equal(zip.files.some(f => f.rel === rel), allowed, name);
+      assert.equal((await asset(rel, { method: "HEAD" })).status, allowed ? 200 : 403, name);
+    }
+  });
+});
+
 test("HTTP GET /api/results/:id/workspace.zip serves valid zip and /artifacts reports hasWorkspaceZip", async () => {
   const tmpDir = mkTmpDir("pg-wzip-srv-");
   const dbPath = path.join(tmpDir, "results.db");
@@ -341,6 +407,7 @@ with zipfile.ZipFile(sys.argv[1], 'r') as zf:
     assert.match(wpHtml.headers.get("content-security-policy") || "", /wasm-unsafe-eval/);
     const wpScript = await fetch(`${base}/api/results/9200903/work-play/index.js`);
     for (const res of [wpHtml, wpScript]) {
+      assert.match(res.headers.get("content-security-policy"), /form-action 'none'/);
       assert.ok(res.headers.get("content-security-policy").includes(`connect-src 127.0.0.1:${port}/api/results/9200903/work-play/ blob:`), "a build can only fetch its own files");
     }
 

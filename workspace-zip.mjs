@@ -62,8 +62,10 @@ const HARNESS_META_FILES = new Set([
   "trailer.mp4"
 ]);
 
+// Only exempt model vocabulary names from the token check. Key extensions and
+// other credential markers still win, even on a file named bpe_tokens.*.
 export const WORKSPACE_SECRET_NAME_RE =
-  /^(?:\.env(?:\..+)?|key\.local\.js|id_(?:rsa|ed25519|ecdsa).*|.*\.(?:pem|key|p12|pfx)|.*(?:secret|token|apikey|api_key|credential).*)$/i;
+  /^\.env|^key\.local\.js$|^id_(?:rsa|ed25519|ecdsa)|\.(?:pem|key|p12|pfx)$|secret|api[_-]?key|credential|^(?!tokens\.(?:txt|json)$|tokenizer(?:_config)?\.json$|bpe_tokens\.(?!.*token).+$).*token/i;
 
 const ALREADY_COMPRESSED_EXTS = new Set([
   ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst",
@@ -91,9 +93,11 @@ function computeCrc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function isPathInside(rootDir, candidate) {
+export function isSafeWorkspacePath(rootDir, candidate) {
   const rel = path.relative(rootDir, candidate);
-  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+  // Also check the resolved path so a harmless-looking link cannot expose credentials.
+  return !rel.startsWith("..") && !path.isAbsolute(rel) &&
+    !rel.split(path.sep).some(part => WORKSPACE_SECRET_NAME_RE.test(part));
 }
 
 function toDosDateTime(mtimeMs) {
@@ -137,7 +141,7 @@ export function resolveWorkspaceRoot(runDir) {
   if (fs.existsSync(workCandidate)) {
     try {
       const realWork = fs.realpathSync(workCandidate);
-      if (isPathInside(realRunDir, realWork) && fs.statSync(realWork).isDirectory()) {
+      if (isSafeWorkspacePath(realRunDir, realWork) && fs.statSync(realWork).isDirectory()) {
         return { exists: true, rootDir: realWork, isWorkSubdir: true };
       }
     } catch {}
@@ -186,7 +190,7 @@ export function collectWorkspaceZipFiles(
       } catch {
         continue;
       }
-      if (!isPathInside(realRoot, realFull)) continue;
+      if (!isSafeWorkspacePath(realRoot, realFull)) continue;
       let stat;
       try {
         stat = fs.statSync(realFull);
@@ -491,7 +495,7 @@ export function hasMultiFileWorkWebApp(runDir) {
   const indexPath = path.join(workDir, "index.html");
   try {
     const realIndex = fs.realpathSync(indexPath);
-    if (!isPathInside(workDir, realIndex) || !fs.statSync(realIndex).isFile()) return false;
+    if (!isSafeWorkspacePath(workDir, realIndex) || !fs.statSync(realIndex).isFile()) return false;
   } catch {
     return false;
   }
@@ -543,17 +547,14 @@ export function resolveWorkPlayFile(runDir, rawSubpath = "") {
     if (seg === "." || seg === ".." || seg.startsWith(".") || WORKSPACE_ZIP_SKIP_DIRS.has(seg)) {
       return { ok: false, status: 403 };
     }
-    if (WORKSPACE_SECRET_NAME_RE.test(seg)) {
-      return { ok: false, status: 403 };
-    }
   }
   const candidate = path.join(workDir, ...segments);
-  if (!isPathInside(workDir, candidate)) {
+  if (!isSafeWorkspacePath(workDir, candidate)) {
     return { ok: false, status: 403 };
   }
   try {
     const realTarget = fs.realpathSync(candidate);
-    if (!isPathInside(workDir, realTarget)) return { ok: false, status: 403 };
+    if (!isSafeWorkspacePath(workDir, realTarget)) return { ok: false, status: 403 };
     const st = fs.statSync(realTarget);
     if (!st.isFile()) return { ok: false, status: 404 };
     return {

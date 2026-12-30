@@ -2,7 +2,7 @@
 // Node 22+ with --experimental-sqlite. No dependencies and no build step.
 import http from "http";
 import https from "https";
-import { Readable } from "stream";
+import { Readable, pipeline } from "stream";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -29,7 +29,7 @@ import {
   CYBERSEC_TELEMETRY_FILE, NO_EXPLAINER_KEY_ERROR, auditCybersecRun, explainerPaths, explainerProviders,
   generateCybersecExplainer, readExplainerStatus, renderHyperframes
 } from "./cybersec-explainer.mjs";
-import { buildWorkspaceZip, hasDownloadableWorkspace, hasMultiFileWorkWebApp, resolveWorkPlayFile } from "./workspace-zip.mjs";
+import { buildWorkspaceZip, hasDownloadableWorkspace, hasMultiFileWorkWebApp, isSafeWorkspacePath, resolveWorkPlayFile, WORKSPACE_SECRET_NAME_RE } from "./workspace-zip.mjs";
 import { createGlobalTestPool, runJobItemsWithPool } from "./test-scheduler.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -828,7 +828,7 @@ const isCrossOriginRequest=req=>{
 const workPlayCsp=(req,id,isolated=false)=>{
   const host=workPlayHost(req);
   const connectTarget=isolated?"'self' ":host?`${host}/api/results/${id}/work-play/ `:"";
-  return `default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src ${connectTarget}blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'`;
+  return `default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src ${connectTarget}blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action '${isolated?"self":"none"}'`;
 };
 const WORK_PLAY_MIME={
   ".html":"text/html; charset=utf-8",
@@ -851,10 +851,21 @@ const WORK_PLAY_MIME={
   ".svg":"image/svg+xml",
   ".ico":"image/x-icon",
   ".mp3":"audio/mpeg",
+  ".m4a":"audio/mp4",
+  ".aac":"audio/aac",
+  ".flac":"audio/flac",
+  ".opus":"audio/ogg; codecs=opus",
   ".ogg":"audio/ogg",
   ".wav":"audio/wav",
   ".mp4":"video/mp4",
   ".webm":"video/webm",
+  ".vtt":"text/vtt; charset=utf-8",
+  ".srt":"application/x-subrip",
+  ".cube":"text/plain; charset=utf-8",
+  ".onnx":"application/octet-stream",
+  ".ort":"application/octet-stream",
+  ".gz":"application/gzip",
+  ".tgz":"application/gzip",
   ".woff":"font/woff",
   ".woff2":"font/woff2",
   ".ttf":"font/ttf",
@@ -882,10 +893,13 @@ function playableHtmlDocument(raw,testId){
 }
 // Only the dedicated per-run localhost origin may keep its identity in a sandbox.
 // Never grant allow-same-origin to srcdoc or to a URL on the Studio origin.
-function standalonePlayerDocument(artifact,title,{allowDownloads},origin){
+function playerSandbox({allowDownloads},origin){
+  return `allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}${origin?" allow-same-origin allow-forms":""}`;
+}
+function standalonePlayerDocument(artifact,title,test,origin){
   const srcdoc=String(artifact||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   const source=origin?`src="${origin}/index.html"`:`srcdoc="${srcdoc}"`;
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}${origin?" allow-same-origin":""}" allow="${origin?"microphone; ":""}fullscreen" referrerpolicy="no-referrer" ${source}></iframe></body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="${playerSandbox(test,origin)}" allow="${origin?"microphone; ":""}fullscreen" referrerpolicy="no-referrer" ${source}></iframe></body></html>`;
 }
 
 async function terminateProcessTree(child){
@@ -1127,7 +1141,6 @@ async function readJailedTextFile(rootDir, relCandidates, maxBytes = 5_000_000){
   return null;
 }
 const ARTIFACT_SKIP_DIRS = new Set([".git", "node_modules", ".next", "__pycache__", ".scratch"]);
-const ARTIFACT_SECRET_NAME_RE = /^(?:\.env(?:\..+)?|key\.local\.js|id_(?:rsa|ed25519|ecdsa).*|.*\.(?:pem|key|p12|pfx)|.*(?:secret|token|apikey|api_key|credential).*)$/i;
 function listSafeArtifacts(runDir, { maxFiles = 500, maxDepth = 8 } = {}){
   if(!fs.existsSync(runDir)) return { exists:false, files:[], truncated:false };
   let realRoot;
@@ -1141,11 +1154,11 @@ function listSafeArtifacts(runDir, { maxFiles = 500, maxDepth = 8 } = {}){
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for(const entry of entries){
       if(truncated) return;
-      if(ARTIFACT_SECRET_NAME_RE.test(entry.name)) continue;
+      if(WORKSPACE_SECRET_NAME_RE.test(entry.name)) continue;
       const full = path.join(dir, entry.name);
       let realFull;
       try{ realFull = fs.realpathSync(full); }catch{ continue; }
-      if(!isPathInside(realRoot, realFull)) continue;
+      if(!isSafeWorkspacePath(realRoot, realFull)) continue;
       let stat;
       try{ stat = fs.statSync(realFull); }catch{ continue; }
       if(stat.isDirectory()){
@@ -2263,16 +2276,30 @@ async function sentMessages(row){
   const firstReply=messages.findIndex(message=>message.role==="assistant");
   return firstReply>0?messages.slice(0,firstReply):null;
 }
-// Streams an MP4 with byte ranges, so players can seek. HEAD gets the same headers and no body.
-function sendVideo(req,res,file){
-  const size=fs.statSync(file).size;
-  const range=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range||"");
-  const start=range?(range[1]?Number(range[1]):Math.max(0,size-Number(range[2]))):0;
-  const end=range&&range[1]&&range[2]?Math.min(Number(range[2]),size-1):size-1;
-  if(start>end||start>=size){res.writeHead(416,{"Content-Range":`bytes */${size}`});return res.end()}
-  res.writeHead(range?206:200,{"Content-Type":"video/mp4","Content-Length":end-start+1,"Accept-Ranges":"bytes",...(range?{"Content-Range":`bytes ${start}-${end}/${size}`}:{}),"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
-  if(req.method==="HEAD") return res.end();
-  return fs.createReadStream(file,{start,end}).pipe(res);
+const VIDEO_HEADERS={"Content-Type":"video/mp4","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
+// Ignore malformed or multipart ranges. Only GET selects a subset of the file.
+function sendPlaybackFile(req,res,file,headers=VIDEO_HEADERS,size=fs.statSync(file).size){
+  const response={...headers,"Accept-Ranges":"bytes","Content-Length":size};
+  const range=req.method==="GET" && /^bytes=(?:(\d+)-(\d*)|-(\d+))$/i.exec(req.headers.range||"");
+  let slice;
+  if(range){
+    const [,first,last,suffix]=range;
+    const start=suffix?Math.max(0,size-Number(suffix)):Number(first);
+    const end=last?Math.min(Number(last),size-1):size-1;
+    if(start>end){
+      res.writeHead(416,{...response,"Content-Range":`bytes */${size}`,"Content-Length":0});
+      return res.end();
+    }
+    slice={start,end};
+    response["Content-Range"]=`bytes ${start}-${end}/${size}`;
+    response["Content-Length"]=end-start+1;
+  }
+  res.writeHead(slice?206:200,response);
+  if(req.method==="HEAD" || !size) return res.end();
+  // Seeking can cancel an earlier stream while the file is still being read.
+  pipeline(fs.createReadStream(file,slice),res,error=>{
+    if(error && error.code!=="ERR_STREAM_PREMATURE_CLOSE") console.error("[playback]",error.message);
+  });
 }
 // Fetch the bytes and generation together so a replaced row can't supply another run's HTML.
 function playerRow(id){
@@ -2773,7 +2800,7 @@ async function handleApi(req,res,url,voiceHost){
       if(!row) return sendJson(res,404,{ error:"Cybersec result not found" });
       const runDir=oneShotDir(row.id,row.benchmark_version);
       if(!readExplainerStatus(runDir,row.row_gen).videoAvailable) return sendJson(res,404,{ error:"This run has no explainer video yet" });
-      return sendVideo(req,res,explainerPaths(runDir).video);
+      return sendPlaybackFile(req,res,explainerPaths(runDir).video);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/artifacts$/);
     if(match && req.method==="GET"){
@@ -2826,7 +2853,7 @@ async function handleApi(req,res,url,voiceHost){
       catch{return sendJson(res,503,{error:"The trailer could not be fetched from shared storage. Please try again."})}
       if(!currentGeneration(row))return sendJson(res,409,{error:"This run was deleted or replaced."});
       if(!available)return sendJson(res,404,{error:video?"This trailer was rendered on another machine but has not reached shared storage yet.":"This result has no rendered video"});
-      return sendVideo(req,res,file);
+      return sendPlaybackFile(req,res,file);
     }
     const play=req.method==="GET" && routeMatch(pathname,/^\/api\/results\/(\d+)\/play$/);
     const work=(req.method==="GET"||req.method==="HEAD") && routeMatch(pathname,/^\/api\/results\/(\d+)\/work-play(?:\/(.*))?$/);
@@ -2853,7 +2880,7 @@ async function handleApi(req,res,url,voiceHost){
         res.writeHead(200,{
           "Content-Type":"text/html; charset=utf-8",
           "Content-Length":body.length,
-          "Content-Security-Policy":origin?`default-src 'none'; frame-src ${origin}; style-src 'unsafe-inline'; frame-ancestors 'self'`:ONESHOT_PLAY_WRAPPER_CSP,
+          "Content-Security-Policy":origin?`default-src 'none'; frame-src ${origin}; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'self'`:ONESHOT_PLAY_WRAPPER_CSP,
           "Cache-Control":"no-store",
           "X-Content-Type-Options":"nosniff",
           "Referrer-Policy":"no-referrer"
@@ -2882,7 +2909,7 @@ async function handleApi(req,res,url,voiceHost){
         "Cross-Origin-Resource-Policy":"same-origin",
         // On every file, because a worker script follows its own policy, not the page's.
         "Content-Security-Policy":workPlayCsp(req,id,Boolean(origin))+(origin
-          ?`; frame-ancestors http://127.0.0.1:${port} http://localhost:${port}; sandbox allow-scripts allow-same-origin allow-pointer-lock allow-downloads`:"")
+          ?`; frame-ancestors http://127.0.0.1:${port} http://localhost:${port}; sandbox ${playerSandbox(test,origin)}`:"")
       };
       if(!resolved.ok){
         if(origin && resolved.status===404 && (!work[2]||work[2]==="index.html")){
@@ -2896,10 +2923,7 @@ async function handleApi(req,res,url,voiceHost){
         return sendJson(res,resolved.status||404,{ error:resolved.status===403?"Blocked workspace path":"Workspace asset not found" });
       }
       headers["Content-Type"]=WORK_PLAY_MIME[resolved.ext]||"application/octet-stream";
-      headers["Content-Length"]=resolved.size;
-      res.writeHead(200,headers);
-      if(req.method==="HEAD")return res.end();
-      return fs.createReadStream(resolved.fullPath).pipe(res);
+      return sendPlaybackFile(req,res,resolved.fullPath,headers,resolved.size);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)$/);
     if(match && req.method==="GET"){

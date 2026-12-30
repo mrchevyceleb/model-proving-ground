@@ -15,16 +15,17 @@ test("Voice Editor delegates capture and downloads in Studio and full-tab playba
     const tesla = await save("tesla-app", "<html>Historical Tesla</html>");
     const past = await srv.req(`/api/results/${tesla.id}/play`);
     expect(past.text).toContain("Historical Tesla");
-    expect(past.text).not.toMatch(/allow-same-origin|microphone|allow-downloads/);
+    expect(past.text).not.toMatch(/allow-same-origin|microphone|allow-downloads|allow-forms/);
     const card = page.locator('[data-test-id="voice-editor"]');
     for (const format of ["stored", "workspace"]) {
-      const run = await save("voice-editor", "<html><body>stored</body></html>");
+      const bar = '<form onsubmit="event.preventDefault(); this.querySelector(\'output\').value=this.cmd.value"><input name="cmd"><output></output></form>';
+      const run = await save("voice-editor", `<html><body>stored${bar}</body></html>`);
       if (format === "workspace") {
         const work = path.join(srv.tmpDir, "arena", "v3", "r" + run.id, "work");
-        fs.mkdirSync(work, { recursive: true });
-        fs.writeFileSync(path.join(work, "index.html"), '<body><script type="module" src="app.js"></script>');
-        fs.writeFileSync(path.join(work, "app.js"), 'document.body.textContent = await (await fetch("clip.txt")).text()');
-        fs.writeFileSync(path.join(work, "clip.txt"), format);
+        fs.mkdirSync(path.join(work, "models"), { recursive: true });
+        fs.writeFileSync(path.join(work, "index.html"), `<body>${bar}<script type="module" src="app.js"></script>`);
+        fs.writeFileSync(path.join(work, "app.js"), 'document.body.prepend(await (await fetch("models/tokens.txt")).text())');
+        fs.writeFileSync(path.join(work, "models", "tokens.txt"), format);
       }
       await page.goto(srv.base);
       await expect(page.locator(".test-card").nth(4)).toHaveAttribute("data-test-id", "voice-editor");
@@ -48,6 +49,13 @@ test("Voice Editor delegates capture and downloads in Studio and full-tab playba
         const wrapper = host === page ? page.frameLocator("#artifactFrame") : player;
         const body = wrapper.frameLocator("#artifact").locator("body");
         await expect(body).toHaveText(format);
+        const command = body.locator("input");
+        await command.fill("trim start");
+        await command.press("Enter");
+        await expect(body.locator("output")).toHaveText("trim start");
+        const csp = await body.evaluate(async () => (await fetch(location.href, { method: "HEAD" })).headers.get("content-security-policy"));
+        expect(csp).toContain("form-action 'self'");
+        expect(csp).toContain("connect-src 'self' blob: data:");
         const capture = await body.evaluate(async () => {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           const state = stream.getAudioTracks()[0].readyState;
