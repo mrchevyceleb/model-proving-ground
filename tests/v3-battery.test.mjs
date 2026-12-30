@@ -73,6 +73,8 @@ const EXPECTED_V3_PROMPTS = {
     "animated svg: a gorilla and a turtle are huge rivals, they get in a fight, and then they resolve the conflict",
   "drone-nyc":
     "make a first-person 3d drone flight up fifth avenue in new york, from the new york public library at 42nd street to central park. make it feel like a real place, with recognizable landmarks in the right order, atmospheric dusk lighting, and fast responsive mouse + wasd flight. no autopilot, I want to fly it myself. impress me.",
+  "voice-editor":
+    `Make a cloud-style video editor that runs right in my browser and can do everything DaVinci Resolve does, controlled entirely by extremely low-latency voice instructions. Give me the full Resolve workflow: multi-track Edit timeline (cut, split, trim, ripple delete, keyframes, transitions, animated captions), real Color grading (Lift/Gamma/Gain wheels, curves, LUTs, live waveform and vectorscope), Fusion-style effects and compositing, Fairlight-style audio mixer and EQ, and real video export straight from the browser. Make the voice control feel instantaneous from my live mic so I can talk naturally ("cut here, delete the gap, punch in 120%, throw a warm cinema grade on this clip, drop the music 6 dB, undo that") and watch it react in real time, plus full mouse/keyboard controls and a command bar fallback. Zero logins or API keys required, and preload a real multi-clip sample project (plus drag-and-drop for my own clips) so I can start voice-editing the second it opens. Design the UI with a clean, high-contrast layout using generous whitespace, rounded corners (12px–16px), and a modern sans-serif font (e.g., Inter or Plus Jakarta Sans). Use a neutral base with one vibrant accent color for primary actions. Add tactile micro-interactions: subtle hover lifts, smooth 200ms transitions, and a slight scale-down effect on button clicks. Keep borders crisp (1px subtle opacity) and use soft, diffused shadows for depth. Impress me.`,
   "elden-ring":
     "make an elden ring clone in blender and godot that's just the boss fight against margit the fell omen in 3d. it should feel exactly like fighting him in the real game. you have access to blender and elevenlabs. Playable with a gamesir controller connected via usb dongle. Any soulslike player should instantly feel after playing this for 5 seconds they want to play it constantly and tell all their friends about how fun the combat and scenary is.",
   "hollywood-parkour":
@@ -220,7 +222,7 @@ test("V3 battery exports 9 tests in order with exact verbatim prompts and balanc
     "universe-video",
     "gorilla-turtle",
     "drone-nyc",
-    "tesla-app",
+    "voice-editor",
     "elden-ring",
     "hollywood-parkour",
     "banana-coffee",
@@ -231,7 +233,7 @@ test("V3 battery exports 9 tests in order with exact verbatim prompts and balanc
   assert.equal(BATTERIES["v3.0"].carryForward.size, 0);
 
   assert.deepEqual(V3_EXTRA_TESTS, []);
-  assert.deepEqual(V3_RETIRED_TESTS.map((t) => t.id).sort(), ["banana-drama", "collab-chat", "cybertruck", "weather-app"]);
+  assert.deepEqual(V3_RETIRED_TESTS.map((t) => t.id).sort(), ["banana-drama", "collab-chat", "cybertruck", "tesla-app", "weather-app"]);
 
   for (const [id, expectedPrompt] of Object.entries(EXPECTED_V3_PROMPTS)) {
     const t = V3_TEST_BY_ID[id];
@@ -244,7 +246,7 @@ test("V3 battery exports 9 tests in order with exact verbatim prompts and balanc
     assert.equal(getTestById(id, "v3.0")?.retired, true);
   }
   assert.equal(
-    crypto.createHash("sha256").update(V3_TEST_BY_ID["tesla-app"].prompt).digest("hex"),
+    crypto.createHash("sha256").update(V3_RETIRED_TEST_BY_ID["tesla-app"].prompt).digest("hex"),
     "b457dcea124af08486eb2212b09c7076ba04391f94770d263e1a91b2e9570f13",
     "tesla-app prompt must match the bonus test it was promoted from"
   );
@@ -296,7 +298,7 @@ test("V3 battery exports 9 tests in order with exact verbatim prompts and balanc
       oneshotId
     );
   }
-  for (const shellOnlyId of ["hollywood-parkour", "tesla-app"]) {
+  for (const shellOnlyId of ["hollywood-parkour", "voice-editor"]) {
     const bp = buildPromptBlueprint(shellOnlyId, "v3.0");
     const toolNames = bp.tools.map((t) => t.function.name);
     assert.ok(toolNames.includes("run_command"), `${shellOnlyId} should include run_command`);
@@ -934,7 +936,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   // 4) POST /api/jobs validates benchmarkVersion and battery test IDs
   const v3Job = await req("/api/jobs", {
     method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v3.0" })
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["voice-editor"], benchmarkVersion: "v3.0" })
   });
   assert.equal(v3Job.res.status, 202);
   const v3AfterJob = await req("/api/results?version=v3.0");
@@ -950,7 +952,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
 
   const crossBatteryV2 = await req("/api/jobs", {
     method: "POST",
-    body: JSON.stringify({ modelIds: [modelId], testIds: ["tesla-app"], benchmarkVersion: "v2.0" })
+    body: JSON.stringify({ modelIds: [modelId], testIds: ["voice-editor"], benchmarkVersion: "v2.0" })
   });
   assert.equal(crossBatteryV2.res.status, 400);
 
@@ -1006,13 +1008,13 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   assert.equal(expV3.res.status, 200);
   assert.equal(expV3.body.version, "v3.0");
   assert.equal(expV3.body.results.length, 3);
-  assert.ok(expV3.body.results.every((r) => ["elden-ring", "tesla-app", "cybersec-2026"].includes(r.test_id)));
+  assert.ok(expV3.body.results.every((r) => ["elden-ring", "voice-editor", "cybersec-2026"].includes(r.test_id)));
 
   const expV2 = await req("/api/export/json?version=v2.0");
   assert.equal(expV2.res.status, 200);
   assert.equal(expV2.body.version, "v2.0");
   assert.equal(expV2.body.results.length, 9);
-  assert.equal(expV2.body.results.some((r) => r.test_id === "tesla-app" || r.test_id === "cybersec-2026"), false);
+  assert.equal(expV2.body.results.some((r) => r.test_id === "voice-editor" || r.test_id === "cybersec-2026"), false);
 
   const csvV3 = await req("/api/export/csv?version=v3.0");
   assert.equal(csvV3.res.status, 200);
@@ -1380,7 +1382,7 @@ test("resolveCollabTurnPrompt extracts user text from COLLAB_TURNS without sendi
   assert.equal(resolveCollabTurnPrompt({ prompt: "fallback text" }), "fallback text");
 });
 
-test("tesla-app counts as a core V3 test and retired V3 tests open without ever being queued or scored", async (t) => {
+test("voice-editor counts as a core V3 test and retired V3 tests open without ever being queued or scored", async (t) => {
   assert.equal(BATTERIES["v3.0"].extraTests.length, 0);
   assert.deepEqual(getExtraTestsForVersion("v3.0"), []);
   assert.deepEqual(getExtraTestsForVersion("v2.0"), []);
@@ -1390,9 +1392,19 @@ test("tesla-app counts as a core V3 test and retired V3 tests open without ever 
   const cfgV3 = publicBenchmarkConfig("v3.0");
   assert.equal(cfgV3.tests.length, 9);
   assert.equal(cfgV3.extraTests.length, 0);
-  assert.deepEqual(cfgV3.retiredTests.map((x) => x.id).sort(), ["banana-drama", "collab-chat", "cybertruck", "weather-app"]);
+  assert.deepEqual(cfgV3.retiredTests.map((x) => x.id).sort(), ["banana-drama", "collab-chat", "cybertruck", "tesla-app", "weather-app"]);
   assert.ok(cfgV3.retiredTests.every((x) => x.retired && x.prompt === undefined));
 
+  const voice = cfgV3.tests[4];
+  assert.equal(voice.order, 5);
+  assert.equal(voice.name, "Voice-Controlled Video Editor");
+  assert.equal(voice.shortName, "Voice Editor");
+  assert.equal(voice.outputType, "html");
+  assert.equal(voice.weight, 1);
+  assert.equal(voice.allowDownloads, true);
+  assert.deepEqual(cfgV3.tests.filter(t => t.allowMicrophone).map(t => t.id), ["voice-editor"]);
+  assert.deepEqual(voice.capabilities, ["shell", "microphone"]);
+  assert.equal(getTestById("tesla-app", "v3.0").retired, true);
   const bp = buildPromptBlueprint("tesla-app", "v3.0");
   assert.ok(bp && bp.kind === "tooling");
   assert.deepEqual(bp.capabilities, ["shell", "desktop"]);
@@ -1476,11 +1488,11 @@ test("tesla-app counts as a core V3 test and retired V3 tests open without ever 
     assert.equal(rejected.res.status, 400, `${testId} is retired and must not queue on V3`);
   }
 
-  // Older V3 rows: a finished Tesla run and a run of every retired test, all scored.
+  // Score one active result and all retired tests, including the previous Slot 5.
   const seed = new DatabaseSync(dbPath);
   const insert = seed.prepare("INSERT INTO results(model,test,date,type,output,created,test_id,model_id,status,benchmark_version,rubric_json,scored,correctness,quality,score) VALUES('Test Model',?,'2026-12-21','html','<!doctype html><title>old run</title>',?,?,?,'complete','v3.0',?,1,?,?,?)");
   const rowIds = {};
-  for (const [testId, correctness, quality] of [["tesla-app", 70, 20], ["banana-drama", 1, 0], ["weather-app", 1, 0], ["cybertruck", 1, 0], ["collab-chat", 1, 0]]) {
+  for (const [testId, correctness, quality] of [["voice-editor", 70, 20], ...V3_RETIRED_TESTS.map(t => [t.id, 1, 0])]) {
     rowIds[testId] = Number(insert.run(testId, V3_LAUNCH_EPOCH_MS + 60_000, testId, modelId, JSON.stringify({ battery: "v3.0" }), correctness, quality, String(correctness + quality)).lastInsertRowid);
   }
   seed.close();
@@ -1497,7 +1509,7 @@ test("tesla-app counts as a core V3 test and retired V3 tests open without ever 
 
   const row = (await req("/api/summary?version=v3.0")).body.models.find((x) => x.modelId === modelId);
   assert.equal(row.totalTests, 9);
-  assert.equal(row.scoredTests, 1, "only Tesla counts; retired scores never do");
-  assert.equal(row.scoresByTest["tesla-app"], 90);
+  assert.equal(row.scoredTests, 1, "only Voice Editor counts; retired scores never do");
+  assert.equal(row.scoresByTest["voice-editor"], 90);
   for (const testId of V3_RETIRED_TESTS.map((x) => x.id)) assert.equal(row.scoresByTest[testId], undefined);
 });

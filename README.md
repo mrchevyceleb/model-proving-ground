@@ -14,15 +14,19 @@ The studio is intentionally lightweight. There is no framework, bundler, or buil
 | 2 | Creation of the Universe | Shell, Blender, ElevenLabs, HyperFrames |
 | 3 | Gorilla vs Turtle | Pure one-shot |
 | 4 | Fifth Avenue Drone | Pure one-shot |
-| 5 | Tesla Control & Routines App | Shell, Desktop |
+| 5 | Voice-Controlled Video Editor | Shell, browser microphone and downloads |
 | 6 | Margit Boss Fight | Shell, Blender, Godot, ElevenLabs |
 | 7 | Hollywood Parkour | Shell, Blender |
 | 8 | Banana Coffee | Pure one-shot |
 | 9 | 2026 Cybersecurity Gauntlet | Autograded |
 
-The canonical definitions and prompts for both batteries live in [`benchmark-config.mjs`](benchmark-config.mjs). Banana Drama, Weather App, Cybertruck and Collab Chat are retired V3 tests: old runs still open, but they can't be queued and never count toward the V3 average. The Studio's prompt viewer shows the exact system and user messages each V3 run gets, including the tools found on this host and the time budget.
+The canonical definitions and prompts for both batteries live in [`benchmark-config.mjs`](benchmark-config.mjs). Banana Drama, Weather App, Tesla App, Cybertruck and Collab Chat are retired V3 tests: old runs still open, but they can't be queued and never count toward the V3 average. The Studio's prompt viewer shows the exact system and user messages each V3 run gets, including the tools found on this host and the time budget.
 
 Runs go through the OpenRouter or direct-provider API via [`agent-runner.mjs`](agent-runner.mjs). V2 can also use subscription CLIs via [`oneshot-cli.mjs`](oneshot-cli.mjs); V3 does so only with `PG_V3_ALLOW_SUBSCRIPTION_CLI=1`.
+
+### Testing Voice Editor
+
+In Chrome on the local Studio (for example, `http://127.0.0.1:8778`), open Slot 5 and choose **Preview in Studio** or **Open in browser**. Allow microphone access when prompted. Speak an edit and use the editor’s export control to download and play the finished video. Studio’s own **Download** button saves the source.
 
 ### Cybersec audit and explainer video
 
@@ -132,8 +136,8 @@ Explicit `PG_DB_PATH` instances disable shared video storage together with row s
 - Provider keys stay on the Node server and are never sent to the browser.
 - `key.local.js` and `results.db` are gitignored.
 - The server exposes only `tester.html` and explicit JSON APIs. It will not serve local key or database files.
-- Generated HTML runs in an iframe with `sandbox="allow-scripts allow-pointer-lock"` - never `allow-same-origin` (Comic Page Studio additionally gets `allow-downloads`).
-- Injected CSP keeps `connect-src 'none'`, so generated artifacts cannot reach the network. One-shot builds may load scripts/styles only from cdn.jsdelivr.net, unpkg.com, esm.sh, and Google Fonts.
+- Inline HTML previews run in an opaque sandbox with scripts and pointer lock. Comic Page Studio also allows downloads. Voice Editor uses a separate per-run `*.localhost` origin for both stored HTML and workspaces. Only that editor gets microphone delegation and video downloads together.
+- Inline artifacts keep `connect-src 'none'`. Workspace players can fetch local files for their own build. One-shot builds may load scripts/styles only from cdn.jsdelivr.net, unpkg.com, esm.sh, and Google Fonts.
 - Models have no shell, code execution, web, or subagent tools: list/read/write/append/done inside their run folder only. Pi subscription runs are held to that folder by `oneshot-pi-jail.ts`.
 - Runner child processes receive an allowlisted environment with only the key their provider needs.
 

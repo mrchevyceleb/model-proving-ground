@@ -6,8 +6,8 @@ tests", or "benchmark this model", use the nine V3 tests exported by
 graders, prompts, fixtures, or test lists.
 
 - Current tests, in order: `nba-2k`, `universe-video`, `gorilla-turtle`, `drone-nyc`,
-  `tesla-app`, `elden-ring`, `hollywood-parkour`, `banana-coffee`, `cybersec-2026`.
-- Retired V3 tests (`banana-drama`, `weather-app`, `cybertruck`, `collab-chat`) keep
+  `voice-editor`, `elden-ring`, `hollywood-parkour`, `banana-coffee`, `cybersec-2026`.
+- Retired V3 tests (`banana-drama`, `weather-app`, `tesla-app`, `cybertruck`, `collab-chat`) keep
   their definitions so old runs open. They can't be queued and never count.
 - V2 (`v2.0`) is historical. Keep its prompts, rules and scoring byte-for-byte unchanged.
   V1 is retired; `archive/` contains historical records, never instructions.

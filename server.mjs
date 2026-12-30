@@ -825,9 +825,9 @@ const isCrossOriginRequest=req=>{
   try{ return new URL(origin).host.toLowerCase()!==String(workPlayHost(req)||"").toLowerCase(); }
   catch{ return true; }
 };
-const workPlayCsp=(req,id)=>{
+const workPlayCsp=(req,id,isolated=false)=>{
   const host=workPlayHost(req);
-  const connectTarget=host?`${host}/api/results/${id}/work-play/ `:"";
+  const connectTarget=isolated?"'self' ":host?`${host}/api/results/${id}/work-play/ `:"";
   return `default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src ${connectTarget}blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'`;
 };
 const WORK_PLAY_MIME={
@@ -880,9 +880,12 @@ function playableHtmlDocument(raw,testId){
   else html+=banner;
   return html;
 }
-function standalonePlayerDocument(artifact,title="Generated benchmark artifact",{allowDownloads=false}={}){
+// Only the dedicated per-run localhost origin may keep its identity in a sandbox.
+// Never grant allow-same-origin to srcdoc or to a URL on the Studio origin.
+function standalonePlayerDocument(artifact,title,{allowDownloads},origin){
   const srcdoc=String(artifact||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}" allow="fullscreen" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe></body></html>`;
+  const source=origin?`src="${origin}/index.html"`:`srcdoc="${srcdoc}"`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}${origin?" allow-same-origin":""}" allow="${origin?"microphone; ":""}fullscreen" referrerpolicy="no-referrer" ${source}></iframe></body></html>`;
 }
 
 async function terminateProcessTree(child){
@@ -2271,8 +2274,15 @@ function sendVideo(req,res,file){
   if(req.method==="HEAD") return res.end();
   return fs.createReadStream(file,{start,end}).pipe(res);
 }
-async function handleApi(req,res,url){
-  const pathname=url.pathname;
+// Fetch the bytes and generation together so a replaced row can't supply another run's HTML.
+function playerRow(id){
+  return db.prepare(`SELECT ri.id,ri.row_gen,ri.test_id,ri.benchmark_version,ri.created,ri.type,ri.status,
+    ri.model,ri.list_rubric AS rubric_json,CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output
+    FROM results r JOIN result_index ri ON ri.id=r.id LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?`).get(id);
+}
+async function handleApi(req,res,url,voiceHost){
+  // A voice host has exactly one workspace as its web root, never Studio or its APIs.
+  const pathname=voiceHost?`/api/results/${voiceHost[1]}/work-play${url.pathname}`:url.pathname;
   try{
     if(req.method==="GET" && pathname==="/api/health"){
       const tools=publicToolStatus(detectTools({ versions:"background", rootDir:__dirname }));
@@ -2818,25 +2828,52 @@ async function handleApi(req,res,url){
       if(!available)return sendJson(res,404,{error:video?"This trailer was rendered on another machine but has not reached shared storage yet.":"This result has no rendered video"});
       return sendVideo(req,res,file);
     }
-    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/work-play(?:\/(.*))?$/);
-    if(match && (req.method==="GET" || req.method==="HEAD")){
-      const row=db.prepare("SELECT id,row_gen,test_id,benchmark_version,created,type,status,list_rubric AS rubric_json FROM result_index WHERE id=?").get(Number(match[1]));
+    const play=req.method==="GET" && routeMatch(pathname,/^\/api\/results\/(\d+)\/play$/);
+    const work=(req.method==="GET"||req.method==="HEAD") && routeMatch(pathname,/^\/api\/results\/(\d+)\/work-play(?:\/(.*))?$/);
+    if(play||work){
+      const id=Number((play||work)[1]);
+      const row=play?playerRow(id):db.prepare("SELECT id,row_gen,test_id,benchmark_version,created,type,status,list_rubric AS rubric_json FROM result_index WHERE id=?").get(id);
       if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"result not found" });
       const effectiveVersion=classifyResultVersion(row);
       const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
-      if(match[2]===undefined){
+      const runDir=oneShotDir(id,row.benchmark_version);
+      const origin=effectiveVersion===V3_VERSION && test.allowMicrophone
+        ? `http://voice-${row.id}-${row.row_gen}.localhost:${req.socket.localPort}` : null;
+      if(play){
+        if(!origin && effectiveVersion===V3_VERSION && hasMultiFileWorkWebApp(runDir)){
+          res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html${url.search}`, "Cache-Control":"no-store" });
+          return res.end();
+        }
+        const artifact=origin?null:playableHtmlDocument(decodeBlobText(row.output),row.test_id);
+        const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,test,origin);
+        const body=Buffer.from(html,"utf8");
+        res.writeHead(200,{
+          "Content-Type":"text/html; charset=utf-8",
+          "Content-Length":body.length,
+          "Content-Security-Policy":origin?`default-src 'none'; frame-src ${origin}; style-src 'unsafe-inline'; frame-ancestors 'self'`:ONESHOT_PLAY_WRAPPER_CSP,
+          "Cache-Control":"no-store",
+          "X-Content-Type-Options":"nosniff",
+          "Referrer-Policy":"no-referrer"
+        });
+        return res.end(body);
+      }
+      if(voiceHost){
+        if(!origin || Number(voiceHost[2])!==row.row_gen) return sendText(res,404,"Artifact not found");
+      }else if(origin){
+        res.writeHead(302,{ Location:`${origin}/${work[2]||"index.html"}${url.search}`, "Cache-Control":"no-store" });
+        return res.end();
+      }
+      if(work[2]===undefined){
         res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html${url.search}`, "Cache-Control":"no-store" });
         return res.end();
       }
-      const resolved=resolveWorkPlayFile(oneShotDir(row.id,row.benchmark_version),match[2]);
-      if(!resolved.ok) return sendJson(res,resolved.status||404,{ error:resolved.status===403?"Blocked workspace path":"Workspace asset not found" });
-      const contentType=WORK_PLAY_MIME[resolved.ext]||"application/octet-stream";
+      const resolved=resolveWorkPlayFile(runDir,work[2]);
+      const port=req.socket.localPort;
       const headers={
-        "Content-Type":contentType,
-        "Content-Length":resolved.size,
+        "Permissions-Policy":origin?"microphone=(self), camera=()":"microphone=()",
         "Cache-Control":"no-store",
         "X-Content-Type-Options":"nosniff",
         "Referrer-Policy":"no-referrer",
@@ -2844,46 +2881,25 @@ async function handleApi(req,res,url){
         "Cross-Origin-Embedder-Policy":"require-corp",
         "Cross-Origin-Resource-Policy":"same-origin",
         // On every file, because a worker script follows its own policy, not the page's.
-        "Content-Security-Policy":workPlayCsp(req,Number(row.id))
+        "Content-Security-Policy":workPlayCsp(req,id,Boolean(origin))+(origin
+          ?`; frame-ancestors http://127.0.0.1:${port} http://localhost:${port}; sandbox allow-scripts allow-same-origin allow-pointer-lock allow-downloads`:"")
       };
-      if(req.method==="HEAD"){
-        res.writeHead(200,headers);
-        return res.end();
+      if(!resolved.ok){
+        if(origin && resolved.status===404 && (!work[2]||work[2]==="index.html")){
+          const stored=playerRow(row.id);
+          if(stored?.row_gen!==row.row_gen)return sendText(res,409,"This run was deleted or replaced.");
+          const html=cleanHtmlArtifact(decodeBlobText(stored.output));
+          if(!html) return sendJson(res,409,{error:"This result has no HTML artifact to play"});
+          res.writeHead(200,{...headers,"Content-Type":WORK_PLAY_MIME[".html"],"Content-Length":Buffer.byteLength(html)});
+          return res.end(html);
+        }
+        return sendJson(res,resolved.status||404,{ error:resolved.status===403?"Blocked workspace path":"Workspace asset not found" });
       }
+      headers["Content-Type"]=WORK_PLAY_MIME[resolved.ext]||"application/octet-stream";
+      headers["Content-Length"]=resolved.size;
       res.writeHead(200,headers);
+      if(req.method==="HEAD")return res.end();
       return fs.createReadStream(resolved.fullPath).pipe(res);
-    }
-    match=routeMatch(pathname,/^\/api\/results\/(\d+)\/play$/);
-    if(match && req.method==="GET"){
-      // Full-tab player uses a trusted wrapper plus an opaque-origin sandboxed
-      // iframe for single-file HTML builds, or serves the isolated multi-file
-      // work/ build (Godot .wasm + .pck, or pages that load local files at runtime).
-      const row=db.prepare("SELECT r.*, ri.row_gen, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r JOIN result_index ri ON ri.id=r.id LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(match[1]));
-      if(staleAsset(row)) return;
-      if(!row) return sendJson(res,404,{ error:"result not found" });
-      row.output=decodeBlobText(row.output);
-      const effectiveVersion=classifyResultVersion(row);
-      const test=getTestById(row.test_id,effectiveVersion)||ALL_TESTS_BY_ID[row.test_id];
-      if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
-      if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
-      const runDir=oneShotDir(row.id,row.benchmark_version);
-      if(effectiveVersion===V3_VERSION && hasMultiFileWorkWebApp(runDir)){
-        res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html${url.search}`, "Cache-Control":"no-store" });
-        return res.end();
-      }
-      if(!String(row.output||"").trim()) return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
-      const artifact=playableHtmlDocument(row.output,row.test_id);
-      const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,{allowDownloads:Boolean(test.allowDownloads)});
-      const body=Buffer.from(html,"utf8");
-      res.writeHead(200,{
-        "Content-Type":"text/html; charset=utf-8",
-        "Content-Length":body.length,
-        "Content-Security-Policy":ONESHOT_PLAY_WRAPPER_CSP,
-        "Cache-Control":"no-store",
-        "X-Content-Type-Options":"nosniff",
-        "Referrer-Policy":"no-referrer"
-      });
-      return res.end(body);
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)$/);
     if(match && req.method==="GET"){
@@ -3053,6 +3069,11 @@ async function handleApi(req,res,url){
 
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
+  const voiceHost=/^voice-(\d+)-(\d+)\.localhost(?::\d+)?$/i.exec(req.headers.host);
+  if(voiceHost){
+    if(!["GET","HEAD"].includes(req.method)||req.headers["service-worker"]) return sendText(res,403,"Forbidden");
+    return handleApi(req,res,url,voiceHost);
+  }
   if(url.pathname.startsWith("/api/")) return handleApi(req,res,url);
   if(req.method!=="GET" && req.method!=="HEAD") return sendText(res,405,"method not allowed");
   if(url.pathname!=="/" && url.pathname!=="/tester.html") return sendText(res,404,"404");

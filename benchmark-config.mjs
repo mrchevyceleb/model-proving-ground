@@ -26,6 +26,7 @@ export const TEST_WEIGHTS = {
   "rust-ide": 1,
   "weather-app": 1,
   "tesla-app": 1,
+  "voice-editor": 1,
   "gorilla-turtle": 1,
   "hollywood-parkour": 1,
   "banana-coffee": 1,
@@ -441,28 +442,30 @@ export const V3_TESTS = [
   },
   {
     ...tooling,
-    id: "tesla-app",
+    id: "voice-editor",
     order: 5,
-    name: "Tesla Control & Routines App",
-    shortName: "Tesla App",
-    icon: "⚡",
-    accent: "#ef4444",
-    capabilities: ["shell", "desktop"],
-    measures: "Zero-dependency desktop and phone app architecture, official Tesla Fleet API fidelity (OAuth + signed commands), custom routines engine, interactive demo mode, daily-driver UX",
-    description: "A zero-dependency computer and phone Tesla control app with full official Tesla Fleet API support, a custom routines builder, and an instant interactive demo mode.",
+    name: "Voice-Controlled Video Editor",
+    shortName: "Voice Editor",
+    icon: "◩",
+    accent: "#2dd4bf",
+    capabilities: ["shell", "microphone"],
+    allowMicrophone: true,
+    allowDownloads: true,
+    measures: "Live voice latency and accuracy, multi-track Edit, Color grading, Fusion compositing, Fairlight audio, browser video export and tactile UI craft",
+    description: "A Resolve-style browser editor that opens on a real multi-clip project. Speak a sequence of edits, fine-tune them by hand and download the finished video without a login or API key.",
     checks: yesNo(
-      "Runs cleanly on both computer and phone with zero third-party dependencies beyond the Tesla API",
-      "Implements full official Tesla Fleet API controls, OAuth token flow and virtual-key/signed command support",
-      "Lets you build, edit, trigger and manage custom Tesla routines on schedules, battery levels, temps or triggers",
-      "Includes a responsive live demo mode so every control and routine can be tested immediately without a car",
-      "Design, speed and polish genuinely beat existing third-party Tesla apps for daily use"
+      "Opens with playable sample clips and accepts drag-and-drop footage without a login or API key",
+      "Natural live mic commands change the right clip immediately, including undo, with equivalent command bar, mouse and keyboard controls",
+      "Multi-track Edit supports cutting, splitting, trimming, ripple delete, keyframes, transitions and animated captions",
+      "Color’s Lift/Gamma/Gain wheels, curves and LUTs drive live scopes (waveform and vectorscope). Fusion composites effects and Fairlight mixes tracks with EQ",
+      "Exports a playable video file in the browser with the timeline edits, grades, effects, captions and audio mix intact"
     ),
     qualityBands: craftBands(
-      "Broken, pulls in third-party dependencies, uses dead legacy endpoints, or lacks a real routine builder.",
-      "Working vehicle controls and basic automations, but stiff UI, thin Fleet API depth, or weak mobile feel.",
-      "Flagship daily-driver Tesla control and automation studio you'd immediately replace existing apps with."
+      "A static timeline, simulated mic commands or a download that cannot play.",
+      "Basic edits and export work, but speech lags, grading or mixing is shallow, or the controls feel crowded.",
+      "Spoken edits land instantly from first cut to final mix. A spacious, high-contrast layout pairs one vivid accent with rounded panels, crisp borders, soft shadows and tactile hover and press motion."
     ),
-    prompt: "make an incredible Tesla control app I can use from my computer or my phone that blows every existing Tesla app out of the water. Give me full control over everything available in the official Tesla Fleet API, plus a custom routine builder where I can create my own automations to do anything I want with my Tesla on schedules, battery levels, temps, or triggers. Build it 100% in code with zero third-party dependencies except the Tesla API itself, and include a full interactive demo mode so I can test every control and routine immediately before connecting my real car."
+    prompt: `Make a cloud-style video editor that runs right in my browser and can do everything DaVinci Resolve does, controlled entirely by extremely low-latency voice instructions. Give me the full Resolve workflow: multi-track Edit timeline (cut, split, trim, ripple delete, keyframes, transitions, animated captions), real Color grading (Lift/Gamma/Gain wheels, curves, LUTs, live waveform and vectorscope), Fusion-style effects and compositing, Fairlight-style audio mixer and EQ, and real video export straight from the browser. Make the voice control feel instantaneous from my live mic so I can talk naturally ("cut here, delete the gap, punch in 120%, throw a warm cinema grade on this clip, drop the music 6 dB, undo that") and watch it react in real time, plus full mouse/keyboard controls and a command bar fallback. Zero logins or API keys required, and preload a real multi-clip sample project (plus drag-and-drop for my own clips) so I can start voice-editing the second it opens. Design the UI with a clean, high-contrast layout using generous whitespace, rounded corners (12px–16px), and a modern sans-serif font (e.g., Inter or Plus Jakarta Sans). Use a neutral base with one vibrant accent color for primary actions. Add tactile micro-interactions: subtle hover lifts, smooth 200ms transitions, and a slight scale-down effect on button clicks. Keep borders crisp (1px subtle opacity) and use soft, diffused shadows for depth. Impress me.`
   },
   {
     ...tooling,
@@ -599,6 +602,32 @@ export const V3_RETIRED_TESTS = [
     ),
     qualityBands: craftBands("Shapes sliding around.", "Clear story, stiff acting.", "A short you'd send to a friend."),
     prompt: "banana drama animated svg: big banana eats a small banana, meets a monkey, gets robbed, goes sad, then eats an apple."
+  },
+  {
+    ...tooling,
+    id: "tesla-app",
+    retired: true,
+    order: 5,
+    name: "Tesla Control & Routines App",
+    shortName: "Tesla App",
+    icon: "⚡",
+    accent: "#ef4444",
+    capabilities: ["shell", "desktop"],
+    measures: "Zero-dependency desktop and phone app architecture, official Tesla Fleet API fidelity (OAuth + signed commands), custom routines engine, interactive demo mode, daily-driver UX",
+    description: "A zero-dependency computer and phone Tesla control app with full official Tesla Fleet API support, a custom routines builder, and an instant interactive demo mode.",
+    checks: yesNo(
+      "Runs cleanly on both computer and phone with zero third-party dependencies beyond the Tesla API",
+      "Implements full official Tesla Fleet API controls, OAuth token flow and virtual-key/signed command support",
+      "Lets you build, edit, trigger and manage custom Tesla routines on schedules, battery levels, temps or triggers",
+      "Includes a responsive live demo mode so every control and routine can be tested immediately without a car",
+      "Design, speed and polish genuinely beat existing third-party Tesla apps for daily use"
+    ),
+    qualityBands: craftBands(
+      "Broken, pulls in third-party dependencies, uses dead legacy endpoints, or lacks a real routine builder.",
+      "Working vehicle controls and basic automations, but stiff UI, thin Fleet API depth, or weak mobile feel.",
+      "Flagship daily-driver Tesla control and automation studio you'd immediately replace existing apps with."
+    ),
+    prompt: "make an incredible Tesla control app I can use from my computer or my phone that blows every existing Tesla app out of the water. Give me full control over everything available in the official Tesla Fleet API, plus a custom routine builder where I can create my own automations to do anything I want with my Tesla on schedules, battery levels, temps, or triggers. Build it 100% in code with zero third-party dependencies except the Tesla API itself, and include a full interactive demo mode so I can test every control and routine immediately before connecting my real car."
   },
   {
     ...tooling,
