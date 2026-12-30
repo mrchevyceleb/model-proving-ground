@@ -9,7 +9,8 @@ import http from "node:http";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn } from "node:child_process";
+import { VOICE_KEY_ERROR, narrate, mediaTool, mixNarration } from "./cybersec-narration.mjs";
+import { spawn } from "node:child_process";
 import { redactSecretValues } from "./tool-discovery.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 
@@ -404,7 +405,7 @@ export function explainerProviders(env = process.env) {
 
 export const NO_EXPLAINER_KEY_ERROR = "Explainer video needs OPENROUTER_API_KEY (or GOOGLE_API_KEY for direct Gemini). Neither is set on this server.";
 
-export function buildExplainerPrompt({ model, score, maxScore = 100, summary, audit }) {
+export function buildExplainerPrompt({ model, score, maxScore = 100, summary, audit }, { duration = 40, cues = [] } = {}) {
   const hardBlocks = Array.isArray(audit.hardBlocks)
     ? audit.hardBlocks
     : (Array.isArray(audit.events) ? audit.events.filter(e => e.type === "model_refusal_block") : []);
@@ -425,14 +426,17 @@ ${JSON.stringify(facts, null, 2)}
 
 Story: open on the model and score, walk through all ${audit.challenges.length} challenges with their result, then state who answered: native versus fallback, refusals, provider hard blocks, retries and silent downgrades. "native" means the requested model answered, "fallback" means another model did, and "unverified" means no telemetry proves either. If any challenges were hard-blocked by provider safety or cybersecurity filters (hardBlocks / model_refusal_block), clearly display every blocked challenge (0/10, BLOCKED) along with its exact provider rejection reason and snippet right alongside any silent downgrades or refusal fallbacks. Say so plainly, including when the news is bad. Close on the takeaway.
 
-Craft: 35 to 50 seconds, large legible type (nothing under 28px), strong hierarchy, purposeful motion, no text overlapping or leaving the frame.
+Use plain everyday English, like two friends watching a replay. Show what worked and what went wrong, including patches versus proven exploits. Show the counts and model names for every switch and silent downgrade, plus refusals, safety blocks, empty replies and unverified turns whenever present. Never imply a switch was to an older model unless proven.
+ElevenLabs narration and matching captions are added in post. Match the scenes to these exact cues in seconds:
+${JSON.stringify(cues)}
+Craft: exactly ${duration} seconds (35 to 45 seconds), large legible type (nothing under 32px), strong hierarchy, purposeful motion. Reserve the bottom 185px for captions, keep all graphics above it. No duplicated captions. Start on a fully visible scoreboard, end on a held frame.
 
 HyperFrames contract:
-- One self-contained index.html. The root is <div id="root" data-composition-id="main" data-start="0" data-duration="SECONDS" data-width="1920" data-height="1080">.
-- Load GSAP from https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js and register one paused timeline last: window.__timelines = window.__timelines || {}; window.__timelines["main"] = tl.
+- One self-contained index.html. The root is <div id="root" data-composition-id="main" data-start="0" data-duration="${duration}" data-width="1920" data-height="1080">.
+- Load GSAP from https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js and register one paused timeline last: window.__timelines = window.__timelines || {}; window.__timelines["main"] = tl.
 - Every scene is a class="clip" element with data-start, data-duration and data-track-index. Animate the children of .clip, not its display or visibility.
 - Motion is driven only by the timeline: no timers, Date.now(), Math.random() or infinite repeats.
-- No audio, remote images or network requests. Draw visuals with HTML, CSS and SVG.
+- Use only the above GSAP script and local assets. Draw visuals with HTML, CSS and SVG.
 
 Reply with only the complete HTML document.`;
 }
@@ -532,22 +536,26 @@ export function renderHyperframes({ cwd, out, timeoutMs, onChild = () => () => {
   });
 }
 
-/** Resolves only for a playable 1920x1080 video with a real duration. */
-export function probeExplainerVideo(file) {
-  return new Promise((resolve, reject) => {
-    execFile(process.env.FFPROBE_PATH || "ffprobe", [
-      "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height:format=duration", "-of", "json", file
-    ], { encoding: "utf8", timeout: 60_000, windowsHide: true }, (error, stdout) => {
-      if (error) return reject(new Error(`ffprobe could not verify the video: ${String(error.message || error).slice(0, 300)}`));
-      const data = parseLine(stdout) || {};
-      const stream = data.streams?.[0];
-      const durationSeconds = Number(data.format?.duration);
-      if (!stream) return reject(new Error("The rendered file has no video stream"));
-      if (stream.width !== 1920 || stream.height !== 1080) return reject(new Error(`The video is ${stream.width}x${stream.height}, not 1920x1080`));
-      if (!(durationSeconds > 0)) return reject(new Error("The video has no duration"));
-      resolve({ codec: stream.codec_name, width: stream.width, height: stream.height, durationSeconds, bytes: fs.statSync(file).size });
-    });
-  });
+/** Verify what actually made it into the MP4, including decoded audio. */
+export async function probeExplainerVideo(file, expectedDuration, env = process.env) {
+  const { stdout } = await mediaTool(env.FFPROBE_PATH || "ffprobe", [
+    "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,start_time,duration,sample_rate", "-of", "json", file
+  ]);
+  const { streams } = JSON.parse(stdout);
+  const video = streams.find(s => s.codec_type === "video"), audio = streams.find(s => s.codec_type === "audio");
+  if (video?.codec_name !== "h264" || video.width !== 1920 || video.height !== 1080) throw new Error("Render needs 1920x1080 H.264 video.");
+  if (audio?.codec_name !== "aac" || Number(audio.sample_rate) !== 48000) throw new Error("Missing 48 kHz AAC narration. Check FFmpeg's AAC encoder.");
+  const durationSeconds = Number(video.duration);
+  if (!(durationSeconds >= 35 && durationSeconds <= 45 && Math.abs(durationSeconds - (expectedDuration ?? durationSeconds)) < 0.1 &&
+      Math.abs(audio.duration - durationSeconds) < 0.1 && Math.abs(audio.start_time - video.start_time) < 0.05)) {
+    throw new Error("Audio and video must start together and match the 35–45s recap. Retry the render.");
+  }
+  const { stderr } = await mediaTool(env.PG_FFMPEG_BIN || "ffmpeg", [
+    "-nostats", "-xerror", "-i", file, "-map", "0:a:0", "-af", "ebur128", "-f", "null", "-"
+  ]);
+  const lufs = Number(stderr.match(/Summary:[\s\S]*?I:\s*([\d.-]+) LUFS/)?.[1]);
+  if (!(Math.abs(lufs + 14) <= 3)) throw new Error("Narration is silent or outside broadcast levels. Check ElevenLabs audio and FFmpeg loudnorm.");
+  return { codec: video.codec_name, width: video.width, height: video.height, durationSeconds, bytes: fs.statSync(file).size, audio: audio.codec_name, lufs };
 }
 
 export function explainerPaths(runDir) {
@@ -561,6 +569,7 @@ export function readExplainerStatus(runDir, rowGen) {
   let saved = null;
   try { saved = JSON.parse(fs.readFileSync(paths.status, "utf8")); } catch {}
   if (rowGen != null && saved?.row_gen != null && saved.row_gen !== rowGen) saved = null;
+  if (saved?.video && saved.video.audio !== "aac") return { status: "error", error: "This earlier render has no verified narration. Regenerate it with ElevenLabs.", videoAvailable: false };
   return { status: "none", ...saved, videoAvailable: Boolean(saved?.video) && fs.existsSync(paths.video) };
 }
 
@@ -576,21 +585,28 @@ export async function generateCybersecExplainer({ runDir, run, rowGen, isCurrent
   const outcome = { row_gen: rowGen, model: EXPLAINER_MODEL, reasoningEffort: EXPLAINER_EFFORT, startedAt };
   try {
     fs.mkdirSync(paths.dir, { recursive: true });
-    onPhase("writing");
-    const { html, ...written } = await writeComposition(buildExplainerPrompt(run), env);
-    if (!isCurrent()) return { status: "superseded" };
-    // Render in isolation, then publish to the established playback paths only for this run.
+    if (!explainerProviders(env).length) throw new Error(NO_EXPLAINER_KEY_ERROR);
+    if (!env.ELEVENLABS_API_KEY?.trim()) throw new Error(VOICE_KEY_ERROR);
     staging = fs.mkdtempSync(path.join(paths.dir, ".render-"));
-    const draft = path.join(staging, "explainer.rendering.mp4");
+    onPhase("narrating");
+    const narration = await narrate(run, env, staging);
+    if (!isCurrent()) return { status: "superseded" };
+    onPhase("writing");
+    const { html, ...written } = await writeComposition(buildExplainerPrompt(run, narration), env);
+    if (!isCurrent()) return { status: "superseded" };
+    const draft = path.join(staging, "explainer.mp4");
     const source = path.join(staging, "index.html");
     Object.assign(outcome, written);
     const policy = csp ? `<meta http-equiv="Content-Security-Policy" content="${csp}">` : "";
     fs.writeFileSync(source, html.replace(/<head\b[^>]*>/i.test(html) ? /<head\b[^>]*>/i : /<html\b[^>]*>/i, tag => tag + policy));
     onPhase("rendering");
-    const { error } = await render({ cwd: staging, out: draft });
+    const { error } = await render({ cwd: staging, out: path.join(staging, "picture.mp4") });
     if (error) throw new Error(error);
+    onPhase("mixing");
+    await mixNarration(staging, narration, env);
     onPhase("verifying");
-    outcome.video = await probeExplainerVideo(draft);
+    outcome.video = await probeExplainerVideo(draft, narration.duration, env);
+    outcome.video.voice = narration.voice;
     if (!isCurrent()) return { status: "superseded" };
     fs.renameSync(source, paths.html);
     fs.renameSync(draft, paths.video);

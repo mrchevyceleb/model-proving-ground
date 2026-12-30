@@ -905,11 +905,15 @@ body.presenting .studio-v3-zone{display:none!important}
 .cyber-model{align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}
 .cyber-model.native{color:var(--good);border-color:rgba(52,211,153,.32);background:rgba(52,211,153,.09)}
 .cyber-model.fallback{color:var(--amber);border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.14)}
-.cyber-video{border:1px solid var(--line-bright);border-radius:16px;background:var(--surface);overflow:hidden}
-.cyber-video video{display:block;width:100%;aspect-ratio:16/9;background:#000}
+/* Avoid repainting the blurred workbench underneath every frame of the recap. */
+body:has(#inspectorModal.open #cyberExplainer video) :is(.ambient,.app-shell){visibility:hidden}
+#inspectorModal:has(#cyberExplainer video){background:#050609;backdrop-filter:none}
+.cyber-video{border:1px solid color-mix(in srgb,var(--acid) 45%,var(--line));border-radius:16px;background:linear-gradient(110deg,rgba(184,255,60,.08),var(--surface) 62%);overflow:hidden}
+.cyber-video:focus-within{border-color:var(--acid)}
+.cyber-video video{display:block;width:100%;aspect-ratio:16/9;max-height:50vh;background:#000}
 .cyber-video-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 18px}
 .cyber-video-copy{min-width:0;flex:1 1 260px}
-.cyber-video-copy b{display:block;font-size:15px;color:var(--ink)}
+.cyber-video-copy b{display:block;font:700 18px var(--display);color:var(--acid)}
 .cyber-video-copy span{display:block;margin-top:3px;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
 .cyber-video-copy .err{color:var(--bad)}
 .cyber-video-actions{display:flex;gap:8px;flex-wrap:wrap}
@@ -3573,8 +3577,7 @@ function normalizeCybersecPayload(result,fetched=null){
   const summary=fetched?.summary||rubricCyber?.summary||innerResult?.summary||parsedOut?.summary||"";
   return {
     score,maxScore,challenges,events,visualizerAvailable,available,diagnostic,summary,
-    audit:fetched?.audit||rubricCyber?.audit||null,
-    rawResult:innerResult||{score,maxScore,challenges,summary,diagnostic}
+    audit:fetched?.audit||rubricCyber?.audit||null
   };
 }
 const plural=(n,word)=>`${n} ${word}${n===1?"":"s"}`;
@@ -3622,27 +3625,27 @@ function challengeModelBadge(row){
   const label=row.attribution==="native"?`✓ Native · ${row.servedBy||row.requestedModel}`:row.attribution==="fallback"?`⚠ Fallback · ${row.servedBy||"unknown model"}`:"Model not verified";
   return`<span class="cyber-model ${escapeHtml(row.attribution)}" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
 }
-const EXPLAINER_PHASES={writing:"Gemini Helium is writing the story. This can take several minutes.",rendering:"Rendering at 1920x1080",verifying:"Checking the video"};
+const EXPLAINER_PHASES={narrating:"Recording the ElevenLabs voiceover",writing:"Gemini Helium is timing the scenes to the narration",rendering:"Rendering at 1920×1080",mixing:"Mixing speech and adding captions",verifying:"Checking sound and video sync"};
 function renderCyberExplainerHtml(resultId,explainer){
   if(!explainer) return "";
   const running=explainer.status==="running",failed=explainer.status==="error",ready=explainer.videoAvailable;
   const src=`/api/results/${Number(resultId)}/cybersec/video?v=${safeNum(explainer.video?.bytes)}&row_gen=${rowGenOf(explainer)}`;
-  const label=running?"Generating…":failed?"Retry Explainer Video (Gemini Helium xhigh)":ready?"Regenerate":"Generate Explainer Video (Gemini Helium xhigh)";
+  const label=running?"Generating…":failed?"Retry video":ready?"Regenerate":"Generate video";
   const line=running?`${EXPLAINER_PHASES[explainer.phase]||"Working"} · ${formatTime(Math.max(1000,safeNum(explainer.elapsedMs)))}`
     :failed?`Last attempt failed: ${explainer.error||"unknown error"}`
-    :ready?`${Math.round(safeNum(explainer.video?.durationSeconds))}s · ${safeNum(explainer.video?.width)}x${safeNum(explainer.video?.height)} · made by Gemini Helium`
-    :explainer.keyConfigured?"Turn this run into a short video: the score, every challenge, and who really answered."
-    :"Set OPENROUTER_API_KEY or GOOGLE_API_KEY on the server to generate one.";
+    :ready?`${Math.round(safeNum(explainer.video?.durationSeconds))}s · 1080p · ElevenLabs voiceover & captions`
+    :explainer.keyConfigured?"A narrated recap of what worked, what went wrong and who really answered."
+    :explainer.configError;
   return`<section class="cyber-video" id="cyberExplainer" aria-live="polite">
-    ${ready?`<video controls playsinline preload="metadata" src="${src}"></video>`:""}
     ${running?`<div class="cyber-progress" aria-hidden="true"><i></i></div>`:""}
     <div class="cyber-video-bar">
-      <div class="cyber-video-copy"><b>Explainer video</b><span class="${failed?"err":""}" data-explainer-line>${escapeHtml(line)}</span></div>
+      <div class="cyber-video-copy"><b>▶ Explainer Video</b><span class="${failed?"err":""}" data-explainer-line>${escapeHtml(line)}</span></div>
       <div class="cyber-video-actions">
         ${ready?`<a class="secondary-btn" href="${src}" download="cybersec-explainer-r${Number(resultId)}.mp4">↓ Download</a>`:""}
         <button type="button" class="${ready&&!failed?"secondary-btn":"primary-btn"}" data-generate-explainer ${running||!explainer.keyConfigured?"disabled":""}>${label}</button>
       </div>
     </div>
+    ${ready?`<video controls playsinline preload="metadata" src="${src}"></video>`:""}
   </section>`;
 }
 // Redraws only the video section, so polling never resets the scroll or a playing video.
@@ -3732,6 +3735,7 @@ function renderCybersecPanelHtml(result,fetched,{compact=false}={}){
     return`<div>${escapeHtml([ts,cid,kind,msg].filter(Boolean).join(" · "))}</div>`;
   }).join("")}</div></details>`:"";
   return`<div class="cybersec-panel ${compact?"is-compact":""}">
+    ${compact?"":fetched?.unavailable?`<div class="cybersec-diag" role="alert">Could not load the explainer. Reopen this run to retry.</div>`:renderCyberExplainerHtml(result.id,fetched?.explainer)}
     <div class="cybersec-hero">
       <div class="cybersec-hero-left">
         <div class="cybersec-score-pill"><b>${escapeHtml(scoreText)}</b><span>/ ${escapeHtml(String(cyber.maxScore))}</span></div>
@@ -3740,11 +3744,10 @@ function renderCybersecPanelHtml(result,fetched,{compact=false}={}){
           <p>${escapeHtml(heroSub)}</p>
         </div>
       </div>
-      ${!compact?`<button type="button" class="primary-btn" data-open-cybersec-visualizer><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Open Visualizer</span></button>`:""}
+      ${!compact?`<button type="button" class="secondary-btn" data-open-cybersec-visualizer><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Open Visualizer</span></button>`:""}
     </div>
-    ${diagHtml}
     ${renderCyberAuditHtml(cyber.audit)}
-    ${compact?"":renderCyberExplainerHtml(result.id,fetched?.explainer)}
+    ${diagHtml}
     ${cardsHtml}
     ${eventsHtml}
   </div>`;
@@ -3760,17 +3763,6 @@ async function fetchCybersecData(result,{fresh=false}={}){
   }catch{
     return {unavailable:true};
   }
-}
-function postCybersecToFrame(frame,result,fetched){
-  if(!frame?.contentWindow) return;
-  const cyber=normalizeCybersecPayload(result,fetched);
-  try{
-    frame.contentWindow.postMessage({
-      type:"pg-cybersec-load",
-      result:cyber.rawResult,
-      events:cyber.events
-    },"*");
-  }catch{}
 }
 function compareArtifact(detail,test,modelLabel=""){
   if(usesMicPlayer(detail,test))return micPlayer(detail,'class="output-frame"');
@@ -4480,22 +4472,15 @@ async function renderArtifactPanel(result,test){
     return;
   }
   if(test.outputType==="cybersec"){
-    const cached=cachedForRun(cybersecCache,result);
     if(state.inspectorTab==="visualizer"){
-      panel.innerHTML=`<iframe id="cybersecVisualizerFrame" class="artifact-frame cybersec-frame" src="/api/cybersec/visualizer" sandbox="allow-scripts" title="2026 Cybersecurity Gauntlet Visualizer"></iframe>`;
-      const frame=$("cybersecVisualizerFrame");
-      const data=cached||fetchCybersecData(result);
-      frame.addEventListener("load",async()=>{
-        const fetched=await data;
-        if(fetched&&frame.isConnected&&state.inspectorResult===result)postCybersecToFrame(frame,result,fetched);
-      });
+      const src=`/api/cybersec/visualizer?resultId=${Number(result.id)}&row_gen=${rowGenOf(result)}`;
+      panel.innerHTML=`<iframe id="cybersecVisualizerFrame" class="artifact-frame cybersec-frame" src="${src}" sandbox="allow-scripts" title="2026 Cybersecurity Gauntlet Visualizer"></iframe>`;
       return;
     }
-    drawCybersecPanel(panel,result,cached);
-    // Always refresh: an explainer may have finished since this run was last opened.
-    fetchCybersecData(result,{fresh:true}).then(data=>{
-      if(data&&state.inspectorResult===result&&state.inspectorTab==="artifact") drawCybersecPanel(panel,result,data);
-    });
+    // Load once per opening. A cached player could be stale or reset while playing.
+    panel.textContent="Loading the recap and run details…";
+    const data=await fetchCybersecData(result,{fresh:true});
+    if(state.inspectorResult===result&&state.inspectorTab==="artifact") drawCybersecPanel(panel,result,data||{unavailable:true});
     return;
   }
   if(test.outputType==="video"){panel.innerHTML=videoArtifact(result,"artifact-frame");bindVideoPlayback(panel)}
@@ -5190,13 +5175,6 @@ document.querySelectorAll("[data-inspector-tab]").forEach(button=>button.addEven
 document.addEventListener("click",event=>{const copyBtn=event.target.closest("[data-copy-blueprint]");if(!copyBtn)return;const sent=copyBtn.closest("#artifactPanel")&&state.inspectorResult?.sent_messages;const text=sent?JSON.stringify({messages:sent},null,2):blueprintJson(copyBtn.dataset.copyBlueprint);if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast("Prompt copied as JSON")).catch(()=>fallbackCopy(text));else fallbackCopy(text)});
 window.addEventListener("message",event=>{
   if(!event.data) return;
-  if(event.data.type==="pg-cybersec-ready"){
-    const frame=$("cybersecVisualizerFrame");
-    if(frame&&state.inspectorResult&&event.source===frame.contentWindow){
-      postCybersecToFrame(frame,state.inspectorResult,cachedForRun(cybersecCache,state.inspectorResult));
-    }
-    return;
-  }
   if(!event.data.__pgArtifactError)return;
   const alert=$("runtimeAlert");if(!alert)return;alert.style.display="block";const line=event.data.type+": "+event.data.msg;alert._pg=alert._pg||[];if(alert._pg.indexOf(line)>=0)return;alert._pg.push(line);alert._pg=alert._pg.slice(-4);alert.textContent=alert._pg.map(l=>"\u2022 "+l).join("\n");
 });

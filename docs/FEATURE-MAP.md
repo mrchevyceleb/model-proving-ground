@@ -15,6 +15,7 @@ Plain-English map of the local AI model benchmark studio, its test harnesses, st
 | --- | --- | --- |
 | Local studio HTTP & SQLite server | [server.mjs](../server.mjs) | Serves the studio UI, manages SQLite run storage, routes benchmark executions, and exposes export/import and sync endpoints. |
 | Benchmark UI & leaderboard studio | [tester.html](../tester.html) | Browser UI for running fixed V2 tests, inspecting outputs, tagging runs, exporting/importing bundles, and reviewing trailer/result cards. |
+| V3 Cybersec inspector | [Viewer](../cybersec-adapter.mjs), [audit and render](../cybersec-explainer.mjs), [speech and captions](../cybersec-narration.mjs) | Artifact leads with the narrated video. Visualizer replays the selected result and saved timeline. |
 | Fixed battery definitions | [benchmark-config.mjs](../benchmark-config.mjs), [fixtures/](../fixtures/) | Defines the V2 test battery prompts, metadata, and fixture assets. |
 | Multi-provider execution & one-shot harness | [agent-runner.mjs](../agent-runner.mjs), [oneshot-cli.mjs](../oneshot-cli.mjs), [oneshot-bundle.mjs](../oneshot-bundle.mjs), [oneshot-routing.mjs](../oneshot-routing.mjs), [oneshot-pi-jail.ts](../oneshot-pi-jail.ts) | Runs provider calls, enforces sandbox isolation for agentic tasks, bundles outputs, and records deterministic metadata. |
 | Optional Supabase sync | [supabase-sync.mjs](../supabase-sync.mjs), [supabase/](../supabase/) | Incremental keyset pull and dirty-only push to optional shared Supabase storage; leaves local SQLite standalone when unconfigured. |

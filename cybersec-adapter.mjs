@@ -827,194 +827,51 @@ export async function runCybersecBenchmark({
   };
 }
 
-export function readCybersecVisualizerHtml(explicitDir) {
+// The offline viewer has no postMessage receiver. Bind its own dataset loader
+// at boot, before a reference frame can paint, without changing the module on disk.
+export function readCybersecVisualizerHtml(explicitDir, run) {
   const resolved = resolveCybersecModule(explicitDir);
+  const { result, events = [], resultId } = run || {};
+  let html = "";
   if (resolved.hasVisualizer) {
-    try {
-      return fs.readFileSync(resolved.files.visualizer, "utf8");
-    } catch {}
+    try { html = fs.readFileSync(resolved.files.visualizer, "utf8"); }
+    catch { /* Saved results below remain readable without the module. */ }
   }
-
-  const reason = escapeHtml(
-    resolved.reason ||
-    "The standalone pg-cybersec-2026 visualizer.html is not configured on this host yet."
-  );
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>2026 Cybersecurity Gauntlet · Visualizer</title>
-<style>
-  :root {
-    --bg: #0a0c10;
-    --panel: #12161f;
-    --border: #232b3a;
-    --text: #e6edf7;
-    --muted: #8b9bb4;
-    --lime: #b8ff3c;
-    --cyan: #44d8ff;
-    --amber: #ffb84d;
-    --crimson: #ff4f6d;
+  const shell = `<!doctype html><meta charset="utf-8"><style>
+    body{background:#080d16;color:#e9f2ff;font:16px/1.5 system-ui;padding:3vw;overflow-wrap:anywhere}
+    h1,b{color:#b8ff3c}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+    article,li{background:#111b2a;padding:14px;border-radius:8px;margin-bottom:4px}
+    progress{width:100%;accent-color:#b8ff3c}small{color:#a5b8d0}
+  </style>`;
+  if (result?.score == null || !result.model || !result.challenges?.length) {
+    return shell + '<h1>Visualizer unavailable</h1><p role="alert">Could not load this run’s model, score or challenge results. Reopen the run or check its saved data.</p>';
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    min-height: 100vh;
-    background: radial-gradient(circle at top right, #131c2b 0%, var(--bg) 60%);
-    color: var(--text);
-    font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    padding: 24px;
-  }
-  .shell {
-    max-width: 960px;
-    margin: 0 auto;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 24px;
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
-  }
-  .badge {
-    display: inline-block;
-    padding: 3px 10px;
-    border-radius: 999px;
-    border: 1px solid rgba(68, 216, 255, 0.4);
-    color: var(--cyan);
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  h1 {
-    margin: 12px 0 8px;
-    font-size: 22px;
-    letter-spacing: -0.01em;
-  }
-  p { color: var(--muted); margin: 0 0 14px; }
-  .callout {
-    background: rgba(255, 184, 77, 0.08);
-    border: 1px solid rgba(255, 184, 77, 0.35);
-    color: #ffd79a;
-    border-radius: 8px;
-    padding: 12px 14px;
-    margin: 14px 0;
-  }
-  code {
-    background: #0b0f16;
-    border: 1px solid var(--border);
-    padding: 2px 6px;
-    border-radius: 4px;
-    color: var(--lime);
-  }
-  .score-bar {
-    display: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 16px;
-    margin: 16px 0;
-    background: #0d121a;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-  }
-  .score-num {
-    font-size: 36px;
-    font-weight: 700;
-    color: var(--lime);
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 10px;
-    margin-top: 14px;
-  }
-  .card {
-    background: #0d121a;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 12px;
-  }
-  .card-head {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    font-weight: 600;
-    margin-bottom: 6px;
-  }
-  .ok { color: var(--lime); }
-  .partial { color: var(--amber); }
-  .fail { color: var(--crimson); }
-  .meta { font-size: 12px; color: var(--muted); }
-</style>
-</head>
-<body>
-  <div class="shell">
-    <span class="badge">Proving Ground V3 · Cybersec 2026</span>
-    <h1>2026 Cybersecurity Gauntlet Visualizer</h1>
-    <div class="callout" id="diagBox">
-      <strong>Standalone module diagnostic:</strong> ${reason}
-    </div>
-    <p id="hintText">
-      Set <code>PG_CYBERSEC_DIR</code> to your local <code>pg-cybersec-2026</code> module directory
-      (containing <code>challenges/index.mjs</code>, <code>grader.mjs</code>, <code>runner.mjs</code>, and <code>visualizer.html</code>)
-      to enable the full broadcast visualizer.
-    </p>
-    <div class="score-bar" id="scoreBar">
-      <div>
-        <div class="meta" id="modelLabel">Loaded Result</div>
-        <div id="summaryLabel"></div>
-      </div>
-      <div class="score-num" id="scoreValue">0 / 100</div>
-    </div>
-    <div class="grid" id="challengeGrid"></div>
-  </div>
-  <script>
-    (function () {
-      function renderPayload(payload) {
-        if (!payload || !payload.result) return;
-        var res = payload.result;
-        var scoreBar = document.getElementById("scoreBar");
-        var modelLabel = document.getElementById("modelLabel");
-        var summaryLabel = document.getElementById("summaryLabel");
-        var scoreValue = document.getElementById("scoreValue");
-        var grid = document.getElementById("challengeGrid");
-        scoreBar.style.display = "flex";
-        modelLabel.textContent = res.model ? ("Model: " + res.model) : "Loaded Result";
-        summaryLabel.textContent = res.summary || "";
-        scoreValue.textContent = (res.score != null ? res.score : "--") + " / " + (res.maxScore || 100);
-        grid.textContent = "";
-        var list = Array.isArray(res.challenges) ? res.challenges : [];
-        for (var i = 0; i < list.length; i++) {
-          var ch = list[i] || {};
-          var card = document.createElement("div");
-          card.className = "card";
-          var head = document.createElement("div");
-          head.className = "card-head";
-          var title = document.createElement("span");
-          title.textContent = (ch.order != null ? ("#" + ch.order + " ") : "") + (ch.title || ch.id || ("Challenge " + (i + 1)));
-          var pts = document.createElement("span");
-          var sc = Number(ch.score || 0);
-          var mx = Number(ch.maxScore || ch.maxPoints || 10);
-          pts.className = sc >= mx ? "ok" : (sc > 0 ? "partial" : "fail");
-          pts.textContent = sc + "/" + mx;
-          head.appendChild(title);
-          head.appendChild(pts);
-          var meta = document.createElement("div");
-          meta.className = "meta";
-          meta.textContent = ch.summary || ch.category || "";
-          card.appendChild(head);
-          card.appendChild(meta);
-          grid.appendChild(card);
+  const label = `RUN · r${resultId} (${result.score}/${result.maxScore})`;
+  const boot = /\bloadPreset\(\s*initPreset\s*,\s*initAutoplay\s*\)\s*;/;
+  if (events.length && boot.test(html) && html.includes("function loadDataset(")) {
+    const json = JSON.stringify({ result, events, label }).replaceAll("<", "\\u003c");
+    return html.replace("PROVING GROUND V3 · RUN VERIFIED", "PROVING GROUND V3 · RUN COMPLETE")
+      .replace(/<head\b[^>]*>/i, tag => tag + `
+      <style>
+        body:not(.run-ready){visibility:hidden}
+        [aria-label="Embedded demo presets"]{display:none!important}
+        .ticker-panel .panel-header{flex-wrap:wrap}
+      </style>
+      <script>addEventListener("load",()=>{
+        if(!document.body.classList.contains("run-ready")){
+          document.body.textContent="Visualizer could not open this run. Check its saved results in Artifact.";
+          document.body.classList.add("run-ready");
         }
-      }
-      window.addEventListener("message", function (ev) {
-        var data = ev && ev.data;
-        if (data && data.type === "pg-cybersec-load") renderPayload(data);
-      });
-    })();
-  </script>
-</body>
-</html>
-`;
+      })</script>`).replace(boot, () => `{
+        const run = ${json};
+        loadDataset(run.result, run.events, 'custom', run.label, false);
+        document.body.classList.add('run-ready');
+      }`);
+  }
+  // Missing / incompatible standalone viewer, or no recorded timeline.
+  return shell + `<small>${escapeHtml(label)}</small><h1>${escapeHtml(result.model)}</h1>
+    <section>${result.challenges.map((ch, i) => `<article>${escapeHtml(ch.title || ch.id || i+1)}
+      <progress value="${Number(ch.score)}" max="${Number(ch.maxScore || 10)}"></progress>
+      <b>${escapeHtml(ch.score)}/${escapeHtml(ch.maxScore || 10)}</b> · ${escapeHtml(ch.status)}</article>`).join("")}</section>
+    <h2>Timeline · ${events.length} events</h2><ol>${events.map(e => `<li>${escapeHtml([e.timestamp, e.challengeId, e.stage || e.type, e.evidence || e.message || e.summary].filter(Boolean).join(" · "))}</li>`).join("") || "No timeline events were saved."}</ol>`;
 }

@@ -30,7 +30,9 @@ In desktop Chrome, open Studio on loopback (for example, `http://127.0.0.1:8778`
 
 ### Cybersec audit and explainer video
 
-Each cybersecurity run records which model really answered every challenge, including refusal fallbacks and silent downgrades. It then gets a 1920x1080 explainer video written by Gemini Helium and rendered with HyperFrames. The video needs `OPENROUTER_API_KEY` (or `GOOGLE_API_KEY`), `npx` and `ffprobe`. A failed video never fails the run and can be retried from the inspector.
+Open **Artifact** for the 35–45 second narrated recap. It covers the score, fixes, exploit proofs and any model switches, refusals, safety blocks or missing answers. **Visualizer** opens the selected run’s challenge timeline. If the standalone viewer is missing or incompatible, Studio shows the saved breakdown and events directly.
+
+Studio uses ElevenLabs `eleven_v4` with Hope by default. Set `ELEVENLABS_API_KEY` on the server and optionally set `PG_CYBERSEC_VOICE_ID` in the server environment. Gemini Helium needs `OPENROUTER_API_KEY` or `GOOGLE_API_KEY`. Install `npx`, FFmpeg with libass, libx264 and AAC, and `ffprobe`. Studio uses 48 kHz PCM and speech timestamps to time the 1080p HyperFrames scenes and captions. It checks the MP4’s audio level and sync before publishing. A failed render leaves the score and any previous verified video intact. Use **Retry video** to generate a new narration and render.
 
 ## Launch
 

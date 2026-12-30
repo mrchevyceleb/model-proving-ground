@@ -113,6 +113,9 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
   const base = `http://127.0.0.1:${local.address().port}`;
   const preload = path.join(dir, "hold-read.cjs");
   fs.writeFileSync(preload, `
+    const originalFetch = fetch;
+    global.fetch = (url, opts) => String(url).startsWith("https://api.elevenlabs.io/")
+      ? originalFetch("${base}/voice", {method:"POST", body:opts.body}) : originalFetch(url, opts);
     const fs = require("node:fs"), original = fs.promises.readFile;
     fs.promises.readFile = async function(file, ...args) {
       const data = await original(file, ...args);
@@ -125,7 +128,7 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
   `);
   const srv = await startServer(file, {
     NODE_OPTIONS: `--require="${preload}"`, PG_ONESHOT_DIR: dir,
-    GOOGLE_API_KEY: "local-test", GOOGLE_API_BASE: base, OPENROUTER_API_KEY: "",
+    ELEVENLABS_API_KEY: "voice-test", GOOGLE_API_KEY: "local-test", GOOGLE_API_BASE: base, OPENROUTER_API_KEY: "",
   });
   const db = new DatabaseSync(file);
   try {
@@ -133,7 +136,7 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
       db.exec("DELETE FROM results WHERE id=7");
       db.prepare(`INSERT INTO results(id,model,test_id,type,status,benchmark_version,created,rubric_json)
         VALUES(7,?,'cybersec-2026','cybersec','complete','v3.0',123,?)`)
-        .run(model, JSON.stringify({ cybersec: { audit: { challenges } } }));
+        .run(model, JSON.stringify({ cybersec: { score: 24, challenges, audit: { challenges, totals: {} } } }));
       return db.prepare("SELECT row_gen FROM result_index WHERE id=7").get().row_gen;
     };
     const url = "/api/results/7/cybersec";
@@ -143,10 +146,10 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
     const first = replace("obsolete-run", [{ id: "one" }]);
     const legacy = path.join(dir, "r7", "explainer");
     fs.mkdirSync(legacy);
-    fs.writeFileSync(path.join(legacy, "status.json"), '{"status":"ready","video":{"bytes":3}}');
+    fs.writeFileSync(path.join(legacy, "status.json"), '{"status":"ready","video":{"bytes":3,"audio":"aac"}}');
     fs.writeFileSync(path.join(legacy, "explainer.mp4"), "mp4");
     assert.equal((await srv.req(url + "/video?row_gen=" + first)).text, "mp4");
-    fs.writeFileSync(path.join(legacy, "status.json"), JSON.stringify({ status: "ready", video: { bytes: 3 }, row_gen: first }));
+    fs.writeFileSync(path.join(legacy, "status.json"), JSON.stringify({ status: "ready", video: { bytes: 3, audio: "aac" }, row_gen: first }));
     const old = post();
     const held = await reading.promise;
     const generation = replace("current-run", [{ id: "two" }]);
@@ -159,7 +162,7 @@ test("M20: a replaced generation cannot join an explainer read or an active job"
     assert.equal(fresh.status, 202);
     assert.equal(fresh.json.row_gen, generation);
     const provider = await dispatched.promise;
-    assert.match(requests[0], /current-run/);
+    assert.match(requests[0], /current run/);
     held.end();
     const stale = await old;
     assert.equal(stale.status, 409);

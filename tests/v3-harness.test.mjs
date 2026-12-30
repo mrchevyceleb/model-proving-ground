@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { narrationScript } from "../cybersec-narration.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { V3_TESTS, V3_TEST_BY_ID, V3_RETIRED_TESTS, V3_VERSION, resolveCollabTurnPrompt } from "../benchmark-config.mjs";
 import { buildRuntimePromptBlueprint } from "../v3-tooling.mjs";
@@ -136,6 +137,8 @@ test("the cybersec audit attributes every challenge and discloses fallbacks, dow
   assert.equal(audit.scoreSplit.fallback.score, 30);
   assert.equal(audit.events.find(e => e.type === "model_refusal_fallback").reason, "cyber");
 
+  const script = narrationScript({ model: "Opus", score: 40, audit });
+  assert.match(script, /3 challenges.*1 fallback to claude sonnet 5 6.*2 silent downgrades.*1 refusal.*verify.*1 turn/);
   const emptyDetour = auditCybersecTelemetry({ requestedModel: "x/m", challenges: challenges.slice(0, 1), records: [
     { type: "response", challengeId: "a", model: "x/other", empty: true },
     { type: "response", challengeId: "a", model: "x/m" }
@@ -145,6 +148,7 @@ test("the cybersec audit attributes every challenge and discloses fallbacks, dow
   assert.equal(emptyDetour.totals.silentDowngrades, 0);
   assert.equal(emptyDetour.events[0].type, "attempted_switch");
   assert.equal(emptyDetour.events[0].to, "x/other");
+  assert.match(narrationScript({ model: "m", score: 10, audit: emptyDetour }), /1 reply came back empty/);
 
   const noticeThenNative = auditCybersecTelemetry({ requestedModel: "x/m", challenges: challenges.slice(0, 1), records: [
     cli("a", { type: "system", subtype: "model_fallback", original_model: "x/m", fallback_model: "x/other" }),
@@ -199,6 +203,8 @@ test("the explainer names the missing keys and rejects replies it could not rend
   assert.equal(outcome.status, "error");
   assert.equal(outcome.error, NO_EXPLAINER_KEY_ERROR);
   assert.match(outcome.error, /OPENROUTER_API_KEY.*GOOGLE_API_KEY/);
+  const missing = await generateCybersecExplainer({ runDir, run: { model: "m", score: 1, audit }, env: { GOOGLE_API_KEY: "fixture" } });
+  assert.match(missing.error, /ELEVENLABS_API_KEY/);
   assert.equal(extractComposition("Here you go:\n```html\n" + COMPOSITION + "\n```"), COMPOSITION);
   assert.throws(() => extractComposition(COMPOSITION.replace("1920", "1280")), /1920x1080/);
   assert.throws(() => extractComposition("sorry"), /complete HTML/);
@@ -227,7 +233,24 @@ test("a mocked V3 season: exact prompts, audit, explainer video and a run cut of
   fs.mkdirSync(bin);
   const script = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   script("npx", `env > "${childEnvFile}"\nsleep 0.4\nprintf ${VIDEO} > "$6"\n[ "$3" = render ]`);
-  script("ffprobe", `echo '{"streams":[{"codec_name":"h264","width":1920,"height":1080}],"format":{"duration":"40.0"}}'`);
+  script("ffprobe", `echo '{"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"start_time":0,"duration":40},{"codec_type":"audio","codec_name":"aac","sample_rate":48000,"start_time":0,"duration":40}]}'`);
+  script("ffmpeg", `case "$*" in
+    *ebur128*) echo 'Summary: I: -14.0 LUFS' >&2 ;;
+    *voice.wav*explainer.mp4) cp picture.mp4 explainer.mp4 ;;
+    *voice.pcm*) touch voice.wav ;;
+  esac`);
+  const preload = path.join(dir, "voice.cjs");
+  fs.writeFileSync(preload, `
+    const originalFetch = fetch;
+    global.fetch = async (url, init) => {
+      if (!String(url).startsWith("https://api.elevenlabs.io/")) return originalFetch(url, init);
+      const { text } = JSON.parse(init.body);
+      require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "voice.json"))}, JSON.stringify({url,...JSON.parse(init.body)}));
+      const times = Array.from(text, (_, i) => 39 * i / (text.length - 1));
+      return Response.json({ audio_base64: Buffer.alloc(39 * 96000, 1).toString("base64"),
+        alignment: { characters: Array.from(text), character_start_times_seconds: times, character_end_times_seconds: times } });
+    };
+  `);
 
   const runs = [];       // chat requests from the benchmark runner
   const explainers = []; // chat requests for the explainer video
@@ -281,7 +304,8 @@ test("a mocked V3 season: exact prompts, audit, explainer video and a run cut of
       env: {
         ...process.env,
         PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-        FFPROBE_PATH: path.join(bin, "ffprobe"),
+        FFPROBE_PATH: path.join(bin, "ffprobe"), PG_FFMPEG_BIN: path.join(bin, "ffmpeg"),
+        NODE_OPTIONS: `--require="${preload}"`, ELEVENLABS_API_KEY: "fixture-voice", PG_CYBERSEC_VOICE_ID: "",
         PG_PORT: String(port), PG_DB_PATH: path.join(dir, "results.db"), PG_ARENA_ROOT: arena, PG_CYBERSEC_DIR: path.join(dir, "cyber"),
         PG_NO_OPEN: "1", PG_PAUSE_QUEUE: "0", PG_SUPABASE_SYNC: "0", PG_ONESHOT_DIR: "", PG_ONESHOT_SUBSCRIPTIONS: "0",
         PG_TEST_MAX_MS: "", PG_TEST_WRAPUP_MS: "", PG_LM_STUDIO_URL: `${upstream}/local/v1`,
@@ -358,6 +382,13 @@ test("a mocked V3 season: exact prompts, audit, explainer video and a run cut of
     const ready = await until(async () => { const { explainer } = await cyber(); return explainer.status === "ready" && explainer; }, "retried explainer");
     assert.equal(explainers.length, 4, "three clicks share one generation");
     assert.equal(ready.provider, "google");
+    const voice = JSON.parse(fs.readFileSync(path.join(dir, "voice.json")));
+    assert.match(voice.url, /zGjIP4SZlMnY9m93k97r\/with-timestamps\?output_format=pcm_48000/);
+    assert.equal(voice.model_id, "eleven_v4");
+    assert.equal(voice.voice_settings.stability, 0.42);
+    assert.match(voice.text, /silent downgrade to cheaper model/);
+    assert.match(explainers[3].body.messages[0].content, /silent downgrade to cheaper model/);
+    assert.equal(ready.video.audio, "aac");
     assert.deepEqual([ready.video.width, ready.video.height, ready.video.durationSeconds], [1920, 1080, 40]);
     assert.ok(fs.existsSync(path.join(arena, "v3", `r${cyberId}`, "explainer", "index.html")));
     assert.doesNotMatch(fs.readFileSync(childEnvFile, "utf8"), /fixture-openrouter|fixture-google|_API_KEY=/);

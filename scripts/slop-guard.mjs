@@ -33,6 +33,7 @@ const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures)\/|\.(?:tes
 const CRITICAL_SYNC_FILES = new Set(["server.mjs", "supabase-sync.mjs", "studio-secrets.mjs", "trailer-store.mjs"]);
 
 const ADVICE = {
+  "unbound-visualizer": "Bind the Cybersec Visualizer URL to the selected result and row generation.",
   "hardcoded-secret": "Remove pasted credentials or fallback secret literals; load from env or secret store and fail closed.",
   "workspace-secret-filter": "Share WORKSPACE_SECRET_NAME_RE from workspace-zip.mjs across artifacts, playback and downloads.",
   "broken-feature-map-link": "Fix relative links in docs/FEATURE-MAP.md so every target exists in the repo.",
@@ -419,6 +420,9 @@ function scanFile(file, addedLines = null) {
   }
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;
+    if (file === "tester.html" && /["'`]\/api\/cybersec\/visualizer["'`]/.test(ln)) {
+      report("unbound-visualizer", file, lineNo, lines, ln);
+    }
     if (file === "server.mjs" && /\bconst\s+\w*SECRET_NAME_RE\s*=/.test(ln)) {
       report("workspace-secret-filter", file, lineNo, lines, ln);
     }
