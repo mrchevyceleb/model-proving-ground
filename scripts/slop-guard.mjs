@@ -34,6 +34,7 @@ const CRITICAL_SYNC_FILES = new Set(["server.mjs", "supabase-sync.mjs", "studio-
 
 const ADVICE = {
   "hardcoded-secret": "Remove pasted credentials or fallback secret literals; load from env or secret store and fail closed.",
+  "workspace-secret-filter": "Share WORKSPACE_SECRET_NAME_RE from workspace-zip.mjs across artifacts, playback and downloads.",
   "broken-feature-map-link": "Fix relative links in docs/FEATURE-MAP.md so every target exists in the repo.",
   "swallowed-error": "Log or surface errors instead of using an empty catch block in server, sync, or secret-loading code.",
   "full-result-list": "Use the covering list projection. Full rows load every HTML artifact before filtering.",
@@ -418,6 +419,9 @@ function scanFile(file, addedLines = null) {
   }
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;
+    if (file === "server.mjs" && /\bconst\s+\w*SECRET_NAME_RE\s*=/.test(ln)) {
+      report("workspace-secret-filter", file, lineNo, lines, ln);
+    }
     if (SECRET_RE.test(ln) || FALLBACK_SECRET_RE.test(ln)) {
       report("hardcoded-secret", file, lineNo, lines, "[redacted - inspect file:line]");
     }
