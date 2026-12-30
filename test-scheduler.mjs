@@ -9,7 +9,7 @@ export const V3_SLOWEST_FIRST_ORDER = Object.freeze([
   "hollywood-parkour",
   "elden-ring",
   "cybersec-2026",
-  "tesla-app",
+  "voice-editor",
   "drone-nyc",
   "gorilla-turtle",
   "banana-coffee"

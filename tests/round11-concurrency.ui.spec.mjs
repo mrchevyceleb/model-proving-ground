@@ -30,7 +30,7 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
     if (m.type() === "error" && !m.text().includes("409 (Conflict)")) consoleErrors.push(m.text());
   });
 
-  // Seed runs for B15 (gorilla-turtle HTML), B16/M13 (drone-nyc), B18 (hollywood-parkour), M14 (tesla-app).
+  // Seed runs for B15 (gorilla-turtle HTML), B16/M13 (drone-nyc), B18 (hollywood-parkour), M14 (voice-editor).
   const b15Run = (await apiJson("/api/results", {
     method: "POST",
     body: JSON.stringify({ modelId, testId: "gorilla-turtle", benchmarkVersion: "v3.0", output: "<html>OLD_V1</html>", score: 12, notes: "old note", autoScore: false }),
@@ -45,12 +45,12 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
   })).body;
   const m14Old = (await apiJson("/api/results", {
     method: "POST",
-    body: JSON.stringify({ modelId, testId: "tesla-app", benchmarkVersion: "v3.0", output: "<html>TESLA_SCORED</html>", score: 65, autoScore: false }),
+    body: JSON.stringify({ modelId, testId: "voice-editor", benchmarkVersion: "v3.0", output: "<html>VOICE_SCORED</html>", score: 65, autoScore: false }),
   })).body;
   await new Promise((r) => setTimeout(r, 15));
   const m14Rerun = (await apiJson("/api/results", {
     method: "POST",
-    body: JSON.stringify({ modelId, testId: "tesla-app", benchmarkVersion: "v3.0", output: "<html>TESLA_RERUN</html>", autoScore: false }),
+    body: JSON.stringify({ modelId, testId: "voice-editor", benchmarkVersion: "v3.0", output: "<html>VOICE_RERUN</html>", autoScore: false }),
   })).body;
 
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
@@ -220,9 +220,9 @@ test("B15, B16, B17, B18, M13, M14 real-browser concurrency regressions", async 
   // --- M14: Score Override targets newer unscored completed rerun instead of older scored run ---
   {
     await page.evaluate(() => refreshResults().then(render));
-    const card = page.locator(".test-card", { hasText: "Tesla" }).first();
+    const card = page.locator(".test-card", { hasText: "Voice-Controlled" }).first();
     await card.hover();
-    await card.locator('[data-score-test="tesla-app"]').click();
+    await card.locator('[data-score-test="voice-editor"]').click();
     await expect(page.locator("#scoreOverrideModal.open")).toBeVisible();
 
     const patchPromise = page.waitForResponse((r) => r.url().includes("/api/results/") && r.request().method() === "PATCH");

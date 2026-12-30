@@ -365,6 +365,7 @@ body.sidebar-collapsed .view{max-width:1840px;padding:24px 36px 56px}
 .test-card:hover .test-icon{transform:scale(1.06)}
 .test-head-copy{min-width:0;flex:1}
 .test-card h4{font-family:var(--display);font-size:18.5px;font-weight:700;letter-spacing:-0.02em;margin:1px 0 3px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.test-card[data-test-id="voice-editor"] h4{font-size:16px;line-height:1.25;white-space:normal;text-wrap:balance}
 .test-kind-line{font-size:13px;color:var(--dim);font-weight:500}
 .test-score-box{text-align:right;flex:none;padding-left:6px}
 .test-score{font-family:var(--display);font-size:32px;font-weight:700;letter-spacing:-0.03em;line-height:1;color:var(--ink)}
@@ -849,7 +850,7 @@ body.presenting .studio-v3-zone{display:none!important}
 .cap-chip.cap-elevenlabs{color:#c084fc;background:rgba(192,132,252,.13);border-color:rgba(192,132,252,.3)}
 .cap-chip.cap-rust{color:#fbbf24;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.28)}
 .cap-chip.cap-hyperframes{color:var(--acid);background:rgba(217,255,77,.11);border-color:rgba(217,255,77,.28)}
-.cap-chip.cap-autograded,.cap-chip.cap-cybersec{color:var(--good);background:rgba(52,211,153,.12);border-color:rgba(52,211,153,.32)}
+.cap-chip.cap-microphone,.cap-chip.cap-autograded,.cap-chip.cap-cybersec{color:var(--good);background:rgba(52,211,153,.12);border-color:rgba(52,211,153,.32)}
 .cap-chip.cap-shell{color:#cbd5e1;background:rgba(203,213,225,.1);border-color:rgba(203,213,225,.24)}
 .cap-chip.cap-desktop{color:#818cf8;background:rgba(129,140,248,.13);border-color:rgba(129,140,248,.3)}
 .cap-chip.cap-oneshot{color:#f9a8d4;background:rgba(249,168,212,.11);border-color:rgba(249,168,212,.28)}
@@ -1302,7 +1303,7 @@ function testCarriesForward(test){
 function capabilityChipsHtml(test){
   if(!test) return "";
   const caps=Array.isArray(test.capabilities)?test.capabilities:[];
-  const labels={shell:"Shell",desktop:"Desktop",blender:"Blender",godot:"Godot",elevenlabs:"ElevenLabs",rust:"Rust",hyperframes:"HyperFrames"};
+  const labels={shell:"Shell",microphone:"Microphone",desktop:"Desktop",blender:"Blender",godot:"Godot",elevenlabs:"ElevenLabs",rust:"Rust",hyperframes:"HyperFrames"};
   const out=[];
   const seen=new Set();
   for(const raw of caps){
@@ -3288,7 +3289,7 @@ async function renderCompareOutputs(models){
   const slots=columns.querySelectorAll(".no-output");
   const details=await Promise.all(shown.map(async model=>{
     const result=currentTestResult(model.id,test);
-    if(hasVideo(result,test))return {model,detail:result,failed:false};
+    if(hasVideo(result,test)||usesMicPlayer(result,test))return {model,detail:result,failed:false};
     if(!result||(!result.has_output&&test.outputType!=="cybersec"))return {model,failed:false};
     try{
       const [detail]=await Promise.all([getResultDetail(result),test.outputType==="cybersec"&&fetchCybersecData(result)]);
@@ -3299,7 +3300,7 @@ async function renderCompareOutputs(models){
   if(details.some(entry=>entry.failed))delete columns.dataset.fp;
   details.forEach(({model,detail,failed},index)=>{
     slots[index].outerHTML=failed?`<div class="no-output">Could not load artifact. Refresh or switch views to retry.</div>`:compareArtifact(detail,test,model.display_name);
-    if(!failed&&test.outputType==="html"&&detail?.output)columns.children[index].querySelector("iframe").srcdoc=injectSandbox(cleanOutput(detail.output,"html"),test.id);
+    if(!failed&&test.outputType==="html"&&detail?.output&&!usesMicPlayer(detail,test))columns.children[index].querySelector("iframe").srcdoc=injectSandbox(cleanOutput(detail.output,"html"),test.id);
   });
   bindVideoPlayback(columns);
   if(test?.outputType==="collab"){
@@ -3317,6 +3318,13 @@ async function renderCompareOutputs(models){
     };
     bindCollabControls(columns,"compare",rerenderCompareCollab);
   }
+}
+function usesMicPlayer(result,test){
+  return test?.allowMicrophone && result?.status==="complete" && classifyClientResultBattery(result)==="v3.0";
+}
+// The /play wrapper owns the sandbox on the cross-origin editor inside it.
+function micPlayer(result,attrs){
+  return `<iframe ${attrs} title="Voice Editor" allow="microphone; fullscreen" src="${assetUrl(result,"play")}"></iframe>`;
 }
 function sandboxFor(test){return test.allowDownloads?"allow-scripts allow-pointer-lock allow-downloads":"allow-scripts allow-pointer-lock"}
 function bindVideoPlayback(root){
@@ -3765,6 +3773,7 @@ function postCybersecToFrame(frame,result,fetched){
   }catch{}
 }
 function compareArtifact(detail,test,modelLabel=""){
+  if(usesMicPlayer(detail,test))return micPlayer(detail,'class="output-frame"');
   if(!detail?.output&&!hasVideo(detail,test)&&test.outputType!=="cybersec")return`<div class="no-output">No completed output for this test.</div>`;
   if(test.outputType==="cybersec"){
     if(!detail)return`<div class="no-output">No completed run for this test.</div>`;
@@ -4282,13 +4291,11 @@ function openPrompt(testId){
   $("promptHead").querySelector("[data-close]")?.focus();
 }
 function canPlayHtmlArtifact(result,test){
-  return test?.outputType==="html" && result.status==="complete" && (result.has_output||Boolean(result.output?.trim()));
+  return usesMicPlayer(result,test) || (test?.outputType==="html" && result.status==="complete" && (result.has_output||Boolean(result.output?.trim())));
 }
 function openArtifactInBrowser(result){
-  const url=assetUrl(result,"play");
-  const win=window.open(url,"_blank","noopener,noreferrer");
-  if(!win){toast("Popup blocked. Allow popups for this site, then try again.");return}
-  toast("Opened playable artifact in a new tab");
+  // With noopener Chrome returns null even for a successful launch.
+  window.open(assetUrl(result,"play"),"_blank","noopener,noreferrer");
 }
 function buildInspectorRunSelector(runs,currentId){
   const ordered=[...runs].sort((a,b)=>{
@@ -4523,20 +4530,25 @@ async function renderArtifactPanel(result,test){
   else if(test.outputType==="html"){
     const playable=canPlayHtmlArtifact(result,test);
     const isDesktop=isDesktopCapabilityTest(test);
+    const mic=usesMicPlayer(result,test);
     panel.innerHTML=`<div class="runtime-alert" id="runtimeAlert"></div>
       ${playable?`<div class="play-cta" id="playCta"><div class="play-cta-card">
-        <h3>${isDesktop?"Run this app on your computer":"Play this in a real browser tab"}</h3>
-        <p>${isDesktop?"Download the full app as a .zip to run it on your computer, or open it in a browser tab.":"Builds like this want the full screen, your mouse and your keyboard. The tiny preview can't give them that reliably."}</p>
+        <h3>${mic?"Try the voice editor":isDesktop?"Run this app on your computer":"Play this in a real browser tab"}</h3>
+        <p>${mic?"Allow microphone access when prompted. You can edit and export video here or in a full browser tab.":isDesktop?"Download the full app as a .zip to run it on your computer, or open it in a browser tab.":"Builds like this want the full screen, your mouse and your keyboard. The tiny preview can't give them that reliably."}</p>
         ${isDesktop?`<button class="primary-btn" id="playCtaZipButton" type="button">↓ Download App (.zip)</button><button class="secondary-btn" id="playCtaButton" type="button" style="width:100%;margin-top:8px">↗ Open preview in browser</button>`:`<button class="primary-btn" id="playCtaButton" type="button">↗ Open in browser</button>`}
-        <button class="ghost" id="playCtaPreview" type="button" ${cachedForRun(artifactListCache,result)?.hasMultiFileWebApp?"hidden":""}>Show tiny preview anyway</button>
+        <button class="ghost" id="playCtaPreview" type="button" ${!mic&&cachedForRun(artifactListCache,result)?.hasMultiFileWebApp?"hidden":""}>${mic?"Preview in Studio":"Show tiny preview anyway"}</button>
       </div></div>`:""}
       <iframe class="artifact-frame" id="artifactFrame" sandbox="${sandboxFor(test)}" title="${escapeHtml(test.name)} artifact" ${playable?"hidden":""}></iframe>`;
     if(playable){
       // A build that loads its own files at runtime can't start inside the single-file preview.
-      fetchResultArtifacts(result).then(data=>{const preview=$("playCtaPreview");if(preview&&state.inspectorResult===result&&data.hasMultiFileWebApp)preview.hidden=true});
+      if(!mic)fetchResultArtifacts(result).then(data=>{const preview=$("playCtaPreview");if(preview&&state.inspectorResult===result&&data.hasMultiFileWebApp)preview.hidden=true});
       $("playCtaZipButton")?.addEventListener("click",downloadCurrentWorkspaceZip);
       $("playCtaButton").addEventListener("click",()=>openArtifactInBrowser(result));
       $("playCtaPreview").addEventListener("click",async event=>{
+        if(mic){
+          panel.innerHTML=micPlayer(result,'class="artifact-frame" id="artifactFrame"');
+          return;
+        }
         const button=event.currentTarget,frame=$("artifactFrame");
         button.disabled=true;
         try{

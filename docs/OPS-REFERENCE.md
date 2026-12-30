@@ -89,7 +89,9 @@ For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshot
 
 ## Sandbox security
 
-Generated HTML must remain inside an iframe with `sandbox="allow-scripts allow-pointer-lock"`. Never add `allow-same-origin`. The injected CSP must continue to use `connect-src 'none'` so generated code cannot reach the network. One-shot artifacts may load scripts and styles from cdn.jsdelivr.net, unpkg.com and esm.sh plus Google Fonts (`ONESHOT_CSP` in `server.mjs`, mirrored in `tester.html`'s `injectSandbox`), and only Comic Page Studio gets `allow-downloads`; do not open `connect-src` or allow other CDNs.
+Keep inline `srcdoc` artifacts in an opaque `sandbox="allow-scripts allow-pointer-lock"` with `connect-src 'none'`. Comic Page Studio additionally gets `allow-downloads`. Preserve the one-shot CDN list in `server.mjs` and `tester.html`. Multi-file workspace players can fetch their own local files.
+
+Voice Editor uses the same trusted `/play` wrapper in the inspector, Compare and a full tab. It delegates the microphone to a sandboxed frame on a per-run `*.localhost` origin that serves only the corresponding workspace or stored HTML. Only this frame gets `allow-same-origin` with scripts and downloads. Never grant it to `srcdoc` or to generated code on Studio’s origin.
 
 The runner exposes no arbitrary command tool and nothing that executes model code: list, read, write, append, done - with paths resolved inside the run folder, an allowlisted child environment, and the Pi jail on subscription runs. Keep that boundary intact.
 
