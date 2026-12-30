@@ -91,7 +91,9 @@ For UI QA, serve over HTTP and use Playwright. Always clean temporary screenshot
 
 Keep inline `srcdoc` artifacts in an opaque `sandbox="allow-scripts allow-pointer-lock"` with `connect-src 'none'`. Comic Page Studio additionally gets `allow-downloads`. Preserve the one-shot CDN list in `server.mjs` and `tester.html`. Multi-file workspace players can fetch their own local files.
 
-Voice Editor uses the same trusted `/play` wrapper in the inspector, Compare and a full tab. It delegates the microphone to a sandboxed frame on a per-run `*.localhost` origin that serves only the corresponding workspace or stored HTML. Only this frame gets `allow-same-origin` with scripts and downloads. Never grant it to `srcdoc` or to generated code on Studio’s origin.
+Voice Editor uses `/play` in the inspector, Compare and a full tab. On loopback its wrapper delegates the microphone to a per-run `*.localhost` origin that serves only that workspace or stored HTML. Remote HTTPS playback redirects to the same host's `/api/results/{id}/work-play/index.html`, with stored HTML served there when the workspace index is absent. Keep `connect-src` restricted to that run plus `blob:` and `data:` on every response, including workers. Only microphone-enabled V3 builds get a CSP sandbox with scripts, forms, downloads and `allow-same-origin`. Never grant this to `srcdoc`.
+
+On remote desktop Chrome, [Document Isolation Policy](https://developer.chrome.com/blog/document-isolation-policy) keeps the preview separate from the Studio DOM and enables SharedArrayBuffer. The remote editor shares Studio's origin for storage and microphone permissions. Use loopback for separate per-run origins.
 
 The runner exposes no arbitrary command tool and nothing that executes model code: list, read, write, append, done - with paths resolved inside the run folder, an allowlisted child environment, and the Pi jail on subscription runs. Keep that boundary intact.
 

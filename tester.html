@@ -3322,7 +3322,7 @@ async function renderCompareOutputs(models){
 function usesMicPlayer(result,test){
   return test?.allowMicrophone && result?.status==="complete" && classifyClientResultBattery(result)==="v3.0";
 }
-// The /play wrapper owns the sandbox on the cross-origin editor inside it.
+// /play delegates to a local voice frame or redirects to a CSP-sandboxed remote workspace.
 function micPlayer(result,attrs){
   return `<iframe ${attrs} title="Voice Editor" allow="microphone; fullscreen" src="${assetUrl(result,"play")}"></iframe>`;
 }

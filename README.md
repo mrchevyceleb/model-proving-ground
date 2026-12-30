@@ -26,7 +26,7 @@ Runs go through the OpenRouter or direct-provider API via [`agent-runner.mjs`](a
 
 ### Testing Voice Editor
 
-In Chrome on the local Studio (for example, `http://127.0.0.1:8778`), open Slot 5 and choose **Preview in Studio** or **Open in browser**. Allow microphone access when prompted. Speak an edit and use the editor’s export control to download and play the finished video. Studio’s own **Download** button saves the source.
+In desktop Chrome, open Studio on loopback (for example, `http://127.0.0.1:8778`) or over Tailscale HTTPS. The proxy must preserve the browser's host and port. Open Slot 5 and choose **Preview in Studio** or **Open in browser**. Allow microphone access when prompted. Speak an edit and use the editor’s export control to download and play the finished video. Studio’s own **Download** button saves the source.
 
 ### Cybersec audit and explainer video
 
@@ -136,7 +136,7 @@ Explicit `PG_DB_PATH` instances disable shared video storage together with row s
 - Provider keys stay on the Node server and are never sent to the browser.
 - `key.local.js` and `results.db` are gitignored.
 - The server exposes only `tester.html` and explicit JSON APIs. It will not serve local key or database files.
-- Inline HTML previews run in an opaque sandbox with scripts and pointer lock. Comic Page Studio also allows downloads. Voice Editor uses a separate per-run `*.localhost` origin for both stored HTML and workspaces. Only that editor gets microphone delegation and video downloads together.
+- Inline HTML previews run in an opaque sandbox with scripts and pointer lock. Comic Page Studio also allows downloads. Only Voice Editor gets microphone delegation and video downloads together. On loopback each run has a separate `*.localhost` origin. Remote playback shares Studio's HTTPS origin and browser storage, with network requests restricted to the run's workspace by CSP.
 - Inline artifacts keep `connect-src 'none'`. Workspace players can fetch local files for their own build. One-shot builds may load scripts/styles only from cdn.jsdelivr.net, unpkg.com, esm.sh, and Google Fonts.
 - Models have no shell, code execution, web, or subagent tools: list/read/write/append/done inside their run folder only. Pi subscription runs are held to that folder by `oneshot-pi-jail.ts`.
 - Runner child processes receive an allowlisted environment with only the key their provider needs.
@@ -157,7 +157,7 @@ npm run check
 npm test
 ```
 
-UI changes must also be tested against the served studio with Playwright. The server supports `PG_NO_OPEN=1` to suppress automatic browser launch, `PG_PORT` to select a test port, and `PG_DB_PATH` to use an isolated database.
+Run `npm run test:ui` to test the served Studio with Playwright. The Voice Editor test uses OpenSSL on PATH to generate a temporary certificate for its local HTTPS proxy. The server supports `PG_NO_OPEN=1` to suppress automatic browser launch, `PG_PORT` to select a test port, and `PG_DB_PATH` to use an isolated database.
 
 ## Architecture
 

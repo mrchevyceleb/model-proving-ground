@@ -825,10 +825,10 @@ const isCrossOriginRequest=req=>{
   try{ return new URL(origin).host.toLowerCase()!==String(workPlayHost(req)||"").toLowerCase(); }
   catch{ return true; }
 };
-const workPlayCsp=(req,id,isolated=false)=>{
-  const host=workPlayHost(req);
-  const connectTarget=isolated?"'self' ":host?`${host}/api/results/${id}/work-play/ `:"";
-  return `default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src ${connectTarget}blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action '${isolated?"self":"none"}'`;
+const workPlayCsp=(connectTarget,mic)=>{
+  // A remote editor shares Studio's host. Keep its workers and resources in the run too.
+  const files=mic?connectTarget:"'self'";
+  return `default-src 'self'; script-src ${files} 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data: ${ONESHOT_CDNS}; worker-src ${files} blob:; style-src ${files} 'unsafe-inline' ${ONESHOT_CDNS} https://fonts.googleapis.com; img-src ${files} data: blob:; media-src ${files} data: blob:; font-src ${files} data: https://fonts.gstatic.com; connect-src ${connectTarget} blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action '${mic?"self":"none"}'`;
 };
 const WORK_PLAY_MIME={
   ".html":"text/html; charset=utf-8",
@@ -891,15 +891,14 @@ function playableHtmlDocument(raw,testId){
   else html+=banner;
   return html;
 }
-// Only the dedicated per-run localhost origin may keep its identity in a sandbox.
-// Never grant allow-same-origin to srcdoc or to a URL on the Studio origin.
-function playerSandbox({allowDownloads},origin){
-  return `allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}${origin?" allow-same-origin allow-forms":""}`;
+// Microphone capture requires a real origin. Never grant it to srcdoc.
+function playerSandbox({allowDownloads},mic){
+  return `allow-scripts allow-pointer-lock${allowDownloads?" allow-downloads":""}${mic?" allow-same-origin allow-forms":""}`;
 }
-function standalonePlayerDocument(artifact,title,test,origin){
+function standalonePlayerDocument(artifact,title,test,origin,ipv6){
   const srcdoc=String(artifact||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   const source=origin?`src="${origin}/index.html"`:`srcdoc="${srcdoc}"`;
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="${playerSandbox(test,origin)}" allow="${origin?"microphone; ":""}fullscreen" referrerpolicy="no-referrer" ${source}></iframe></body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${String(title).replace(/[<>&]/g,"")}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#09090c}iframe{display:block;width:100%;height:100%;border:0;background:#09090c}</style></head><body><iframe id="artifact" title="${String(title).replace(/["<>&]/g,"")}" sandbox="${playerSandbox(test,origin)}" allow="${origin?"microphone; ":""}fullscreen" referrerpolicy="${ipv6?"origin":"no-referrer"}" ${source}></iframe></body></html>`;
 }
 
 async function terminateProcessTree(child){
@@ -2867,15 +2866,19 @@ async function handleApi(req,res,url,voiceHost){
       if(!test || test.outputType!=="html" || row.type!=="html") return sendJson(res,400,{ error:"Only HTML game artifacts can be opened in the browser player" });
       if(row.status!=="complete" && row.status!=="override") return sendJson(res,409,{ error:"Complete the run before opening the artifact" });
       const runDir=oneShotDir(id,row.benchmark_version);
-      const origin=effectiveVersion===V3_VERSION && test.allowMicrophone
+      const mic=effectiveVersion===V3_VERSION && test.allowMicrophone;
+      const host=workPlayHost(req);
+      const ipv6=mic && /^(?:\[::1\]|::1)(?::\d+)?$/.test(host);
+      const loopback=voiceHost || ipv6 || /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host);
+      const origin=mic && loopback
         ? `http://voice-${row.id}-${row.row_gen}.localhost:${req.socket.localPort}` : null;
       if(play){
-        if(!origin && effectiveVersion===V3_VERSION && hasMultiFileWorkWebApp(runDir)){
+        if(!origin && (mic || (effectiveVersion===V3_VERSION && hasMultiFileWorkWebApp(runDir)))){
           res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html${url.search}`, "Cache-Control":"no-store" });
           return res.end();
         }
         const artifact=origin?null:playableHtmlDocument(decodeBlobText(row.output),row.test_id);
-        const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,test,origin);
+        const html=standalonePlayerDocument(artifact,`${test.name} · ${row.model||"model"}`,test,origin,ipv6);
         const body=Buffer.from(html,"utf8");
         res.writeHead(200,{
           "Content-Type":"text/html; charset=utf-8",
@@ -2897,10 +2900,12 @@ async function handleApi(req,res,url,voiceHost){
         res.writeHead(302,{ Location:`/api/results/${Number(row.id)}/work-play/index.html${url.search}`, "Cache-Control":"no-store" });
         return res.end();
       }
+      if(mic && req.headers["service-worker"]) return sendText(res,403,"Forbidden");
       const resolved=resolveWorkPlayFile(runDir,work[2]);
+      const connectTarget=voiceHost?"'self'":host?`${host}/api/results/${id}/work-play/`:"";
       const port=req.socket.localPort;
       const headers={
-        "Permissions-Policy":origin?"microphone=(self), camera=()":"microphone=()",
+        "Permissions-Policy":mic?"microphone=(self), camera=()":"microphone=()",
         "Cache-Control":"no-store",
         "X-Content-Type-Options":"nosniff",
         "Referrer-Policy":"no-referrer",
@@ -2908,11 +2913,25 @@ async function handleApi(req,res,url,voiceHost){
         "Cross-Origin-Embedder-Policy":"require-corp",
         "Cross-Origin-Resource-Policy":"same-origin",
         // On every file, because a worker script follows its own policy, not the page's.
-        "Content-Security-Policy":workPlayCsp(req,id,Boolean(origin))+(origin
-          ?`; frame-ancestors http://127.0.0.1:${port} http://localhost:${port}; sandbox ${playerSandbox(test,origin)}`:"")
+        "Content-Security-Policy":workPlayCsp(connectTarget,mic)
       };
+      if(mic){
+        // Chrome ignores IPv6 literals in frame-ancestors. Verify the [::1] wrapper
+        // by origin on entry. Reloads and forms come from the already admitted voice frame.
+        const localFrame=voiceHost && req.headers["sec-fetch-dest"]==="iframe" &&
+          (req.headers.referer===`http://[::1]:${port}/` || req.headers["sec-fetch-site"]==="same-origin");
+        const ancestors=voiceHost?`http://127.0.0.1:${port} http://localhost:${port}`:"'self'";
+        if(!localFrame) headers["Content-Security-Policy"]+=`; frame-ancestors ${ancestors}`;
+        headers["Content-Security-Policy"]+=`; sandbox ${playerSandbox(test,mic)}`;
+        if(!voiceHost){
+          // Isolate the editor from Studio's DOM and enable SharedArrayBuffer in Chrome.
+          headers["Document-Isolation-Policy"]="isolate-and-require-corp";
+          // Intersect form-action 'self' with the run path so forms can't post to Studio APIs.
+          headers["Content-Security-Policy"]+=`, form-action ${connectTarget||"'none'"}`;
+        }
+      }
       if(!resolved.ok){
-        if(origin && resolved.status===404 && (!work[2]||work[2]==="index.html")){
+        if(mic && resolved.status===404 && (!work[2]||work[2]==="index.html")){
           const stored=playerRow(row.id);
           if(stored?.row_gen!==row.row_gen)return sendText(res,409,"This run was deleted or replaced.");
           const html=cleanHtmlArtifact(decodeBlobText(stored.output));
