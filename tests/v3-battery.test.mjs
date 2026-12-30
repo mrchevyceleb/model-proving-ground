@@ -734,8 +734,8 @@ test("cybersec-adapter returns clean diagnostic when module dir is missing and r
   const lines = fs.readFileSync(path.join(ws, "events.jsonl"), "utf8").trim().split(/\r?\n/);
   assert.equal(lines.length, runOut.events.length);
 
-  const vizHtml = readCybersecVisualizerHtml(mockDir);
-  assert.match(vizHtml, /Mock Cybersec 2026 Visualizer Ready/);
+  const vizHtml = readCybersecVisualizerHtml(mockDir, { ...runOut, resultId: 42 });
+  assert.match(vizHtml, /RUN · r42 .*100\/100/);
 });
 
 // ---------------------------------------------------------------------------
@@ -966,7 +966,7 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   const vizRes = await req("/api/cybersec/visualizer");
   assert.equal(vizRes.res.status, 200);
   assert.match(vizRes.res.headers.get("content-type") || "", /text\/html/i);
-  assert.match(vizRes.text, /Mock Cybersec 2026 Visualizer Ready/);
+  assert.match(vizRes.text, /Visualizer unavailable/, "unbound Studio requests cannot boot a demo");
 
   const cyberPost = await req("/api/results", {
     method: "POST",
@@ -999,6 +999,9 @@ test("server enforces strict V3/V2 isolation, zero bleed from historical rows, t
   assert.equal(cyberEndpoint.body.visualizerAvailable, true);
   assert.ok(Array.isArray(cyberEndpoint.body.events) && cyberEndpoint.body.events.length === 2);
 
+  const replay = await req(`/api/cybersec/visualizer?resultId=${cyberResultId}&row_gen=${cyberPost.body.row_gen}`);
+  assert.match(replay.text, /90\/100[\s\S]*challenge_graded/);
+  assert.doesNotMatch(replay.text, /Mock Cybersec 2026 Visualizer Ready|reference-solution/);
   const artifactsRes = await req(`/api/results/${cyberResultId}/artifacts`);
   assert.equal(artifactsRes.res.status, 200);
   assert.ok(JSON.stringify(artifactsRes.body).includes("notes.txt"));

@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { V3_TEST_BY_ID, V3_VERSION } from "../benchmark-config.mjs";
 import { detectProviderSafetyBlock, runCybersecBenchmark } from "../cybersec-adapter.mjs";
+import { narrationScript } from "../cybersec-narration.mjs";
 import { CYBERSEC_TELEMETRY_FILE, auditCybersecTelemetry, buildExplainerPrompt } from "../cybersec-explainer.mjs";
 import {
   buildGrokArgs,
@@ -134,6 +135,7 @@ test("detectProviderSafetyBlock, cybersec-adapter, and auditCybersecTelemetry di
   assert.match(prompt, /flagged for possible cybersecurity risk/i);
   assert.match(prompt, /blocked by content safety filters/i);
   assert.match(prompt, /silent_downgrade/i);
+  assert.match(narrationScript({ model: "GPT", score: 10, audit }), /2 refusals.*safety filter blocked 2 requests outright/);
 });
 
 test("subscription CLI lanes (Codex, agy, Grok including stop_reason=safety) survive per-challenge hard blocks", async (t) => {
@@ -363,7 +365,7 @@ console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", respo
     cwd: REPO_ROOT,
     stdio: "ignore",
     env: {
-      ...process.env, PG_PORT: String(port), PG_DB_PATH: path.join(dir, "results.db"), PG_ARENA_ROOT: path.join(dir, "arena"),
+      ...process.env, ELEVENLABS_API_KEY: "", PG_PORT: String(port), PG_DB_PATH: path.join(dir, "results.db"), PG_ARENA_ROOT: path.join(dir, "arena"),
       PG_ONESHOT_DIR: "", PG_CYBERSEC_DIR: cyberDir, PG_NO_OPEN: "1", PG_PAUSE_QUEUE: "0", PG_SUPABASE_SYNC: "0",
       PG_ONESHOT_SUBSCRIPTIONS: "1", PG_V3_ALLOW_SUBSCRIPTION_CLI: "1", PG_SUBSCRIPTION_NO_API_FALLBACK: "0",
       PG_AGY_BIN: fakeAgy, OPENROUTER_API_KEY: "fixture-or-key", OPENROUTER_BASE_URL: `http://127.0.0.1:${orPort}/v1`, GOOGLE_API_KEY: ""

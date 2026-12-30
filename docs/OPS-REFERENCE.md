@@ -54,7 +54,7 @@ file; recover its original video. Local-only test databases disable shared stora
 - **`server.mjs`**: local HTTP server, SQLite APIs, server-side OpenRouter proxy, and a durable AFK benchmark queue. Jobs run up to `PG_JOB_CONCURRENCY` (default 3) at once and the tests inside each job run in parallel (`PG_TEST_CONCURRENCY`, default 9). One-shot retries and resume live inside the runner, never at the whole-test job level.
 - **`benchmark-config.mjs`**: source of truth for the active V3 (9-test) and historical V2 (8-test) batteries, system prompts, and tool schemas.
 - **`v3-tooling.mjs`**: live host tool detection, runtime prompt blueprint (`buildRuntimePromptBlueprint`), V3 time budgets, and secret redaction.
-- **`cybersec-explainer.mjs`**: Cybersec audit ledger/parser and Gemini Helium HyperFrames explainer video pipeline.
+- **`cybersec-explainer.mjs`** and **`cybersec-narration.mjs`** handle the Cybersec audit, ElevenLabs narration, Gemini Helium scenes, HyperFrames rendering and MP4 verification.
 - **`agent-runner.mjs`**: one-shot file-tool loop for API models (the file name is historical), with checkpoint/resume and machine-readable results.
 - **`oneshot-cli.mjs`**: runs one-shot tests through the subscription CLIs.
 - **`oneshot-routing.mjs`**: Pi resolution/catalog and Claude Code usage totals for subscription runs.

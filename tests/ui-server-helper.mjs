@@ -1,4 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import http from "node:http";
+import https from "node:https";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -51,11 +53,11 @@ export async function startServer(dbPath, extraEnv = {}) {
   }
 }
 
-export async function startIsolatedUiServer(prefix) {
+export async function startIsolatedUiServer(prefix, extraEnv) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
   try {
-    const srv = await startServer(path.join(tmpDir, "results.db"));
+    const srv = await startServer(path.join(tmpDir, "results.db"), extraEnv);
     return { ...srv, tmpDir, async stop() { await srv.stop(); cleanup(); } };
   } catch (error) {
     cleanup();
@@ -77,4 +79,26 @@ export async function holdJsonResponse(page, url) {
     await route.fulfill({ response });
   });
   return { body: captured.promise, release: release.resolve };
+}
+
+// Generate a one-use test certificate in memory.
+function httpsServer() {
+  const pem = execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "-", "-subj", "/CN=studio.example.test"],
+    { stdio: ["ignore", "pipe", "pipe"] });
+  return https.createServer({ key: pem, cert: pem });
+}
+
+// Forward TLS or IPv6 to Studio's IPv4 listener with the browser's original Host.
+export async function playbackProxy(port, remote) {
+  const proxy = remote ? httpsServer() : http.createServer();
+  proxy.on("request", (req, res) => {
+    const upstream = http.request({ host: "127.0.0.1", port, path: req.url, method: req.method, headers: req.headers }, reply => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on("error", error => res.destroy(error));
+    req.pipe(upstream);
+  });
+  await new Promise((resolve, reject) => proxy.once("error", reject).listen(remote ? 0 : port, remote ? "127.0.0.1" : "::1", resolve));
+  return proxy;
 }

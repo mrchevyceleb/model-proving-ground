@@ -1,38 +1,13 @@
 import { test, expect } from "@playwright/test";
-import { execFileSync } from "node:child_process";
-import http from "node:http";
-import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import { V3_TEST_BY_ID } from "../benchmark-config.mjs";
-import { startIsolatedUiServer } from "./ui-server-helper.mjs";
+import { playbackProxy, startIsolatedUiServer } from "./ui-server-helper.mjs";
 
 test.use({ ignoreHTTPSErrors: true, launchOptions: { args: [
   "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
   "--host-resolver-rules=MAP studio.example.test 127.0.0.1"
 ] } });
-
-// Generate a one-use test certificate in memory.
-function httpsServer() {
-  const pem = execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "-", "-subj", "/CN=studio.example.test"],
-    { stdio: ["ignore", "pipe", "pipe"] });
-  return https.createServer({ key: pem, cert: pem });
-}
-
-// Forward TLS or IPv6 to Studio's IPv4 listener with the browser's original Host.
-async function playbackProxy(port, remote) {
-  const proxy = remote ? httpsServer() : http.createServer();
-  proxy.on("request", (req, res) => {
-    const upstream = http.request({ host: "127.0.0.1", port, path: req.url, method: req.method, headers: req.headers }, reply => {
-      res.writeHead(reply.statusCode, reply.headers);
-      reply.pipe(res);
-    });
-    upstream.on("error", error => res.destroy(error));
-    req.pipe(upstream);
-  });
-  await new Promise((resolve, reject) => proxy.once("error", reject).listen(remote ? 0 : port, remote ? "127.0.0.1" : "::1", resolve));
-  return proxy;
-}
 
 for (const remote of [false, true]) test(`Voice Editor capture and downloads in Studio and full tab (${remote ? "remote HTTPS" : "loopback"})`, async ({ page, context }) => {
   const srv = await startIsolatedUiServer("pg-voice-");

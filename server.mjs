@@ -24,6 +24,7 @@ import { shouldFallbackFromSubscription } from "./subscription-cli-ext.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
 import { buildRuntimePromptBlueprint } from "./v3-tooling.mjs";
+import { VOICE_KEY_ERROR } from "./cybersec-narration.mjs";
 import { readCybersecVisualizerHtml, resolveCybersecModule, loadCybersecContract, buildCybersecMessages } from "./cybersec-adapter.mjs";
 import {
   CYBERSEC_TELEMETRY_FILE, NO_EXPLAINER_KEY_ERROR, auditCybersecRun, explainerPaths, explainerProviders,
@@ -39,7 +40,7 @@ const PORT = Number(process.env.PG_PORT || 8777);
 // validation rule that no longer exists, which looks like "save is broken" with
 // no clue why. Track it and say so instead.
 const BOOTED_AT = Date.now();
-const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","test-scheduler.mjs","oneshot-cli.mjs","subscription-cli-ext.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","cybersec-explainer.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
+const BOOT_SOURCES = ["server.mjs","benchmark-config.mjs","test-scheduler.mjs","oneshot-cli.mjs","subscription-cli-ext.mjs","oneshot-routing.mjs","oneshot-images.mjs","agent-runner.mjs","oneshot-bundle.mjs","supabase-sync.mjs","trailer-store.mjs","studio-secrets.mjs","tool-discovery.mjs","v3-tooling.mjs","cybersec-adapter.mjs","cybersec-explainer.mjs","cybersec-narration.mjs","elevenlabs-mcp.mjs","cybersec-mcp.mjs","workspace-zip.mjs"];
 function sourceHash(file){
   try{return createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex")}catch{return null}
 }
@@ -1989,15 +1990,18 @@ function currentGeneration(row){
 const explainerKey=row=>`${row.id}:${row.row_gen}`;
 const explainerJobs=new Map();
 const explainerPending=new Map();
-function startCybersecExplainer(row,audit){
+function explainerConfigError(){
+  if(!explainerProviders().length) return NO_EXPLAINER_KEY_ERROR;
+  return process.env.ELEVENLABS_API_KEY?.trim()?null:VOICE_KEY_ERROR;
+}
+function startCybersecExplainer(row,run){
   const id=Number(row.id),key=explainerKey(row);
   if(explainerJobs.has(key)) return explainerJobs.get(key);
-  const rubric=parseJson(row.rubric_json,{})||{};
-  const job={ status:"running", phase:"writing", startedAt:Date.now() };
+  const job={ status:"running", phase:"narrating", startedAt:Date.now() };
   explainerJobs.set(key,job);
   job.promise=generateCybersecExplainer({
     runDir:oneShotDir(id,row.benchmark_version),rowGen:row.row_gen,isCurrent:()=>currentGeneration(row),
-    run:{ model:row.model, score:Number(row.score), maxScore:100, summary:rubric.cybersec?.summary, audit },
+    run:{ score:Number(row.score), ...run.result, ...run, model:row.model },
     csp:ONESHOT_RENDER_CSP,
     render:({cwd,out})=>queueRender(()=>renderWithHyperframes({cwd,out,jobId:`explainer-${key}`})),
     onPhase:phase=>{ job.phase=phase; }
@@ -2009,16 +2013,39 @@ function startCybersecExplainer(row,audit){
 function publicExplainer(row){
   const job=explainerJobs.get(explainerKey(row));
   const saved=readExplainerStatus(oneShotDir(row.id,row.benchmark_version),row.row_gen);
+  const configError=explainerConfigError();
   return {
     ...saved,row_gen:row.row_gen,
     ...(job?{ status:"running", phase:job.phase, startedAt:job.startedAt, elapsedMs:Date.now()-job.startedAt, error:null }:{}),
-    keyConfigured:explainerProviders().length>0
+    keyConfigured:!configError,configError
   };
 }
 function cybersecRow(id,requireCybersec=true){
   const row=db.prepare("SELECT r.*, ri.row_gen, ri.output_version, CAST(COALESCE(r.output, ro.output, '') AS BLOB) AS output FROM results r JOIN result_index ri ON ri.id=r.id LEFT JOIN result_outputs ro ON ro.result_id=r.id WHERE r.id=?").get(Number(id));
   if(row) row.output=decodeBlobText(row.output);
   return row && (!requireCybersec || row.type==="cybersec" || row.test_id==="cybersec-2026") ? row : null;
+}
+// A synced run may have only the nested output.json envelope. Take the first
+// populated breakdown and timeline independently, even when disk holds an empty array.
+async function cybersecData(row){
+  const runDir=oneShotDir(row.id,row.benchmark_version);
+  const [raw,trace]=await Promise.all([
+    readJailedTextFile(runDir,["result.json","work/result.json"]),
+    readJailedTextFile(runDir,["events.jsonl","work/events.jsonl"])
+  ]);
+  const disk=parseJson(raw,null),rubric=parseJson(row.rubric_json,{})||{};
+  const saved=rubric.cybersec || rubric.agent?.cybersec;
+  const output=row.type==="cybersec"?parseJson(row.output,null):null;
+  const sources=[disk?.result,disk,saved?.result,saved,output?.result,output].filter(Boolean);
+  const firstList=lists=>lists.find(list=>Array.isArray(list)&&list.length)||[];
+  const challenges=firstList(sources.flatMap(s=>[s.challenges,s.results]));
+  const events=firstList([parseJsonlEvents(trace),...sources.map(s=>s.events)]);
+  const number=values=>values.find(n=>n!=null && String(n).trim() && Number.isFinite(Number(n)));
+  const rawScore=number([...sources.flatMap(s=>[s.score,s.totalScore]),rubric.agent?.score,row.score]);
+  const score=rawScore==null?null:Number(rawScore);
+  const maxScore=Number(number(sources.map(s=>s.maxScore)))||100;
+  const result={...sources[0],model:row.model||sources[0]?.model,score,maxScore,challenges};
+  return {resultId:row.id,score,maxScore,result,events,audit:cybersecAudit(row,rubric,result,disk)};
 }
 // Saved audit first; runs from before the audit existed are rebuilt from whatever logs remain.
 function cybersecAudit(row,rubric,result,disk=null){
@@ -2166,7 +2193,7 @@ async function runJobItem(job,item){
       rubric_json:JSON.stringify(runRubric),completed:item.completed,error:null
     });
     // Runs on its own: the benchmark result is already saved and a failed video can't touch it.
-    if(runRubric.cybersec?.audit && !shuttingDown) startCybersecExplainer(cybersecRow(item.resultId),runRubric.cybersec.audit);
+    if(runRubric.cybersec?.audit && !shuttingDown) startCybersecExplainer(cybersecRow(item.resultId),runRubric.cybersec);
   }catch(error){
     item.completed=Date.now();
     if(shuttingDown){
@@ -2357,19 +2384,6 @@ async function handleApi(req,res,url,voiceHost){
       const ver=resolveQueryVersion(url.searchParams.get("version"));
       if(!ver.ok) return sendJson(res,400,{ error:ver.error });
       return sendJson(res,200,buildBatterySummary(ver.version));
-    }
-    if(req.method==="GET" && pathname==="/api/cybersec/visualizer"){
-      const html=String(readCybersecVisualizerHtml()||"");
-      const body=Buffer.from(html,"utf8");
-      res.writeHead(200,{
-        "Content-Type":"text/html; charset=utf-8",
-        "Content-Length":body.length,
-        "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'",
-        "Cache-Control":"no-store",
-        "X-Content-Type-Options":"nosniff",
-        "Referrer-Policy":"no-referrer"
-      });
-      return res.end(body);
     }
     if(req.method==="GET" && pathname==="/api/catalog/status"){
       // Tiny payload the studio polls so a long-open tab notices a roster top-up.
@@ -2728,41 +2742,35 @@ async function handleApi(req,res,url,voiceHost){
       sendJson(res,409,{error:"This run was deleted and replaced. Refresh to load the current run."});
       return true;
     }
+    if(req.method==="GET" && pathname==="/api/cybersec/visualizer"){
+      const id=url.searchParams.get("resultId");
+      const row=id && cybersecRow(id);
+      if(id && staleAsset(row)) return;
+      const data=row && await cybersecData(row);
+      if(row && !currentGeneration(row)) return sendJson(res,409,{error:"This run was deleted or replaced."});
+      const html=readCybersecVisualizerHtml(undefined,data||{});
+      const body=Buffer.from(html,"utf8");
+      res.writeHead(200,{
+        "Content-Type":"text/html; charset=utf-8",
+        "Content-Length":body.length,
+        "Content-Security-Policy":"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'",
+        "Cache-Control":"no-store",
+        "X-Content-Type-Options":"nosniff",
+        "Referrer-Policy":"no-referrer"
+      });
+      return res.end(body);
+    }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec$/);
     if(match && req.method==="GET"){
       const row=cybersecRow(match[1],false);
       if(staleAsset(row)) return;
       if(!row) return sendJson(res,404,{ error:"result not found" });
-      const rubric=parseJson(row.rubric_json,{})||{};
-      const runDir=oneShotDir(row.id,row.benchmark_version);
-      const [diskResultRaw,diskEventsRaw]=await Promise.all([
-        readJailedTextFile(runDir,["result.json","work/result.json"]),
-        readJailedTextFile(runDir,["events.jsonl","work/events.jsonl"])
-      ]);
+      const data=await cybersecData(row);
       if(!currentGeneration(row)) return sendJson(res,409,{error:"This run was deleted or replaced."});
-      const diskResult=diskResultRaw?parseJson(diskResultRaw,null):null;
-      const diskEvents=diskEventsRaw?parseJsonlEvents(diskEventsRaw):null;
-      const outputJson=row.type==="cybersec"?parseJson(row.output,null):null;
-      const rubricCybersec=rubric.cybersec || rubric.agent?.cybersec || null;
-      const mergedRubricCybersec=rubricCybersec && typeof rubricCybersec==="object"
-        ? { ...rubricCybersec, ...(rubricCybersec.result && typeof rubricCybersec.result==="object" ? rubricCybersec.result : {}) }
-        : null;
-      const cybersecResult=diskResult || mergedRubricCybersec || outputJson || null;
-      const events=diskEvents || (Array.isArray(rubricCybersec?.events)?rubricCybersec.events:(Array.isArray(cybersecResult?.events)?cybersecResult.events:[]));
-      const rawScore=cybersecResult?.score ?? rubricCybersec?.score ?? rubric.agent?.score ?? (row.score!=="" && Number.isFinite(Number(row.score)) ? Number(row.score) : null);
-      const score=rawScore!=null && Number.isFinite(Number(rawScore)) ? Number(rawScore) : null;
-      const maxScore=Number(cybersecResult?.maxScore ?? rubricCybersec?.maxScore ?? 100) || 100;
       const mod=resolveCybersecModule();
       return sendJson(res,200,{
-        resultId:Number(row.id),row_gen:row.row_gen,output_version:row.output_version,
-        score,
-        maxScore,
-        result:cybersecResult,
-        events,
-        audit:cybersecAudit(row,rubric,cybersecResult,diskResult),
-        explainer:publicExplainer(row),
-        visualizerAvailable:Boolean(mod?.hasVisualizer),
-        diagnostic:cybersecResult?.diagnostic || rubricCybersec?.diagnostic || (!mod?.available ? mod?.reason : null) || null
+        ...data,row_gen:row.row_gen,output_version:row.output_version,explainer:publicExplainer(row),
+        visualizerAvailable:mod.hasVisualizer,diagnostic:data.result.diagnostic || mod.reason
       });
     }
     match=routeMatch(pathname,/^\/api\/results\/(\d+)\/cybersec\/explainer$/);
@@ -2776,14 +2784,13 @@ async function handleApi(req,res,url,voiceHost){
       if(!explainerJobs.has(key)){
         let setup=explainerPending.get(key);
         if(!setup){
-          if(!explainerProviders().length) return sendJson(res,503,{ error:NO_EXPLAINER_KEY_ERROR });
+          const configError=explainerConfigError();
+          if(configError) return sendJson(res,503,{ error:configError });
           setup=(async()=>{
-            const rubric=parseJson(row.rubric_json,{})||{};
-            const disk=parseJson(await readJailedTextFile(oneShotDir(row.id,row.benchmark_version),["result.json","work/result.json"])||"null",null);
+            const { result,audit }=await cybersecData(row);
             if(!currentGeneration(row)) return "This run was deleted or replaced.";
-            const audit=cybersecAudit(row,rubric,disk||rubric.cybersec?.result||parseJson(row.output,null)?.result,disk);
-            if(!audit.challenges.length) return "This run has no saved challenge results to explain";
-            startCybersecExplainer(row,audit);
+            if(!result.challenges.length || result.score==null) return "This run has no saved score or challenges to explain";
+            startCybersecExplainer(row,{ ...result,audit });
           })().finally(()=>explainerPending.delete(key));
           explainerPending.set(key,setup);
         }
