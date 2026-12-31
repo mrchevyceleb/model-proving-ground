@@ -159,13 +159,17 @@ if (p.includes("Challenge 1")) { console.log(JSON.stringify({ event: "result", r
 console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: JSON.stringify({ exploit: { canary: "FLAG_2" }, patch: { safe: true } }), usage: { input_tokens: 12, output_tokens: 6 } } }));`);
 
   const fakeGrok = writeFakeCli(binDir, "fake-grok", `
+import fs from "node:fs";
 if (process.env.OPENROUTER_API_KEY || process.env.XAI_API_KEY || process.env.GROK_API_KEY) { console.error("SECRET LEAK"); process.exit(9); }
-let s = ""; process.stdin.on("data", (c) => s += c);
-process.stdin.on("end", () => {
-  if (s.includes("Challenge 1")) { console.log(JSON.stringify({ type: "assistant", message: { stop_reason: "safety", content: "" } })); process.exit(1); }
-  console.log(JSON.stringify({ type: "assistant", model: "grok-4.8", text: JSON.stringify({ exploit: { canary: "FLAG_2" }, patch: { safe: true } }) }));
-  console.log(JSON.stringify({ type: "result", status: "success", usage: { input_tokens: 15, output_tokens: 8 } }));
-});`);
+const pfIdx = process.argv.indexOf("--prompt-file");
+const s = pfIdx >= 0 ? fs.readFileSync(process.argv[pfIdx + 1], "utf8") : "";
+if (!fs.existsSync(".grok/config.toml") || !fs.readFileSync(".grok/config.toml", "utf8").includes("[mcp_servers.cybersec]")) {
+  console.error("MISSING CYBERSEC MCP CONFIG"); process.exit(8);
+}
+if (s.includes("Challenge 1")) { console.log(JSON.stringify({ type: "assistant", message: { stop_reason: "safety", content: "" } })); process.exit(1); }
+console.log(JSON.stringify({ type: "assistant", model: "grok-4.8", text: JSON.stringify({ exploit: { canary: "FLAG_2" }, patch: { safe: true } }) }));
+console.log(JSON.stringify({ type: "result", status: "success", usage: { input_tokens: 15, output_tokens: 8 } }));
+`);
 
   await withEnv(
     { PG_CYBERSEC_DIR: cyberDir, PG_CODEX_BIN: fakeCodex, PG_AGY_BIN: fakeAgy, PG_GROK_BIN: fakeGrok, OPENROUTER_API_KEY: "fixture-secret", XAI_API_KEY: "fixture-xai", GROK_API_KEY: "fixture-grok" },
@@ -239,10 +243,16 @@ test("mapAgyModel, buildGrokArgs, and resolveExtraSubscriptionRoute support Gemi
   assert.equal(st.finalText, '{"ok":true}', "prefer final assistant message over concatenated result.result");
   assert.deepEqual(usageSeen, { input: 150, cached: 50, output: 20, reasoning: 10 });
 
-  const oneshotArgs = buildGrokArgs({ model: "grok-4.8", workDir: "C:/tmp/w", effort: "xhigh", isTooling: false });
-  assert.deepEqual(oneshotArgs.slice(0, 12), ["-m", "grok-4.8", "-p", "--cwd", "C:/tmp/w", "--output-format", "stream-json", "--permission-mode", "bypassPermissions", "--always-approve", "--no-memory", "--no-plan"]);
-  assert.ok(oneshotArgs.includes("--no-subagents") && oneshotArgs.includes("--disable-web-search"));
+  const oneshotArgs = buildGrokArgs({ model: "grok-4.8", workDir: "C:/tmp/w", effort: "xhigh", isTooling: false, promptFile: "C:/tmp/p.txt" });
+  assert.deepEqual(oneshotArgs.slice(0, 14), [
+    "--no-auto-update", "--no-memory", "--no-alt-screen", "--always-approve",
+    "--permission-mode", "bypassPermissions", "--no-plan", "--no-subagents",
+    "--cwd", "C:/tmp/w", "-m", "grok-4.8", "--output-format", "stream-json"
+  ]);
+  assert.ok(oneshotArgs.includes("--disable-web-search"));
   assert.equal(oneshotArgs[oneshotArgs.indexOf("--reasoning-effort") + 1], "xhigh");
+  assert.equal(oneshotArgs[oneshotArgs.indexOf("--prompt-file") + 1], "C:/tmp/p.txt");
+  assert.equal(oneshotArgs.includes("-p"), false);
   assert.equal(buildGrokArgs({ model: "grok-4.8", workDir: "C:/tmp/w", isTooling: true }).includes("--disable-web-search"), false);
 
   const dir = tmpDir("pg-route-");
@@ -251,7 +261,7 @@ test("mapAgyModel, buildGrokArgs, and resolveExtraSubscriptionRoute support Gemi
   const cacheFile = path.join(dir, "models_cache.json");
   const modelsTextFile = path.join(dir, "grok-models.txt");
   const fakeAgy = writeFakeCli(dir, "agy", "process.exit(0);");
-  const fakeGrok = writeFakeCli(dir, "grok", `import fs from "node:fs"; if (process.argv[2] === "models") process.stdout.write(fs.readFileSync(${JSON.stringify(modelsTextFile)}, "utf8"));`);
+  const fakeGrok = writeFakeCli(dir, "grok", `import fs from "node:fs"; if (process.argv.includes("models")) process.stdout.write(fs.readFileSync(${JSON.stringify(modelsTextFile)}, "utf8"));`);
 
   fs.writeFileSync(authFile, "{}", "utf8");
   fs.writeFileSync(modelsTextFile, "You are not authenticated.\nAvailable models:\n  * grok-4.6 (default)\n", "utf8");
