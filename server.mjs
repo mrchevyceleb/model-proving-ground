@@ -22,12 +22,14 @@ import { createTrailerStore, TRAILER_SYNC_QUERY } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest, cliV3SystemPrompt } from "./oneshot-cli.mjs";
 import {
   shouldFallbackFromSubscription,
-  grokExe,
   grokCliStatus,
   discoverGrokCatalog,
   normalizeGrokModelId,
   hasGrokEffortSuffix,
   formatGrokDisplayName,
+  grokSupportedEfforts,
+  grokDefaultEffort,
+  grokV3SystemPrompt,
   mapGrokEffort
 } from "./subscription-cli-ext.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
@@ -290,7 +292,23 @@ function ensureTagsInVocabulary(tags){
 function serializeModel(row){
   if(!row) return row;
   const { tags_json, ...rest } = row;
-  return { ...rest, tags:parseTagList(tags_json) };
+  const model={ ...rest, tags:parseTagList(tags_json) };
+  if(model.source==="grok-cli"){
+    model.supported_efforts=grokSupportedEfforts(model.openrouter_id);
+  }
+  return model;
+}
+function upsertPinnedModel({ existing, modelId, displayName, provider, source, requestedColor, reasoningLevel, hasTags, tagsJson }){
+  const color=String(requestedColor || existing?.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
+  if(existing){
+    if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
+    else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
+    return { status:200, model:serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)) };
+  }
+  const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
+  const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+    .run(allocateModelId(),modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
+  return { status:201, model:serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))) };
 }
 
 // Allocate row ids that are unique across EVERY machine sharing the canonical
@@ -2299,6 +2317,7 @@ async function livePromptBlueprints(tests, version){
   const isV3=version===V3_VERSION;
   const detected=isV3?detectTools({ versions:"background", rootDir:__dirname }):null;
   const viaCli=isV3 && process.env.PG_V3_ALLOW_SUBSCRIPTION_CLI==="1";
+  const hasGrokCli=isV3 && (grokCliStatus().available || Boolean(db.prepare("SELECT 1 FROM models WHERE source='grok-cli' AND archived=0 LIMIT 1").get()));
   const blueprints={};
   for(const test of tests){
     const blueprint=buildRuntimePromptBlueprint(test.id, version, detected);
@@ -2316,7 +2335,10 @@ async function livePromptBlueprints(tests, version){
         messages:buildCybersecMessages({ challenge, index, total:challenges.length })
       }));
       if(!challenges.length) blueprint.note=diagnostic||"The cybersecurity module isn't available on this host, so its challenge prompts can't be shown.";
-    }else if(viaCli) blueprint.cliSystem=cliV3SystemPrompt(blueprint.system);
+    }else{
+      if(viaCli) blueprint.cliSystem=cliV3SystemPrompt(blueprint.system);
+      if(hasGrokCli) blueprint.grokCliSystem=grokV3SystemPrompt(test, blueprint);
+    }
     blueprints[test.id]=blueprint;
   }
   return blueprints;
@@ -2324,12 +2346,19 @@ async function livePromptBlueprints(tests, version){
 // What a V3 run was really sent before its first reply, when its checkpoint is on this machine.
 async function sentMessages(row){
   if(classifyResultVersion(row)!==V3_VERSION) return null;
-  const saved=parseJson(await readJailedTextFile(oneShotDir(row.id,row.benchmark_version),["state.json"],50_000_000)||"null",null);
+  const runDir=oneShotDir(row.id,row.benchmark_version);
+  const saved=parseJson(await readJailedTextFile(runDir,["state.json"],50_000_000)||"null",null);
   // Run ids can be reused after a delete, so the checkpoint has to be this run's.
-  if(!saved?.key?.endsWith(`|${row.created}`)) return null;
-  const messages=saved.chatMessages||saved.messages||[];
-  const firstReply=messages.findIndex(message=>message.role==="assistant");
-  return firstReply>0?messages.slice(0,firstReply):null;
+  if(saved?.key?.endsWith(`|${row.created}`)){
+    const messages=saved.chatMessages||saved.messages||[];
+    const firstReply=messages.findIndex(message=>message.role==="assistant");
+    if(firstReply>0) return messages.slice(0,firstReply);
+  }
+  const cliSaved=parseJson(await readJailedTextFile(runDir,["cli.json"],50_000_000)||"null",null);
+  if(cliSaved?.key?.endsWith(`|${row.created}`) && Array.isArray(cliSaved.sentMessages) && cliSaved.sentMessages.length){
+    return cliSaved.sentMessages;
+  }
+  return null;
 }
 const VIDEO_HEADERS={"Content-Type":"video/mp4","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"};
 // Ignore malformed or multipart ranges. Only GET selects a subset of the file.
@@ -2435,7 +2464,7 @@ async function handleApi(req,res,url,voiceHost){
     }
     if(req.method==="GET" && pathname==="/api/grok-catalog"){
       const refresh=url.searchParams.get("fresh")==="1" || url.searchParams.get("refresh")==="1";
-      const catalog=discoverGrokCatalog({ refresh });
+      const catalog=await discoverGrokCatalog({ refresh });
       return sendJson(res,200,catalog);
     }
     if(req.method==="GET" && (pathname==="/api/export/csv" || (pathname==="/api/exports" && url.searchParams.get("format")==="csv"))){
@@ -2599,16 +2628,8 @@ async function handleApi(req,res,url,voiceHost){
         const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=?").get(modelId);
         if(existing&&existing.source!==source) return sendJson(res,409,{ error:"That model name is already in use from another source" });
         const provider=String(body.provider||existing?.provider||"Manual").trim().slice(0,60)||"Manual";
-        const color=String(body.color||existing?.color||COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count%COLORS.length]);
-        if(existing){
-          if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
-          else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
-          return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
-        }
-        const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-        const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
-          .run(allocateModelId(),modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
-        return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
+        const saved=upsertPinnedModel({ existing, modelId, displayName, provider, source, requestedColor:body.color, reasoningLevel, hasTags, tagsJson });
+        return sendJson(res,saved.status,saved.model);
       }
       if(source==="grok-cli"){
         const cliModel=normalizeGrokModelId(body.modelId ?? body.openrouterId ?? "");
@@ -2621,22 +2642,14 @@ async function handleApi(req,res,url,voiceHost){
         if(hasGrokEffortSuffix(cliModel)){
           reasoningLevel=null;
         }else if(body.reasoningLevel===undefined){
-          reasoningLevel=mapGrokEffort(existing?.reasoning_level ?? "xhigh", cliModel);
+          reasoningLevel=mapGrokEffort(existing?.reasoning_level ?? grokDefaultEffort(cliModel), cliModel);
         }else{
           reasoningLevel=mapGrokEffort(reasoningLevel, cliModel);
         }
-        const displayName=String(body.displayName || formatGrokDisplayName(cliModel)).trim().slice(0,100);
-        const provider=String(body.provider || (/^grok(?:[-.]|$)/i.test(cliModel)?"xAI":"Grok CLI")).trim().slice(0,60);
-        const color=String(body.color || existing?.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
-        if(existing){
-          if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
-          else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
-          return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
-        }
-        const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-        const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
-          .run(allocateModelId(),modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
-        return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
+        const displayName=String(body.displayName || existing?.display_name || formatGrokDisplayName(cliModel)).trim().slice(0,100);
+        const provider=String(body.provider || existing?.provider || (/^grok(?:[-.]|$)/i.test(cliModel)?"xAI":"Grok CLI")).trim().slice(0,60);
+        const saved=upsertPinnedModel({ existing, modelId, displayName, provider, source, requestedColor:body.color, reasoningLevel, hasTags, tagsJson });
+        return sendJson(res,saved.status,saved.model);
       }
       const modelId=String(body.modelId ?? body.openrouterId ?? "").trim();
       if(!modelId || modelId.length>200 || /[\u0000-\u001f\u007f]/.test(modelId)) return sendJson(res,400,{ error:source==="lm-studio"?"Enter a valid LM Studio model id":"Enter a valid OpenRouter model id" });
@@ -2650,16 +2663,8 @@ async function handleApi(req,res,url,voiceHost){
       }
       const displayName=String(body.displayName || modelId.split("/").at(-1)).trim().slice(0,100);
       const provider=String(body.provider || (source==="lm-studio"?"LM Studio":modelId.split("/")[0])).trim().slice(0,60);
-      const color=String(body.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
-      if(existing){
-        if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
-        else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
-        return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
-      }
-      const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
-      const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
-        .run(allocateModelId(),modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
-      return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
+      const saved=upsertPinnedModel({ existing, modelId, displayName, provider, source, requestedColor:body.color, reasoningLevel, hasTags, tagsJson });
+      return sendJson(res,saved.status,saved.model);
     }
     let match=routeMatch(pathname,/^\/api\/models\/(\d+)$/);
     if(match && req.method==="PATCH"){
@@ -3141,7 +3146,7 @@ async function handleApi(req,res,url,voiceHost){
       if(!models.length || models.length!==modelIds.length) return sendJson(res,400,{ error:"Select a valid model" });
       if(models.some(model=>model.source==="manual")) return sendJson(res,400,{ error:"Manual models can't be auto-run. Use Document result instead." });
       if(version!==V3_VERSION && models.some(model=>model.source==="grok-cli")) return sendJson(res,400,{ error:"Grok CLI models run on Proving Ground V3 (v3.0) only." });
-      if(models.some(model=>model.source==="grok-cli") && !grokExe()) return sendJson(res,503,{ error:"Grok Build CLI (grok) was not found on PATH, ~/.local/bin/grok, or ~/.grok/bin. Install grok or set PG_GROK_BIN, restart Studio, and try again." });
+      if(models.some(model=>model.source==="grok-cli") && !grokCliStatus().available) return sendJson(res,503,{ error:"Grok Build CLI (grok) was not found on PATH, ~/.local/bin/grok, or ~/.grok/bin. Install grok or set PG_GROK_BIN, restart Studio, and try again." });
       const missingProviders=[...new Map(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&prov.id!=="grok-cli"&&!prov.key).map(prov=>[prov.id,prov])).values()];
       if(missingProviders.length) return sendJson(res,503,{ error:missingKeyMessage(missingProviders) });
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : battery.tests.map(test=>test.id);

@@ -69,7 +69,7 @@ export function subscriptionRoute(model, { isV3 = true } = {}){
     if(!isV3) return null;
     const cliModel = normalizeGrokModelId(model.openrouter_id);
     if(!cliModel) return null;
-    return { harness:"grok", model:cliModel, via:"Grok Build CLI · Ultra", explicitCli:true };
+    return { harness:"grok", model:cliModel, via:"Grok Build CLI · Ultra" };
   }
   if(process.env.PG_ONESHOT_SUBSCRIPTIONS==="0" || String(model.source||"openrouter")!=="openrouter") return null;
   const id = String(model.openrouter_id||"");

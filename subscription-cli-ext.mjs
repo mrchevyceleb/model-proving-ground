@@ -144,13 +144,25 @@ export function formatGrokDisplayName(modelId) {
   return label.join(" ");
 }
 
-export function grokExe({ env = process.env, platform = process.platform, homeDir = os.homedir() } = {}) {
+export function grokExe({ env = process.env, platform = process.platform, homeDir = os.homedir(), refresh = false } = {}) {
+  const isDefault = env === process.env && platform === process.platform && homeDir === os.homedir();
+  const exeKey = isDefault
+    ? `${env.PG_GROK_BIN ?? "\0"}|${env.PATH ?? ""}|${env.Path ?? ""}|${env.USERPROFILE ?? ""}`
+    : null;
+  const now = Date.now();
+  if (isDefault && !refresh && grokExeCache && grokExeCache.key === exeKey && now - grokExeCache.at < grokStatusTtlMs()) {
+    return grokExeCache.bin;
+  }
+  const cacheAndReturn = (bin) => {
+    if (isDefault) grokExeCache = { key: exeKey, at: Date.now(), bin };
+    return bin;
+  };
   if (env.PG_GROK_BIN !== undefined) {
     const override = String(env.PG_GROK_BIN || "").trim();
-    return override && isRunnableFile(override, { allowScript: true, platform }) ? override : null;
+    return cacheAndReturn(override && isRunnableFile(override, { allowScript: true, platform }) ? override : null);
   }
   const fromPath = findBinaryOnPath(platform === "win32" ? ["grok.exe", "grok"] : ["grok"], env, platform);
-  if (fromPath) return fromPath;
+  if (fromPath) return cacheAndReturn(fromPath);
 
   const candidates = platform === "win32"
     ? [
@@ -162,9 +174,9 @@ export function grokExe({ env = process.env, platform = process.platform, homeDi
         path.join(homeDir, ".grok", "bin", "grok")
       ];
   for (const candidate of candidates) {
-    if (isRunnableFile(candidate, { platform })) return candidate;
+    if (isRunnableFile(candidate, { platform })) return cacheAndReturn(candidate);
   }
-  return null;
+  return cacheAndReturn(null);
 }
 
 function stripAnsi(text) {
@@ -268,13 +280,68 @@ export function parseGrokModelsOutput(text) {
   };
 }
 
-function readGrokModelsCacheFile(cachePath = grokModelsCachePath()) {
+let grokExeCache = null;
+let grokStatusCache = null;
+let grokDiskCache = null;
+let grokModelsCache = null;
+let grokVersionCache = null;
+let grokCatalogCache = null;
+let grokCatalogInFlight = null;
+const GROK_MODELS_TTL_MS = 60_000;
+const GROK_PROBE_MAX_BYTES = 256 * 1024;
+const GROK_LOGIN_NOTICE = "Not signed in to Grok Build CLI. Run `grok login` to use your Ultra subscription (XAI_API_KEY / GROK_API_KEY are stripped automatically).";
+
+function envTtlMs(name, fallback) {
+  const raw = process.env[name];
+  return raw !== undefined && String(raw).trim() !== "" ? Math.max(0, Number(raw) || 0) : fallback;
+}
+function grokStatusTtlMs() {
+  return envTtlMs("PG_GROK_STATUS_TTL_MS", 5_000);
+}
+function grokCatalogTtlMs() {
+  return envTtlMs("PG_GROK_CATALOG_TTL_MS", 15_000);
+}
+function grokMissCooldownMs() {
+  return envTtlMs("PG_GROK_MODELS_MISS_COOLDOWN_MS", 15_000);
+}
+
+function statMtimeMs(filePath) {
+  if (!filePath) return 0;
+  try { return fs.statSync(filePath).mtimeMs; } catch { return 0; }
+}
+
+function grokEnvFingerprint() {
+  return [
+    process.env.PG_GROK_BIN ?? "\0",
+    process.env.PATH ?? "",
+    process.env.Path ?? "",
+    process.env.USERPROFILE ?? "",
+    process.env.PG_GROK_HOME ?? "",
+    process.env.PG_GROK_AUTH_FILE ?? "",
+    process.env.PG_GROK_MODELS_CACHE ?? "",
+    process.env.PG_GROK_MODELS ?? ""
+  ].join("|");
+}
+
+function readGrokModelsCacheFile(cachePath = grokModelsCachePath(), { refresh = false } = {}) {
+  const now = Date.now();
+  if (!refresh && grokDiskCache && grokDiskCache.cachePath === cachePath && now - grokDiskCache.checkedAt < grokStatusTtlMs()) {
+    return grokDiskCache.value;
+  }
   const models = new Set();
   const effortsByModel = new Map();
   let mtimeMs = 0;
   try {
-    if (!cachePath || !fs.existsSync(cachePath)) return { exists: false, mtimeMs: 0, models, effortsByModel };
+    if (!cachePath || !fs.existsSync(cachePath)) {
+      const empty = { exists: false, mtimeMs: 0, models, effortsByModel };
+      grokDiskCache = { cachePath, checkedAt: now, value: empty };
+      return empty;
+    }
     mtimeMs = fs.statSync(cachePath).mtimeMs;
+    if (!refresh && grokDiskCache && grokDiskCache.cachePath === cachePath && grokDiskCache.value.exists && grokDiskCache.value.mtimeMs === mtimeMs) {
+      grokDiskCache.checkedAt = now;
+      return grokDiskCache.value;
+    }
     const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
     const map = parsed?.models;
     if (map && typeof map === "object" && !Array.isArray(map)) {
@@ -298,28 +365,65 @@ function readGrokModelsCacheFile(cachePath = grokModelsCachePath()) {
         }
       }
     }
-    return { exists: true, mtimeMs, models, effortsByModel };
+    const value = { exists: true, mtimeMs, models, effortsByModel };
+    grokDiskCache = { cachePath, checkedAt: now, value };
+    return value;
   } catch {
-    return { exists: false, mtimeMs: 0, models, effortsByModel };
+    const empty = { exists: false, mtimeMs: 0, models, effortsByModel };
+    grokDiskCache = { cachePath, checkedAt: now, value: empty };
+    return empty;
   }
 }
 
-let grokModelsCache = null;
-let grokVersionCache = null;
-let grokCatalogCache = null;
-const GROK_MODELS_TTL_MS = 60_000;
-const GROK_CATALOG_TTL_MS = 15_000;
-function grokMissCooldownMs() {
-  const raw = process.env.PG_GROK_MODELS_MISS_COOLDOWN_MS;
-  return raw !== undefined && String(raw).trim() !== "" ? Math.max(0, Number(raw) || 0) : 15_000;
+export function grokSupportedEfforts(model, effortsByModel = null) {
+  const clean = normalizeGrokModelId(model);
+  if (!clean || hasGrokEffortSuffix(clean)) return [];
+  const key = clean.toLowerCase();
+  const map = effortsByModel || readGrokModelsCacheFile().effortsByModel;
+  const cachedSet = map?.get(key);
+  let list = cachedSet
+    ? GROK_VALID_EFFORTS.filter((e) => cachedSet.has(e))
+    : [...GROK_VALID_EFFORTS];
+  if (key === "grok-4.5") list = list.filter((e) => e !== "xhigh");
+  return list.length ? list : ["low", "medium", "high"];
 }
 
-function resolveSpawnTarget(bin, args) {
+export function grokDefaultEffort(model, effortsByModel = null) {
+  const supported = grokSupportedEfforts(model, effortsByModel);
+  if (!supported.length) return null;
+  return supported.includes("xhigh") ? "xhigh" : supported[supported.length - 1];
+}
+
+function quoteWinCmdArg(arg, { alwaysQuote = false } = {}) {
+  const s = String(arg ?? "");
+  if (/[\r\n\0]/.test(s)) {
+    throw new Error("Windows batch shim arguments cannot contain newlines or NUL bytes");
+  }
+  if (!alwaysQuote && s && /^[A-Za-z0-9_./:@\\-]+$/.test(s) && !s.endsWith("\\")) {
+    return s;
+  }
+  const escaped = s
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\+)$/, "$1$1");
+  return `"${escaped.replace(/%/g, '"^%"')}"`;
+}
+
+export function resolveSpawnTarget(bin, args = [], { platform = process.platform, env = process.env } = {}) {
+  const list = Array.isArray(args) ? args.map((a) => String(a)) : [];
   if (/\.(?:mjs|cjs|js)$/i.test(String(bin || ""))) {
-    return { cmd: process.execPath, args: [bin, ...args], shell: false };
+    return { cmd: process.execPath, args: [bin, ...list], shell: false, windowsVerbatimArguments: false };
   }
-  const isWinBatch = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(String(bin || ""));
-  return { cmd: bin, args, shell: isWinBatch };
+  if (platform === "win32" && /\.(?:cmd|bat)$/i.test(String(bin || ""))) {
+    const quoted = [quoteWinCmdArg(bin, { alwaysQuote: true }), ...list.map((a) => quoteWinCmdArg(a))];
+    const comspec = env?.ComSpec && !/\s/.test(String(env.ComSpec)) ? String(env.ComSpec) : "cmd.exe";
+    return {
+      cmd: comspec,
+      args: ["/d", "/s", "/c", `"${quoted.join(" ")}"`],
+      shell: false,
+      windowsVerbatimArguments: true
+    };
+  }
+  return { cmd: bin, args: list, shell: false, windowsVerbatimArguments: false };
 }
 
 export function cleanGrokEnv({ allowToolVars = false, isolateCompat = false, extra = {} } = {}) {
@@ -334,69 +438,207 @@ export function cleanGrokEnv({ allowToolVars = false, isolateCompat = false, ext
   return env;
 }
 
-export function probeGrokVersion(bin = grokExe(), { refresh = false } = {}) {
+function getGrokEnvSnapshot({ refresh = false } = {}) {
+  const envKey = grokEnvFingerprint();
+  const now = Date.now();
+  if (!refresh && grokStatusCache && grokStatusCache.envKey === envKey && now - grokStatusCache.at < grokStatusTtlMs()) {
+    return grokStatusCache;
+  }
+  const bin = grokExe({ refresh });
+  const authPath = grokAuthPath();
+  const cachePath = grokModelsCachePath();
+  const authMtime = statMtimeMs(authPath);
+  const cacheMtime = statMtimeMs(cachePath);
+  const hasAuth = bin ? grokHasAuth(authPath) : false;
+  const overrideRaw = process.env.PG_GROK_MODELS ?? "";
+  const cacheKey = `${bin || ""}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw}`;
+  const snap = { envKey, at: now, bin, authPath, authMtime, hasAuth, cachePath, cacheMtime, overrideRaw, cacheKey };
+  grokStatusCache = snap;
+  return snap;
+}
+
+function parseGrokOverrideModels(overrideRaw) {
+  const list = String(overrideRaw || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const orderedModels = list
+    .map((id, idx) => ({ id, isDefault: idx === 0, isGrok: /^grok(?:[-.]|$)/i.test(id) }))
+    .sort(compareGrokModelPriority);
+  return {
+    ok: true,
+    authenticated: true,
+    defaultModel: orderedModels[0]?.id || null,
+    models: new Set(list.map((s) => s.toLowerCase())),
+    orderedModels,
+    notice: null
+  };
+}
+
+function interpretGrokModelsProbe({ exitCode, error, stdout, stderr, timedOut = false }) {
+  if (error) {
+    return {
+      ok: false,
+      authenticated: false,
+      defaultModel: null,
+      models: new Set(),
+      orderedModels: [],
+      notice: `Could not run grok models: ${error.message || error}`
+    };
+  }
+  if (timedOut) {
+    return {
+      ok: false,
+      authenticated: false,
+      defaultModel: null,
+      models: new Set(),
+      orderedModels: [],
+      notice: "Timed out running `grok models`."
+    };
+  }
+  const combined = `${stdout || ""}\n${stderr || ""}`.trim();
+  const parsed = parseGrokModelsOutput(combined);
+  if (exitCode !== 0) {
+    const detail = stripAnsi(combined).split(/\r?\n/).map((l) => l.trim()).find(Boolean) || `exit ${exitCode}`;
+    return {
+      ok: false,
+      authenticated: false,
+      defaultModel: null,
+      models: new Set(),
+      orderedModels: [],
+      notice: !parsed.authenticated
+        ? GROK_LOGIN_NOTICE
+        : `grok models failed (exit ${exitCode}): ${detail.slice(0, 200)}`
+    };
+  }
+  if (!parsed.authenticated) {
+    return {
+      ok: true,
+      authenticated: false,
+      defaultModel: null,
+      models: new Set(),
+      orderedModels: [],
+      notice: GROK_LOGIN_NOTICE
+    };
+  }
+  if (!combined) {
+    return {
+      ok: false,
+      authenticated: false,
+      defaultModel: null,
+      models: new Set(),
+      orderedModels: [],
+      notice: "grok models returned empty output. Run `grok login` or verify your Grok Build CLI installation."
+    };
+  }
+  return {
+    ok: true,
+    authenticated: true,
+    defaultModel: parsed.defaultModel,
+    models: parsed.models,
+    orderedModels: parsed.orderedModels,
+    notice: null
+  };
+}
+
+function runGrokProbeAsync(bin, args, { timeoutMs = 8_000 } = {}) {
+  return new Promise((resolve) => {
+    let target;
+    try {
+      target = resolveSpawnTarget(bin, args);
+    } catch (error) {
+      return resolve({ exitCode: 1, error, stdout: "", stderr: "", timedOut: false });
+    }
+    let settled = false;
+    let timedOut = false;
+    let stdout = "";
+    let stderr = "";
+    let child;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+    let timer = null;
+    try {
+      child = spawn(target.cmd, target.args, {
+        env: cleanGrokEnv(),
+        windowsHide: true,
+        shell: Boolean(target.shell),
+        windowsVerbatimArguments: Boolean(target.windowsVerbatimArguments),
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+    } catch (error) {
+      return done({ exitCode: 1, error, stdout: "", stderr: "", timedOut: false });
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child);
+    }, timeoutMs);
+    child.stdout?.on("data", (chunk) => {
+      if (stdout.length < GROK_PROBE_MAX_BYTES) stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < GROK_PROBE_MAX_BYTES) stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => done({ exitCode: 1, error, stdout, stderr, timedOut }));
+    child.on("close", (code) => done({ exitCode: code ?? 1, error: null, stdout, stderr, timedOut }));
+  });
+}
+
+async function probeGrokVersionAsync(bin, { refresh = false } = {}) {
   if (!bin) return null;
-  if (!refresh && grokVersionCache && grokVersionCache.bin === bin) {
+  if (!refresh && grokVersionCache && grokVersionCache.bin === bin && Date.now() - grokVersionCache.at < GROK_MODELS_TTL_MS) {
     return grokVersionCache.version;
   }
-  let version = null;
-  try {
-    const target = resolveSpawnTarget(bin, ["--no-auto-update", "--version"]);
-    const res = spawnSync(target.cmd, target.args, {
-      encoding: "utf8",
-      timeout: 4_000,
-      windowsHide: true,
-      shell: target.shell,
-      env: cleanGrokEnv()
-    });
-    const combined = stripAnsi(`${res.stdout || ""}\n${res.stderr || ""}`).trim();
-    const firstLine = combined.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
-    if (!res.error && firstLine && !/^error:/i.test(firstLine)) {
-      version = firstLine.slice(0, 120);
-    }
-  } catch {}
-  grokVersionCache = { bin, version };
+  const res = await runGrokProbeAsync(bin, ["--no-auto-update", "--version"], { timeoutMs: 4_000 });
+  const combined = stripAnsi(`${res.stdout || ""}\n${res.stderr || ""}`).trim();
+  const firstLine = combined.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
+  const version = !res.error && !res.timedOut && res.exitCode === 0 && firstLine && !/^error:/i.test(firstLine)
+    ? firstLine.slice(0, 120)
+    : null;
+  grokVersionCache = { bin, at: Date.now(), version };
   return version;
 }
 
-export function grokCliStatus() {
-  const bin = grokExe();
-  if (!bin) {
+export function grokCliStatus({ refresh = false } = {}) {
+  const snap = getGrokEnvSnapshot({ refresh });
+  if (!snap.bin) {
     return { available: false, authenticated: false, version: null, defaultEffort: "xhigh" };
   }
-  const hasAuth = grokHasAuth();
-  const cachedVer = grokVersionCache?.bin === bin ? grokVersionCache.version : null;
-  const cachedAuth = grokCatalogCache?.bin === bin ? grokCatalogCache.value?.authenticated : null;
+  const now = Date.now();
+  const catalogFresh = Boolean(
+    grokCatalogCache &&
+    grokCatalogCache.bin === snap.bin &&
+    grokCatalogCache.authPath === snap.authPath &&
+    grokCatalogCache.authMtime === snap.authMtime &&
+    grokCatalogCache.overrideRaw === snap.overrideRaw &&
+    now - grokCatalogCache.at < grokCatalogTtlMs()
+  );
+  const cachedVer = catalogFresh
+    ? grokCatalogCache.value.version
+    : (grokVersionCache?.bin === snap.bin ? grokVersionCache.version : null);
+  const authenticated = catalogFresh
+    ? Boolean(grokCatalogCache.value.authenticated)
+    : Boolean(snap.overrideRaw.trim() !== "" || snap.hasAuth);
   return {
     available: true,
-    authenticated: Boolean(cachedAuth ?? hasAuth),
+    authenticated,
     version: cachedVer,
     defaultEffort: "xhigh"
   };
 }
 
 export function grokAvailableModels({ wantedModel = null, refresh = false } = {}) {
-  const bin = grokExe();
-  if (!bin) return { authenticated: false, models: new Set(), orderedModels: [], defaultModel: null };
-  const authPath = grokAuthPath();
-  const hasAuth = grokHasAuth(authPath);
-  if (!hasAuth) return { authenticated: false, models: new Set(), orderedModels: [], defaultModel: null };
+  const snap = getGrokEnvSnapshot({ refresh: true });
+  const { bin, authPath, authMtime, hasAuth, cachePath, overrideRaw } = snap;
+  if (!bin || !hasAuth) return { authenticated: false, models: new Set(), orderedModels: [], defaultModel: null };
 
-  const cachePath = grokModelsCachePath();
-  let authMtime = 0;
-  try { authMtime = fs.statSync(authPath).mtimeMs; } catch {}
-  let cacheMtime = 0;
-  try { cacheMtime = fs.statSync(cachePath).mtimeMs; } catch {}
-
-  const overrideRaw = process.env.PG_GROK_MODELS;
-  const cacheKey = `${bin}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw ?? ""}`;
+  let cacheMtime = snap.cacheMtime;
+  const cacheKey = snap.cacheKey;
   const wanted = wantedModel ? String(wantedModel).trim().toLowerCase() : null;
   const now = Date.now();
 
-  if (overrideRaw !== undefined && String(overrideRaw).trim() !== "") {
-    const list = String(overrideRaw).split(",").map((s) => s.trim()).filter(Boolean);
-    const orderedModels = list.map((id, idx) => ({ id, isDefault: idx === 0, isGrok: /^grok(?:[-.]|$)/i.test(id) })).sort(compareGrokModelPriority);
-    const value = { authenticated: true, defaultModel: orderedModels[0]?.id || null, models: new Set(list.map((s) => s.toLowerCase())), orderedModels };
+  if (overrideRaw.trim() !== "") {
+    const value = parseGrokOverrideModels(overrideRaw);
     grokModelsCache = { key: cacheKey, at: now, lastLiveAt: now, value };
     return value;
   }
@@ -412,16 +654,18 @@ export function grokAvailableModels({ wantedModel = null, refresh = false } = {}
 
   // Fast path: if models_cache.json already contains the requested model (and we didn't force refresh
   // or observe an unauthenticated CLI state), use it without spawning a subprocess.
-  const diskCache = readGrokModelsCacheFile(cachePath);
+  const diskCache = readGrokModelsCacheFile(cachePath, { refresh });
   const previousUnauth = grokModelsCache?.key === cacheKey && grokModelsCache.value.authenticated === false;
   if (!refresh && !previousUnauth && diskCache.exists && diskCache.models.size > 0 && (!wanted || diskCache.models.has(wanted))) {
-    const orderedModels = [...diskCache.models].map((id) => ({ id, isDefault: false, isGrok: /^grok(?:[-.]|$)/i.test(id) })).sort(compareGrokModelPriority);
+    const orderedModels = [...diskCache.models]
+      .map((id) => ({ id, isDefault: false, isGrok: /^grok(?:[-.]|$)/i.test(id) }))
+      .sort(compareGrokModelPriority);
     const value = { authenticated: true, defaultModel: null, models: new Set(diskCache.models), orderedModels };
     grokModelsCache = { key: cacheKey, at: now, lastLiveAt: grokModelsCache?.lastLiveAt || 0, value };
     return value;
   }
 
-  // Live refresh via `grok --no-auto-update models` (also updates models_cache.json on disk for newly launched models).
+  // Live refresh via `grok --no-auto-update models` (updates models_cache.json for newly launched models).
   let value;
   try {
     const target = resolveSpawnTarget(bin, ["--no-auto-update", "models"]);
@@ -429,163 +673,144 @@ export function grokAvailableModels({ wantedModel = null, refresh = false } = {}
       encoding: "utf8",
       timeout: 8_000,
       windowsHide: true,
-      shell: target.shell,
+      shell: Boolean(target.shell),
+      windowsVerbatimArguments: Boolean(target.windowsVerbatimArguments),
       env: cleanGrokEnv()
     });
-    const combined = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
-    if (res.error || !combined) {
-      value = diskCache.exists && diskCache.models.size > 0
-        ? { authenticated: true, defaultModel: null, models: new Set(diskCache.models), orderedModels: [...diskCache.models].map((id) => ({ id, isDefault: false, isGrok: /^grok(?:[-.]|$)/i.test(id) })).sort(compareGrokModelPriority) }
-        : { authenticated: false, defaultModel: null, models: new Set(), orderedModels: [] };
-    } else {
-      const parsed = parseGrokModelsOutput(combined);
-      if (parsed.authenticated) {
-        const refreshedDisk = readGrokModelsCacheFile(cachePath);
-        if (parsed.models.size === 0) {
-          for (const m of refreshedDisk.models) {
-            parsed.models.add(m);
-            parsed.orderedModels.push({ id: m, isDefault: false, isGrok: /^grok(?:[-.]|$)/i.test(m) });
-          }
-          parsed.orderedModels.sort(compareGrokModelPriority);
-        }
-        cacheMtime = refreshedDisk.mtimeMs || cacheMtime;
-      }
-      value = parsed;
+    value = interpretGrokModelsProbe({
+      exitCode: res.status ?? (res.error ? 1 : 0),
+      error: res.error || null,
+      stdout: res.stdout || "",
+      stderr: res.stderr || "",
+      timedOut: res.error?.code === "ETIMEDOUT"
+    });
+    if (value.authenticated) {
+      cacheMtime = readGrokModelsCacheFile(cachePath, { refresh: true }).mtimeMs || cacheMtime;
     }
-  } catch {
-    value = diskCache.exists && diskCache.models.size > 0
-      ? { authenticated: true, defaultModel: null, models: new Set(diskCache.models), orderedModels: [...diskCache.models].map((id) => ({ id, isDefault: false, isGrok: /^grok(?:[-.]|$)/i.test(id) })).sort(compareGrokModelPriority) }
-      : { authenticated: false, defaultModel: null, models: new Set(), orderedModels: [] };
+  } catch (error) {
+    value = interpretGrokModelsProbe({ exitCode: 1, error, stdout: "", stderr: "" });
   }
-  const updatedKey = `${bin}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw ?? ""}`;
+  const updatedKey = `${bin}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw}`;
   grokModelsCache = { key: updatedKey, at: Date.now(), lastLiveAt: Date.now(), value };
   return value;
 }
 
-export function discoverGrokCatalog({ refresh = false } = {}) {
-  const bin = grokExe();
+export async function discoverGrokCatalog({ refresh = false } = {}) {
+  const snap = getGrokEnvSnapshot({ refresh });
   const now = Date.now();
-  const overrideRaw = process.env.PG_GROK_MODELS ?? "";
-  const authPath = grokAuthPath();
-  const cachePath = grokModelsCachePath();
-  let authMtime = 0;
-  try { authMtime = fs.statSync(authPath).mtimeMs; } catch {}
-  let cacheMtime = 0;
-  try { cacheMtime = fs.statSync(cachePath).mtimeMs; } catch {}
-  const cacheKey = `${bin || ""}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw}`;
-  if (!refresh && grokCatalogCache && grokCatalogCache.key === cacheKey && now - grokCatalogCache.at < GROK_CATALOG_TTL_MS) {
+  if (!refresh && grokCatalogCache && grokCatalogCache.key === snap.cacheKey && now - grokCatalogCache.at < grokCatalogTtlMs()) {
     return grokCatalogCache.value;
   }
+  if (grokCatalogInFlight && grokCatalogInFlight.key === snap.cacheKey) {
+    return grokCatalogInFlight.promise;
+  }
 
-  const version = bin ? probeGrokVersion(bin, { refresh }) : null;
-  let authenticated = false;
-  let defaultModel = null;
-  let discoveredEntries = [];
-  let notice = null;
+  const run = (async () => {
+    const { bin, authPath, cachePath, overrideRaw } = snap;
+    let version = null;
+    let probe;
 
-  if (!bin) {
-    notice = "Grok Build CLI (grok) was not found on PATH, ~/.local/bin/grok, or ~/.grok/bin. Install grok or set PG_GROK_BIN.";
-  } else if (overrideRaw.trim() !== "") {
-    authenticated = true;
-    const list = overrideRaw.split(",").map((s) => s.trim()).filter(Boolean);
-    discoveredEntries = list.map((id, idx) => ({ id, isDefault: idx === 0, isGrok: /^grok(?:[-.]|$)/i.test(id) })).sort(compareGrokModelPriority);
-    defaultModel = discoveredEntries[0]?.id || null;
-  } else {
-    try {
-      const target = resolveSpawnTarget(bin, ["--no-auto-update", "models"]);
-      const res = spawnSync(target.cmd, target.args, {
-        encoding: "utf8",
-        timeout: 8_000,
-        windowsHide: true,
-        shell: target.shell,
-        env: cleanGrokEnv()
-      });
-      const combined = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
-      if (res.error) {
-        notice = `Could not run grok models: ${res.error.message}`;
-      } else {
-        const parsed = parseGrokModelsOutput(combined);
-        authenticated = parsed.authenticated;
-        defaultModel = parsed.defaultModel;
-        discoveredEntries = parsed.orderedModels;
-        if (!authenticated) {
-          notice = "Not signed in to Grok Build CLI. Run `grok login` to use your Ultra subscription (XAI_API_KEY / GROK_API_KEY are stripped automatically).";
-        } else if (discoveredEntries.length === 0) {
-          const disk = readGrokModelsCacheFile();
-          discoveredEntries = [...disk.models]
-            .map((id) => ({ id, isDefault: false, isGrok: /^grok(?:[-.]|$)/i.test(id) }))
-            .sort(compareGrokModelPriority);
-        }
-      }
-    } catch (err) {
-      notice = `Could not query grok models: ${String(err?.message || err)}`;
+    if (!bin) {
+      probe = {
+        ok: false,
+        authenticated: false,
+        defaultModel: null,
+        models: new Set(),
+        orderedModels: [],
+        notice: "Grok Build CLI (grok) was not found on PATH, ~/.local/bin/grok, or ~/.grok/bin. Install grok or set PG_GROK_BIN."
+      };
+    } else if (overrideRaw.trim() !== "") {
+      version = await probeGrokVersionAsync(bin, { refresh });
+      probe = parseGrokOverrideModels(overrideRaw);
+    } else {
+      const [ver, res] = await Promise.all([
+        probeGrokVersionAsync(bin, { refresh }),
+        runGrokProbeAsync(bin, ["--no-auto-update", "models"], { timeoutMs: 8_000 })
+      ]);
+      version = ver;
+      probe = interpretGrokModelsProbe(res);
     }
-  }
 
-  const diskEfforts = readGrokModelsCacheFile().effortsByModel;
-  const seen = new Set();
-  const buildEntry = (cliModel, { isDefault = false, discovered = true, preset = false } = {}) => {
-    const clean = normalizeGrokModelId(cliModel);
-    const isGrok = /^grok(?:[-.]|$)/i.test(clean);
-    const locked = hasGrokEffortSuffix(clean);
-    const cachedSet = diskEfforts.get(clean.toLowerCase());
-    const supportedEfforts = locked
-      ? []
-      : cachedSet && !cachedSet.has("xhigh")
-        ? ["low", "medium", "high"]
-        : [...GROK_VALID_EFFORTS];
-    const defaultEffort = locked ? null : (supportedEfforts.includes("xhigh") ? "xhigh" : "high");
-    return {
-      id: `grok-cli/${clean}`,
-      cliModel: clean,
-      name: formatGrokDisplayName(clean),
-      provider: isGrok ? "xAI" : "Grok CLI",
-      source: "grok-cli",
-      isGrok,
-      isDefault: Boolean(isDefault),
-      discovered: Boolean(discovered),
-      preset: Boolean(preset),
-      effortLocked: locked,
-      defaultEffort,
-      supportedEfforts,
-      agentReady: true
+    const disk = readGrokModelsCacheFile(cachePath, { refresh: true });
+    const postAuthMtime = statMtimeMs(authPath);
+    const postCacheMtime = disk.mtimeMs || statMtimeMs(cachePath);
+    const postKey = `${bin || ""}|${authPath}|${postAuthMtime}|${cachePath}|${postCacheMtime}|${overrideRaw}`;
+    const seen = new Set();
+    const buildEntry = (cliModel, { isDefault = false, discovered = true, preset = false } = {}) => {
+      const clean = normalizeGrokModelId(cliModel);
+      const isGrok = /^grok(?:[-.]|$)/i.test(clean);
+      const locked = hasGrokEffortSuffix(clean);
+      const supportedEfforts = grokSupportedEfforts(clean, disk.effortsByModel);
+      const defaultEffort = grokDefaultEffort(clean, disk.effortsByModel);
+      return {
+        id: `grok-cli/${clean}`,
+        cliModel: clean,
+        name: formatGrokDisplayName(clean),
+        provider: isGrok ? "xAI" : "Grok CLI",
+        source: "grok-cli",
+        isGrok,
+        isDefault: Boolean(isDefault),
+        discovered: Boolean(discovered),
+        preset: Boolean(preset),
+        effortLocked: locked,
+        defaultEffort,
+        supportedEfforts
+      };
     };
-  };
 
-  const grokLive = [];
-  const otherLive = [];
-  for (const entry of discoveredEntries) {
-    const lower = entry.id.toLowerCase();
-    if (seen.has(lower)) continue;
-    seen.add(lower);
-    const item = buildEntry(entry.id, { isDefault: entry.isDefault, discovered: true, preset: false });
-    if (item.isGrok) grokLive.push(item);
-    else otherLive.push(item);
+    const grokLive = [];
+    const otherLive = [];
+    if (probe.authenticated) {
+      for (const entry of probe.orderedModels) {
+        const lower = entry.id.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        const item = buildEntry(entry.id, { isDefault: entry.isDefault, discovered: true, preset: false });
+        if (item.isGrok) grokLive.push(item);
+        else otherLive.push(item);
+      }
+    }
+
+    // Always surface grok-5 and grok-5-beta as ready-to-pick Day-0 options right alongside live grok* models.
+    const presets = [];
+    for (const presetId of GROK_READY_PRESETS) {
+      if (seen.has(presetId.toLowerCase())) continue;
+      seen.add(presetId.toLowerCase());
+      presets.push(buildEntry(presetId, { isDefault: false, discovered: false, preset: true }));
+    }
+
+    const models = [...grokLive, ...presets, ...otherLive];
+    const finishedAt = Date.now();
+    const value = {
+      source: "grok-cli",
+      available: Boolean(bin),
+      authenticated: Boolean(probe.authenticated),
+      version,
+      defaultModel: probe.authenticated ? probe.defaultModel : null,
+      defaultEffort: "xhigh",
+      fetchedAt: finishedAt,
+      notice: probe.notice,
+      models
+    };
+    grokCatalogCache = { key: postKey, bin, authPath, authMtime: postAuthMtime, overrideRaw, at: finishedAt, value };
+    grokModelsCache = { key: postKey, at: finishedAt, lastLiveAt: finishedAt, value: probe };
+    grokStatusCache = {
+      ...snap,
+      at: finishedAt,
+      authMtime: postAuthMtime,
+      cacheMtime: postCacheMtime,
+      hasAuth: bin ? grokHasAuth(authPath) : false,
+      cacheKey: postKey
+    };
+    return value;
+  })();
+
+  grokCatalogInFlight = { key: snap.cacheKey, promise: run };
+  try {
+    return await run;
+  } finally {
+    if (grokCatalogInFlight?.promise === run) grokCatalogInFlight = null;
   }
-
-  // Always surface grok-5 and grok-5-beta as ready-to-pick Day-0 options right alongside live grok* models.
-  const presets = [];
-  for (const presetId of GROK_READY_PRESETS) {
-    if (seen.has(presetId.toLowerCase())) continue;
-    seen.add(presetId.toLowerCase());
-    presets.push(buildEntry(presetId, { isDefault: false, discovered: false, preset: true }));
-  }
-
-  // Prioritize live grok* models first, then Day-0 grok-5 presets, then any other unified models.
-  const models = [...grokLive, ...presets, ...otherLive];
-  const value = {
-    source: "grok-cli",
-    available: Boolean(bin),
-    authenticated,
-    version,
-    defaultModel,
-    defaultEffort: "xhigh",
-    fetchedAt: Date.now(),
-    notice,
-    models
-  };
-  grokCatalogCache = { key: cacheKey, bin, at: Date.now(), value };
-  return value;
 }
 
 export function grokModelsSet({ wantedModel = null, refresh = false } = {}) {
@@ -727,6 +952,7 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
       env,
       windowsHide: true,
       shell: Boolean(target.shell),
+      windowsVerbatimArguments: Boolean(target.windowsVerbatimArguments),
       stdio: [stdinText !== null ? "pipe" : "ignore", "pipe", "pipe"]
     });
     const release = typeof trackChild === "function" ? trackChild(child) : () => {};
@@ -819,30 +1045,34 @@ function finalizeBundle({ test, workDir, runDir, modelLabel, caps, finalText, hi
       runMeta: { usage: usageReport, durationMs, finishReason }
     });
   fs.rmSync(path.join(workDir, "screenshots"), { recursive: true, force: true });
-  const missingAssets = findMissingWorkspaceAssets(workDir);
-  if (missingAssets.length && !hitTimeLimit) {
-    throw deliveredNothing(`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`);
-  }
   const files = listWorkspaceFiles(workDir);
+  const indexExists = fs.existsSync(path.join(workDir, "index.html"));
+  const inlineMedia = test.render !== "hyperframes" && test.outputType !== "video";
   let output;
-  try {
-    output = bundleWorkspace(workDir, { inlineMedia: test.outputType !== "video" });
-  } catch {
-    if (isTooling && files.length > 0) {
-      output = buildWorkspaceArtifactViewerHtml({
-        test,
-        model: modelLabel,
-        summary: String(finalText || (hitTimeLimit ? "Project workspace bundled at benchmark time limit." : "Project workspace completed.")).slice(0, 600),
-        files,
-        toolsUsed: [...caps]
-      });
-    } else {
+  let artifactViewerFallback = false;
+  if (!indexExists && isTooling && test.render !== "hyperframes" && files.length > 0) {
+    output = buildWorkspaceArtifactViewerHtml({
+      test,
+      model: modelLabel,
+      summary: String(finalText || (hitTimeLimit ? "Project workspace bundled at benchmark time limit." : "Project workspace completed.")).slice(0, 600),
+      files,
+      toolsUsed: [...caps]
+    });
+    artifactViewerFallback = true;
+  } else {
+    const missingAssets = findMissingWorkspaceAssets(workDir);
+    if (missingAssets.length && !hitTimeLimit) {
+      throw deliveredNothing(`Model ended with missing referenced file(s): ${missingAssets.join(", ")}`);
+    }
+    try {
+      output = bundleWorkspace(workDir, { inlineMedia });
+    } catch {
       throw deliveredNothing("Model finished without an index.html");
     }
   }
   const outputPath = path.join(runDir, "output.html");
   fs.writeFileSync(outputPath, output);
-  return { output, files, outputPath };
+  return { output, files, outputPath, artifactViewerFallback };
 }
 
 function buildFairnessRule({ harness, isTooling, caps, helperPath = null }) {
@@ -1059,18 +1289,14 @@ process.exit(2);
   };
 }
 
-function setupCodexHome(codexHome, { mcpServers = {} } = {}) {
-  fs.mkdirSync(codexHome, { recursive: true });
-  const realCodex = path.join(os.homedir(), ".codex");
-  for (const f of ["auth.json", "models_cache.json"]) {
-    const src = path.join(realCodex, f);
-    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(codexHome, f));
-  }
-  const blocks = ["# Clean Proving Ground V3 Codex config"];
-  for (const [name, cfg] of Object.entries(mcpServers)) {
+function formatMcpServersToml(mcpServers, { header = "", includeEnabled = false } = {}) {
+  const blocks = header ? [header] : [];
+  for (const [name, cfg] of Object.entries(mcpServers || {})) {
     const cmdEsc = JSON.stringify(String(cfg.command));
     const argsList = (cfg.args || []).map((a) => JSON.stringify(String(a))).join(", ");
-    blocks.push(`\n[mcp_servers.${name}]\ncommand = ${cmdEsc}\nargs = [${argsList}]`);
+    const lines = [`\n[mcp_servers.${name}]`, `command = ${cmdEsc}`, `args = [${argsList}]`];
+    if (includeEnabled) lines.push("enabled = true");
+    blocks.push(lines.join("\n"));
     if (cfg.env && Object.keys(cfg.env).length) {
       blocks.push(`\n[mcp_servers.${name}.env]`);
       for (const [k, v] of Object.entries(cfg.env)) {
@@ -1078,7 +1304,21 @@ function setupCodexHome(codexHome, { mcpServers = {} } = {}) {
       }
     }
   }
-  fs.writeFileSync(path.join(codexHome, "config.toml"), blocks.join("\n") + "\n", "utf8");
+  return blocks.join("\n") + "\n";
+}
+
+function setupCodexHome(codexHome, { mcpServers = {} } = {}) {
+  fs.mkdirSync(codexHome, { recursive: true });
+  const realCodex = path.join(os.homedir(), ".codex");
+  for (const f of ["auth.json", "models_cache.json"]) {
+    const src = path.join(realCodex, f);
+    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(codexHome, f));
+  }
+  fs.writeFileSync(
+    path.join(codexHome, "config.toml"),
+    formatMcpServersToml(mcpServers, { header: "# Clean Proving Ground V3 Codex config" }),
+    "utf8"
+  );
 }
 
 export function mapAgyModel(baseModel, effort) {
@@ -1104,28 +1344,32 @@ export function mapAgyModel(baseModel, effort) {
 
 export function setupGrokWorkspaceConfig(targetDir, { mcpServers = {} } = {}) {
   const entries = Object.entries(mcpServers || {});
-  const grokDir = path.join(targetDir, ".grok");
   if (!entries.length) return () => {};
+  const grokDir = path.join(targetDir, ".grok");
+  const configPath = path.join(grokDir, "config.toml");
+  const dirExisted = fs.existsSync(grokDir);
   fs.mkdirSync(grokDir, { recursive: true });
-  const blocks = ["# Clean Proving Ground V3 Grok workspace MCP config"];
-  for (const [name, cfg] of entries) {
-    const cmdEsc = JSON.stringify(String(cfg.command));
-    const argsList = (cfg.args || []).map((a) => JSON.stringify(String(a))).join(", ");
-    blocks.push(`\n[mcp_servers.${name}]\ncommand = ${cmdEsc}\nargs = [${argsList}]\nenabled = true`);
-    if (cfg.env && Object.keys(cfg.env).length) {
-      blocks.push(`\n[mcp_servers.${name}.env]`);
-      for (const [k, v] of Object.entries(cfg.env)) {
-        blocks.push(`${k} = ${JSON.stringify(String(v))}`);
-      }
-    }
-  }
-  fs.writeFileSync(path.join(grokDir, "config.toml"), blocks.join("\n") + "\n", "utf8");
+  fs.writeFileSync(
+    configPath,
+    formatMcpServersToml(mcpServers, {
+      header: "# Clean Proving Ground V3 Grok workspace MCP config",
+      includeEnabled: true
+    }),
+    "utf8"
+  );
+  let cleaned = false;
   return () => {
-    try { fs.rmSync(grokDir, { recursive: true, force: true }); } catch {}
+    if (cleaned) return;
+    cleaned = true;
+    try { fs.rmSync(configPath, { force: true }); } catch {}
+    // Only remove .grok if we created it and it is now empty so unrelated workspace files stay intact.
+    if (!dirExisted) {
+      try { fs.rmdirSync(grokDir); } catch {}
+    }
   };
 }
 
-export function mapGrokEffort(effort, model = null) {
+export function mapGrokEffort(effort, model = null, effortsByModel = null) {
   const cleanModel = normalizeGrokModelId(model);
   // If a model ID already ends with an effort suffix (-low/-medium/-high/-xhigh/-max, optional -fast),
   // omit --reasoning-effort so there is never a flag/model conflict.
@@ -1133,18 +1377,19 @@ export function mapGrokEffort(effort, model = null) {
 
   const e = String(effort ?? "").trim().toLowerCase();
   if (e === "none") return null;
-  if (e === "minimal" || e === "low") return "low";
-  if (e === "medium") return "medium";
-  if (e === "high") return "high";
-  // Valid --reasoning-effort values on grok are strictly low, medium, high, and xhigh (`max` fails).
-  // Default to xhigh; cap models that explicitly exclude xhigh (e.g. grok-4.5) at high.
-  const key = cleanModel.toLowerCase();
-  if (key) {
-    if (key === "grok-4.5") return "high";
-    const supported = readGrokModelsCacheFile().effortsByModel.get(key);
-    if (supported && !supported.has("xhigh")) return "high";
+  const supported = cleanModel ? grokSupportedEfforts(cleanModel, effortsByModel) : [...GROK_VALID_EFFORTS];
+  if (!supported.length) return null;
+  const highest = supported.includes("xhigh") ? "xhigh" : supported[supported.length - 1];
+  const requested = e === "minimal" ? "low" : (e === "max" || e === "ultra" || !e ? highest : e);
+  if (supported.includes(requested)) return requested;
+  const reqIdx = GROK_VALID_EFFORTS.indexOf(requested);
+  if (reqIdx >= 0) {
+    for (let i = reqIdx; i >= 0; i--) {
+      if (supported.includes(GROK_VALID_EFFORTS[i])) return GROK_VALID_EFFORTS[i];
+    }
+    return supported[0];
   }
-  return "xhigh";
+  return highest;
 }
 
 export function buildGrokArgs({ model, workDir, effort = "xhigh", isTooling = false, isCybersec = false, sessionId = null, promptFile = null } = {}) {
@@ -1161,6 +1406,7 @@ export function buildGrokArgs({ model, workDir, effort = "xhigh", isTooling = fa
     "-m", cleanModel,
     "--output-format", "stream-json"
   ];
+  if (!isTooling && !isCybersec) args.push("--tools", "Read,Write,Edit,Glob,Grep");
   if (!isTooling || isCybersec) args.push("--disable-web-search");
   const mappedEffort = mapGrokEffort(effort, cleanModel);
   if (mappedEffort) args.push("--reasoning-effort", mappedEffort);
@@ -1251,9 +1497,6 @@ export function consumeGrokStreamEvent(ev, state) {
   if (type === "result") {
     state.gotResult = true;
     const resObj = ev.result && typeof ev.result === "object" ? ev.result : ev;
-    if (Number.isFinite(Number(ev.duration_ms ?? resObj.duration_ms))) {
-      state.reportedDurationMs = Number(ev.duration_ms ?? resObj.duration_ms);
-    }
     const resText =
       typeof ev.result === "string"
         ? ev.result
@@ -1342,8 +1585,7 @@ function recordCybersecHardBlock({ telemetry, challengeId, model, provider, last
   });
 }
 
-function buildV3CliPrompt({ test, version, isV3, workDir, harness, isTooling, caps, detectedTools, elProxy = null }) {
-  const blueprint = buildRuntimePromptBlueprint(test.id, version, detectedTools);
+function buildCliV3SystemText({ blueprint, harness, isTooling, caps, elProxy = null, workDir = null }) {
   let sysPrompt = String(blueprint?.system || "")
     .replaceAll("Call done() when you are finished.", "Stop when you are finished.")
     .replaceAll("after done().", "when you finish.");
@@ -1351,6 +1593,18 @@ function buildV3CliPrompt({ test, version, isV3, workDir, harness, isTooling, ca
     sysPrompt += `\n\nAUDIO TOOL ACCESS (ElevenLabs host proxy — no API keys needed):\nTo generate music or sound effects via ElevenLabs, run via shell:\n- Music: node ${JSON.stringify(elProxy.helperPath)} music --prompt "cinematic orchestral swell..." --output "audio/score.mp3" --duration 30\n- SFX:   node ${JSON.stringify(elProxy.helperPath)} sfx --prompt "deep bass impact..." --output "audio/boom.mp3" --duration 4\nFiles are written directly into your current workspace directory (${workDir}).`;
   }
   const fairnessRule = buildFairnessRule({ harness, isTooling, caps, helperPath: elProxy?.helperPath || null });
+  return `${sysPrompt}\n\n${fairnessRule}`;
+}
+
+export function grokV3SystemPrompt(test, blueprint) {
+  const caps = new Set(Array.isArray(test?.capabilities) ? test.capabilities : []);
+  const isTooling = test?.tier === "tooling" || caps.size > 0;
+  return buildCliV3SystemText({ blueprint, harness: "grok", isTooling, caps });
+}
+
+function buildV3CliPrompt({ test, version, isV3, workDir, harness, isTooling, caps, detectedTools, elProxy = null }) {
+  const blueprint = buildRuntimePromptBlueprint(test.id, version, detectedTools);
+  const systemText = buildCliV3SystemText({ blueprint, harness, isTooling, caps, elProxy, workDir });
   let userPrompt = String(blueprint.messages.at(-1).content || "");
   if (blueprint.attachments?.length) {
     const shots = path.join(workDir, "screenshots");
@@ -1361,13 +1615,15 @@ function buildV3CliPrompt({ test, version, isV3, workDir, harness, isTooling, ca
     }
     userPrompt += "\n\n(The screenshots are in the screenshots folder, in scroll order by filename. That folder is deleted before the site runs, so nothing can link to it.)";
   }
-  return `${sysPrompt}\n\n${fairnessRule}\n\n--- USER TASK ---\n${userPrompt}`;
+  return `${systemText}\n\n--- USER TASK ---\n${userPrompt}`;
 }
 
-function resolveAttemptBudget({ budget, elapsedMs, wrapupSent, workDir, onWrapup }) {
+function resolveAttemptBudget({ budget, elapsedMs, wrapupSent, workDir, isTooling = false, test = null, onWrapup }) {
   if (!(budget.maxMs > 0)) return { done: false, promptOverride: null, deadline: {} };
+  const hasDeliverable = fs.existsSync(path.join(workDir, "index.html")) ||
+    Boolean(isTooling && test?.render !== "hyperframes" && listWorkspaceFiles(workDir).length > 0);
   if (elapsedMs >= budget.maxMs) {
-    if (wrapupSent || fs.existsSync(path.join(workDir, "index.html"))) {
+    if (wrapupSent || hasDeliverable) {
       return { done: true, promptOverride: null, deadline: {} };
     }
     onWrapup();
@@ -2472,6 +2728,7 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
   let wrapupSent = Boolean(saved?.wrapupSent);
   let hitTimeLimit = Boolean(saved?.finished && saved.timedOut);
   let finalText = saved?.finalText || "";
+  let sentMessages = Array.isArray(saved?.sentMessages) && saved.sentMessages.length ? saved.sentMessages : null;
   let lastError = null;
 
   const usageReport = () => ({
@@ -2501,7 +2758,8 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
       wrapupSent,
       timedOut: hitTimeLimit,
       finished,
-      finalText: finalText.slice(-1000)
+      finalText: finalText.slice(-1000),
+      ...(sentMessages ? { sentMessages } : {})
     });
   };
 
@@ -2523,6 +2781,10 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
       });
     }
     const fullPrompt = buildV3CliPrompt({ test, version, isV3, workDir, harness: "grok", isTooling, caps, detectedTools });
+    if (!sentMessages) {
+      sentMessages = [{ role: "user", content: fullPrompt }];
+      saveState(false);
+    }
     let nextPromptOverride = null;
     for (let attempt = 0; attempt < CLI_ATTEMPTS && !saved?.finished; attempt++) {
       const budgeted = resolveAttemptBudget({
@@ -2530,6 +2792,8 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
         elapsedMs: totalElapsedMs(),
         wrapupSent,
         workDir,
+        isTooling,
+        test,
         onWrapup: () => { wrapupSent = true; saveState(false); }
       });
       if (budgeted.done) {
@@ -2623,7 +2887,8 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
         lastError = null;
         break;
       }
-      if (result.code === 0 && (streamState.gotResult || fs.existsSync(path.join(workDir, "index.html"))) && !streamState.err) {
+      const hasNonHtmlToolingFiles = isTooling && test.render !== "hyperframes" && listWorkspaceFiles(workDir).length > 0;
+      if (result.code === 0 && (streamState.gotResult || fs.existsSync(path.join(workDir, "index.html")) || hasNonHtmlToolingFiles) && !streamState.err) {
         lastError = null;
         break;
       }
@@ -2631,41 +2896,40 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
       onProgress({ phase: "provider-retry", step: steps, elapsedMs: totalElapsedMs(), providerError: String(lastError).slice(0, 140) });
       if (classifyCliFallbackError(lastError)) break;
     }
-
-    if (lastError) throw cliFailureError(route.via, lastError);
-    saveState(true);
-    // Clean up workspace-local .grok/config.toml before bundling or listing workspace artifacts.
-    cleanupMcp();
-    const finishReason = hitTimeLimit ? "time_limit" : "done";
-    const usage = usageReport();
-    const durationMs = totalElapsedMs();
-    const bundled = finalizeBundle({
-      test, workDir, runDir, modelLabel: route.model, caps, finalText, hitTimeLimit, isTooling, usageReport: usage, durationMs, finishReason
-    });
-    return {
-      output: bundled.output,
-      finishReason,
-      correctness: null,
-      durationMs,
-      usage,
-      ...(reasoningChars > 0 ? { reasoningChars } : {}),
-      metadata: {
-        task: test.id,
-        model: route.model,
-        source: route.harness,
-        via: route.via,
-        battery: version,
-        status: "complete",
-        steps,
-        finished: true,
-        timedOut: hitTimeLimit,
-        files: bundled.files,
-        outputPath: bundled.outputPath,
-        workDir
-      }
-    };
   } finally {
     cleanupMcp();
     try { fs.rmSync(promptFile, { force: true }); } catch {}
   }
+
+  if (lastError) throw cliFailureError(route.via, lastError);
+  saveState(true);
+  const finishReason = hitTimeLimit ? "time_limit" : "done";
+  const usage = usageReport();
+  const durationMs = totalElapsedMs();
+  const bundled = finalizeBundle({
+    test, workDir, runDir, modelLabel: route.model, caps, finalText, hitTimeLimit, isTooling, usageReport: usage, durationMs, finishReason
+  });
+  return {
+    output: bundled.output,
+    finishReason,
+    correctness: null,
+    durationMs,
+    usage,
+    ...(reasoningChars > 0 ? { reasoningChars } : {}),
+    metadata: {
+      task: test.id,
+      model: route.model,
+      source: route.harness,
+      via: route.via,
+      battery: version,
+      status: "complete",
+      ...(bundled.artifactViewerFallback ? { artifactViewerFallback: true } : {}),
+      steps,
+      finished: true,
+      timedOut: hitTimeLimit,
+      files: bundled.files,
+      outputPath: bundled.outputPath,
+      workDir
+    }
+  };
 }

@@ -1971,12 +1971,28 @@ function seasonLabel(){
   return String(state.config?.version||"season").replace(/^season-/i,"Season ");
 }
 const GROK_EFFORT_SUFFIX_RE=/-(?:low|medium|high|xhigh|max)(?:-fast)?$/i;
+const GROK_EFFORT_ORDER=["xhigh","high","medium","low"];
 function grokCliModelId(modelOrId){
   const raw=typeof modelOrId==="string"?modelOrId:(modelOrId?.cliModel||modelOrId?.openrouter_id||modelOrId?.id||"");
   return String(raw||"").trim().replace(/^(?:grok-cli|x-ai)\//i,"");
 }
 function hasGrokEffortSuffix(modelOrId){
   return GROK_EFFORT_SUFFIX_RE.test(grokCliModelId(modelOrId));
+}
+function grokSupportedEffortsFor(modelOrId){
+  const cliModel=grokCliModelId(modelOrId);
+  if(!cliModel||hasGrokEffortSuffix(cliModel))return[];
+  const explicit=typeof modelOrId==="object"&&(modelOrId?.supported_efforts||modelOrId?.supportedEfforts);
+  const list=Array.isArray(explicit)?explicit:(state.grokCatalog||[]).find(m=>m.cliModel.toLowerCase()===cliModel.toLowerCase())?.supportedEfforts;
+  if(Array.isArray(list)){
+    const clean=GROK_EFFORT_ORDER.filter(e=>list.includes(e));
+    return cliModel.toLowerCase()==="grok-4.5"?clean.filter(e=>e!=="xhigh"):clean;
+  }
+  return cliModel.toLowerCase()==="grok-4.5"?["high","medium","low"]:[...GROK_EFFORT_ORDER];
+}
+function grokDefaultEffortFor(modelOrId){
+  const supported=grokSupportedEffortsFor(modelOrId);
+  return supported.length?supported[0]:null;
 }
 function activeModel(){return modelById(state.activeModelId)}
 const REASONING_LABELS={none:"No reasoning",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max",ultra:"Ultra"};
@@ -2831,7 +2847,8 @@ function renderWorkbench(){
   const ringPct=stats.finalScore!=null?Math.max(0,Math.min(100,Number(stats.finalScore)))/100:0;
   const ringOffset=ringCirc*(1-ringPct);
   const providerTitle=model.source==="lm-studio"?"LM Studio local":model.source==="grok-cli"?"Grok Build CLI · Ultra":model.source==="manual"?"Manual entry":model.provider;
-  const grokEffortLocked=model.source==="grok-cli"&&hasGrokEffortSuffix(model);
+  const grokEffortLocked=model.source==="grok-cli"&&!grokSupportedEffortsFor(model).length;
+  const grokDefaultEff=model.source==="grok-cli"?grokDefaultEffortFor(model):null;
   const spendText=stats.cost==null?"No spend data":`${formatMoney(stats.cost)}${stats.costEstimated?" est":""}${stats.costPerTask!=null?` · ${formatMoney(stats.costPerTask)}/task`:""}`;
   const speedText=`${formatTime(stats.duration)}${stats.tokPerSec>0?` · ${formatTokPerSec(stats.tokPerSec)}`:""}`;
   root.innerHTML=`
@@ -2846,7 +2863,7 @@ function renderWorkbench(){
             <button class="primary-btn" data-run-suite ${activeJob||(model.source!=="manual"&&!canRunModel(model))?"disabled":""}>${escapeHtml(primaryLabel)}</button>
             <button class="secondary-btn" data-document-result title="Document a result you ran yourself">Document</button>
             <button class="secondary-btn" data-toggle-active-compare>${state.compareIds.includes(Number(model.id))?"✓ In comparison":"+ Compare"}</button>
-            ${model.source!=="manual"?`<select class="reasoning-select" data-reasoning-model="${model.id}" ${grokEffortLocked?"disabled":""} title="${grokEffortLocked?"Reasoning effort is encoded in this model ID, so --reasoning-effort is omitted automatically":model.source==="grok-cli"?"Grok CLI --reasoning-effort level (defaults to xhigh)":"Reasoning effort level sent to the API"}">${reasoningOptionsHtml(model.reasoning_level,model)}</select>`:""}
+            ${model.source!=="manual"?`<select class="reasoning-select" data-reasoning-model="${model.id}" ${grokEffortLocked?"disabled":""} title="${grokEffortLocked?"Reasoning effort is encoded in this model ID, so --reasoning-effort is omitted automatically":model.source==="grok-cli"?`Grok CLI --reasoning-effort level (defaults to ${grokDefaultEff||"high"})`:"Reasoning effort level sent to the API"}">${reasoningOptionsHtml(model.reasoning_level,model)}</select>`:""}
           </div>
         </div>
       </article>
@@ -2993,16 +3010,17 @@ async function runBenchmarks(modelIds,testIds,options={}){
 }
 function reasoningOptionsHtml(selected,model=null){
   if(model?.source==="grok-cli"){
-    if(hasGrokEffortSuffix(model)) return `<option value="" selected>Effort in model ID</option>`;
+    const supported=grokSupportedEffortsFor(model);
+    if(!supported.length) return `<option value="" selected>Effort in model ID</option>`;
+    const top=supported[0];
     const norm=String(selected||"").trim().toLowerCase();
-    const mapped=norm==="low"||norm==="minimal"?"low":norm==="medium"?"medium":norm==="high"?"high":"xhigh";
-    const grokOpts=[
-      ["xhigh","XHigh (default)"],
-      ["high","High"],
-      ["medium","Medium"],
-      ["low","Low"]
-    ];
-    return grokOpts.map(([value,label])=>`<option value="${value}" ${mapped===value?"selected":""}>${label}</option>`).join("");
+    const req=norm==="minimal"?"low":(norm==="max"||norm==="ultra"||!norm?top:norm);
+    const mapped=supported.includes(req)?req:top;
+    return supported.map(value=>{
+      const base=REASONING_LABELS[value]||value;
+      const label=value===top?`${base} (default)`:base;
+      return `<option value="${value}" ${mapped===value?"selected":""}>${label}</option>`;
+    }).join("");
   }
   const current=selected==null?"":String(selected);
   const opts=[
@@ -4274,6 +4292,7 @@ function renderPromptBlueprint(test,result=null){
     : section("Messages sent to the model",b.messages.length,b.messages.map(m=>messageHtml(m.role,m.content)).join(""));
   const followUps=b.followUps?.length?section("Messages the runner can add later",b.followUps.length,b.followUps.map(f=>messageHtml("user",f.content,f.when)).join("")):"";
   const cliSystem=b.cliSystem?section("System prompt on the Claude Code plan route","this server has it switched on",messageHtml("system",b.cliSystem)):"";
+  const grokCliSystem=b.grokCliSystem?section("System prompt on Grok Build CLI","Grok CLI route",messageHtml("system",b.grokCliSystem)):"";
   const tools=b.tools.length
     ? `<div class="bp-section"><div class="bp-label">Tools offered to the model <span class="bp-count">${b.tools.length}</span></div>${b.tools.map(tool=>`<div class="bp-tool"><div class="bp-tool-head"><b>${escapeHtml(tool.function.name)}</b><span>${escapeHtml(tool.function.description)}</span></div><pre class="bp-tool-schema">${escapeHtml(JSON.stringify(tool.function.parameters,null,2))}</pre></div>`).join("")}</div>`
     : "";
@@ -4291,6 +4310,7 @@ function renderPromptBlueprint(test,result=null){
     ${messageSections}
     ${followUps}
     ${cliSystem}
+    ${grokCliSystem}
     ${tools}
   </div>`;
 }
@@ -4881,15 +4901,26 @@ async function pollCatalogSync(){
     }else if(announced) render();
   }catch{}
 }
+function syncCatalogBatteryUi(){
+  const grokTab=document.querySelector('[data-catalog-source="grok-cli"]');
+  if(grokTab) grokTab.textContent=isV3Active()?"Grok CLI":"Grok CLI · V3 only";
+}
 async function selectCatalogSource(source){
   state.catalogSource=source;
+  syncCatalogBatteryUi();
   document.querySelectorAll("[data-catalog-source]").forEach(button=>button.classList.toggle("active",button.dataset.catalogSource===source));
   const manual=source==="manual",grok=source==="grok-cli",local=source==="lm-studio";
   const searchWrap=$("catalogSearch").closest(".catalog-search");
   if(searchWrap)searchWrap.style.display=manual?"none":"";
   $("catalogMeta").style.display=manual?"none":"";
-  $("catalogEyebrow").textContent=grok?"Grok Build CLI · Ultra subscription":local?"LM Studio local catalog":manual?"Manual / external entry":"OpenRouter catalog";
-  $("catalogDescription").textContent=grok?"Discover live models from `grok models` or type any custom Grok model ID (grok-5, grok-5-beta, grok-5-xhigh). Runs on your Ultra login with xhigh default effort.":local?"Models available in LM Studio stay on this machine and never use your OpenRouter key.":manual?"Add a model you run yourself (API, CLI, or local). No OpenRouter key or queue needed. Document its results manually.":"Search the live catalog, compare pricing, then pin a model to your roster.";
+  $("catalogEyebrow").textContent=grok?(isV3Active()?"Grok Build CLI · Ultra subscription":"Grok Build CLI · V3 only"):local?"LM Studio local catalog":manual?"Manual / external entry":"OpenRouter catalog";
+  $("catalogDescription").textContent=grok
+    ?(isV3Active()
+      ?"Discover live models from `grok models` or type any custom Grok model ID (grok-5, grok-5-beta, grok-5-xhigh). Runs on your Ultra login at each model's max supported effort."
+      :"Viewing V2 Historical — Grok CLI models run on Proving Ground V3 (v3.0) only. You can pin models here, then switch to V3 to run them.")
+    :local?"Models available in LM Studio stay on this machine and never use your OpenRouter key."
+    :manual?"Add a model you run yourself (API, CLI, or local). No OpenRouter key or queue needed. Document its results manually."
+    :"Search the live catalog, compare pricing, then pin a model to your roster.";
   $("catalogSearch").placeholder=grok?"Search grok models or type any ID (e.g. grok-5, grok-5-beta, grok-5-xhigh)":local?"Search available local models or paste a model id":"Search model name or paste provider/model-id";
   if(manual){renderManualModelForm();return}
   await loadCatalog(source,{fresh:true});
@@ -4949,11 +4980,13 @@ function renderGrokCatalogMeta(models,shownCount){
     :!meta.available
       ?(meta.notice||"Grok CLI binary not found on PATH or ~/.grok/bin. Install grok or set PG_GROK_BIN.")
       :meta.authenticated
-        ?`${verLabel} · Ultra login active · ${liveCount} live model${liveCount===1?"":"s"} · default effort xhigh`
+        ?`${verLabel} · Ultra login active · ${liveCount} live model${liveCount===1?"":"s"}`
         :(meta.notice||`${verLabel} · Not signed in — run \`grok login\` to authenticate your Ultra seat.`);
-  const subLine=meta.available&&meta.authenticated
-    ?`${shownCount} option${shownCount===1?"":"s"} shown · pick a live model, grok-5 / grok-5-beta Day-0 preset, or type any custom ID above.`
-    :"You can still pin grok-5, grok-5-beta, or any custom ID now and run it once `grok login` is active.";
+  const subLine=!isV3Active()
+    ?"Viewing V2 Historical — Grok CLI models run on Proving Ground V3 only. Switch to V3 to run them."
+    :meta.available&&meta.authenticated
+      ?`${shownCount} option${shownCount===1?"":"s"} shown · pick a live model, grok-5 / grok-5-beta Day-0 preset, or type any custom ID above.`
+      :"You can still pin grok-5, grok-5-beta, or any custom ID now and run it once `grok login` is active.";
   $("catalogMeta").innerHTML=`<div class="catalog-sync-line"><span class="catalog-count">${escapeHtml(statusLine)}</span><span class="catalog-state">${escapeHtml(subLine)}</span><button class="catalog-sync-btn" id="grokCatalogRefreshBtn" type="button"${busy?" disabled":""}>${busy?"Refreshing...":"Refresh grok models"}</button></div>`;
   if(!busy){
     $("grokCatalogRefreshBtn")?.addEventListener("click",async()=>{
@@ -4972,14 +5005,16 @@ function renderCatalog(){
     renderGrokCatalogMeta(models,matches.length);
     const customSlug=grokCliModelId(rawQuery);
     const exactKnown=customSlug && (existing.has(customSlug.toLowerCase()) || matches.some(m=>m.cliModel.toLowerCase()===customSlug.toLowerCase()));
+    const customDefault=customSlug?grokDefaultEffortFor(customSlug):null;
     const customRow=customSlug && !exactKnown && /^[A-Za-z0-9][A-Za-z0-9_.:/@-]*$/.test(customSlug)
-      ? `<div class="catalog-row"><div><b>${escapeHtml(customSlug)} <span class="source-badge grok">CUSTOM ID</span></b><div class="slug">${escapeHtml(customSlug)} · ${hasGrokEffortSuffix(customSlug)?"effort locked in model ID":"default reasoning: xhigh"}</div></div><div class="catalog-price"><span>Ultra CLI</span></div><button class="tiny-add" data-add-model="${escapeHtml(customSlug)}">+ Add</button></div>`
+      ? `<div class="catalog-row"><div><b>${escapeHtml(customSlug)} <span class="source-badge grok">CUSTOM ID</span></b><div class="slug">${escapeHtml(customSlug)} · ${hasGrokEffortSuffix(customSlug)?"effort locked in model ID":`default reasoning: ${customDefault||"high"}`}</div></div><div class="catalog-price"><span>Ultra CLI</span></div><button class="tiny-add" data-add-model="${escapeHtml(customSlug)}">+ Add</button></div>`
       : "";
     const rowsHtml=matches.map(model=>{
       const badge=model.discovered
         ?`<span class="source-badge grok">${model.isDefault?"LIVE · DEFAULT":"LIVE"}</span>`
         :`<span class="source-badge preset">DAY-0 READY</span>`;
-      const effortText=model.effortLocked?"effort in ID":`Ultra CLI · ${model.defaultEffort||"xhigh"}`;
+      const eff=model.defaultEffort||grokDefaultEffortFor(model)||"high";
+      const effortText=model.effortLocked?"effort in ID":`Ultra CLI · ${eff}`;
       const detailText=model.discovered?model.cliModel:`${model.cliModel} · unlocks when SpaceXSI enables on Ultra`;
       return `<div class="catalog-row"><div><b>${escapeHtml(model.name)} ${badge}</b><div class="slug">${escapeHtml(detailText)}</div></div><div class="catalog-price"><span>${escapeHtml(effortText)}</span></div><button class="tiny-add" data-add-model="${escapeHtml(model.cliModel)}">+ Add</button></div>`;
     }).join("");
@@ -5008,14 +5043,21 @@ async function addModel(modelId,source=state.catalogSource){
   if(source==="grok-cli"){
     const cliModel=grokCliModelId(modelId);
     if(!cliModel){toast("Enter a Grok model ID (e.g. grok-5 or grok-5-beta)");return}
+    const existingPinned=state.models.find(model=>model.source==="grok-cli"&&grokCliModelId(model).toLowerCase()===cliModel.toLowerCase());
+    if(existingPinned){
+      state.activeModelId=existingPinned.id;localStorage.setItem("pg_active_model",existingPinned.id);closeModal("catalogModal");render();
+      toast(`${existingPinned.display_name} is already pinned — selected`);
+      return;
+    }
     const catalogModel=(state.grokCatalog||[]).find(model=>model.cliModel.toLowerCase()===cliModel.toLowerCase());
     const displayName=catalogModel?.name||undefined;
     const provider=catalogModel?.provider||(/^grok(?:[-.]|$)/i.test(cliModel)?"xAI":"Grok CLI");
-    const reasoningLevel=hasGrokEffortSuffix(cliModel)?null:(catalogModel?.defaultEffort||"xhigh");
+    const reasoningLevel=hasGrokEffortSuffix(cliModel)?null:(catalogModel?.defaultEffort||grokDefaultEffortFor(cliModel));
     const autoTags=inferModelTags({source:"grok-cli",openrouter_id:`grok-cli/${cliModel}`,display_name:displayName||cliModel,provider});
     try{
       const model=await api("/api/models",{method:"POST",body:JSON.stringify({source:"grok-cli",modelId:cliModel,displayName,provider,reasoningLevel,tags:autoTags})});
       await refreshModels();state.activeModelId=model.id;localStorage.setItem("pg_active_model",model.id);closeModal("catalogModal");render();
+      if(isV3Active()) loadPrompts();
       toast(`${model.display_name} added · Grok CLI (${model.reasoning_level||"effort in ID"})`);
     }catch(error){toast(error.message)}
     return;
