@@ -978,23 +978,86 @@ function killTree(child) {
 }
 
 const CLI_ERROR_DETAIL_MAX = 400;
-const CLI_ERROR_LINE_RAW_CAP = 2048;
-const CLI_ERROR_LINE_WINDOW = 20;
+const CLI_STDERR_TAIL_CAP = 1500;
+const CLI_ANSI_CARRY_CAP = 64;
 
 export function extractCliErrorDetail(input, maxLen = CLI_ERROR_DETAIL_MAX) {
-  const rawLines = Array.isArray(input) ? input : String(input || "").split(/\r?\n/);
-  const lines = rawLines.map((l) => stripAnsi(l).trim()).filter(Boolean);
-  if (!lines.length) return "";
-  const kept = [];
-  let len = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].slice(0, maxLen);
-    const nextLen = kept.length ? len + 1 + line.length : line.length;
-    if (kept.length && nextLen > maxLen) break;
-    kept.unshift(line);
-    len = nextLen;
-  }
-  return kept.join("\n");
+  const raw = Array.isArray(input) ? input.join("\n") : String(input || "");
+  const clean = stripAnsi(raw).trim();
+  if (!clean) return "";
+  const lastNl = clean.lastIndexOf("\n");
+  const lastLine = (lastNl >= 0 ? clean.slice(lastNl + 1) : clean).trim();
+  if (lastLine.length > maxLen) return lastLine.slice(0, maxLen);
+  return clean.slice(-maxLen);
+}
+
+function createCliStderrCollector(maxLen = CLI_ERROR_DETAIL_MAX) {
+  let rawTail = "";
+  let ansiCarry = "";
+  let lineHead = "";
+  let lineTotalLen = 0;
+  let lineTrimmedLen = 0;
+  let lastLineHead = "";
+  let lastLineLen = 0;
+
+  const feedLinePart = (part) => {
+    if (!part) return;
+    let seg = part;
+    if (lineTotalLen === 0) {
+      seg = seg.replace(/^\s+/, "");
+      if (!seg) return;
+    }
+    if (lineHead.length < maxLen) {
+      lineHead += seg.slice(0, maxLen - lineHead.length);
+    }
+    const trimmedEnd = seg.trimEnd().length;
+    if (trimmedEnd > 0) lineTrimmedLen = lineTotalLen + trimmedEnd;
+    lineTotalLen += seg.length;
+  };
+
+  const endLine = () => {
+    if (lineTrimmedLen > 0) {
+      lastLineLen = lineTrimmedLen;
+      lastLineHead = lineHead.slice(0, Math.min(lineTrimmedLen, maxLen));
+    }
+    lineHead = "";
+    lineTotalLen = 0;
+    lineTrimmedLen = 0;
+  };
+
+  const consumeClean = (text) => {
+    if (!text) return;
+    rawTail = (rawTail + text).slice(-CLI_STDERR_TAIL_CAP);
+    let start = 0;
+    for (let nl; (nl = text.indexOf("\n", start)) >= 0; start = nl + 1) {
+      feedLinePart(text.slice(start, nl));
+      endLine();
+    }
+    feedLinePart(text.slice(start));
+  };
+
+  return {
+    push(chunk) {
+      const combined = stripAnsi(ansiCarry + chunk);
+      ansiCarry = "";
+      const trailing = combined.match(/\x1b(?:\[[0-9;]*)?$/);
+      if (trailing && trailing[0].length <= CLI_ANSI_CARRY_CAP) {
+        ansiCarry = trailing[0];
+        consumeClean(combined.slice(0, combined.length - ansiCarry.length));
+      } else {
+        consumeClean(combined);
+      }
+    },
+    finish() {
+      if (ansiCarry) {
+        consumeClean(ansiCarry);
+        ansiCarry = "";
+      }
+      endLine();
+      if (lastLineLen > maxLen) return lastLineHead;
+      return rawTail.trim().slice(-maxLen) || lastLineHead;
+    }
+  };
 }
 
 function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, trackChild, deadlineMs = null, deadlineReason = "time_limit" }) {
@@ -1018,15 +1081,8 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
     let hitDeadline = false;
     let tail = "";
     let buf = "";
-    let stderrBuf = "";
-    const stderrLines = [];
+    const stderrCollector = createCliStderrCollector();
     let stdoutErrTail = "";
-    const pushStderrLine = (raw) => {
-      const clean = stripAnsi(raw).trim();
-      if (!clean) return;
-      stderrLines.push(clean.slice(0, CLI_ERROR_DETAIL_MAX));
-      if (stderrLines.length > CLI_ERROR_LINE_WINDOW) stderrLines.shift();
-    };
     const setStdoutErrTail = (raw) => {
       const clean = stripAnsi(raw).trim();
       if (clean) stdoutErrTail = clean.slice(0, CLI_ERROR_DETAIL_MAX);
@@ -1067,18 +1123,7 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
       kick(progressed);
     });
     child.stderr.on("data", (chunk) => {
-      const text = chunk.toString("utf8");
-      let start = 0;
-      for (let nl; (nl = text.indexOf("\n", start)) >= 0; start = nl + 1) {
-        if (stderrBuf.length < CLI_ERROR_LINE_RAW_CAP) {
-          stderrBuf += text.slice(start, Math.min(nl, start + (CLI_ERROR_LINE_RAW_CAP - stderrBuf.length)));
-        }
-        pushStderrLine(stderrBuf);
-        stderrBuf = "";
-      }
-      if (stderrBuf.length < CLI_ERROR_LINE_RAW_CAP) {
-        stderrBuf += text.slice(start, start + (CLI_ERROR_LINE_RAW_CAP - stderrBuf.length));
-      }
+      stderrCollector.push(chunk.toString("utf8"));
     });
     const finish = (code) => {
       clearTimeout(stallTimer);
@@ -1089,14 +1134,10 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
         try { onLine(rem); } catch {}
         buf = "";
       }
-      if (stderrBuf) {
-        pushStderrLine(stderrBuf);
-        stderrBuf = "";
-      }
       release();
       resolve({
         code,
-        detail: tail || extractCliErrorDetail(stderrLines) || stdoutErrTail,
+        detail: tail || stderrCollector.finish() || stdoutErrTail,
         timedOut: hitDeadline,
         deadlineReason: hitDeadline ? deadlineReason : null
       });
