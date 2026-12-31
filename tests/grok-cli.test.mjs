@@ -100,6 +100,10 @@ if (process.argv.includes("models")) {
   assert.equal(classifyCliFallbackError("Cannot use this model: grok-5 is not enabled on your plan"), "unsupported_model");
   assert.equal(extractCliErrorDetail(`\x1b[31m${LONG_GROK5_ERR}\x1b[0m`), LONG_GROK5_ERR.slice(0, 400));
   assert.equal(extractCliErrorDetail(`warn: boot\n${LONG_GROK5_ERR}`), LONG_GROK5_ERR.slice(0, 400));
+  const multiTrailing = extractCliErrorDetail(`INFO quota remaining: 99%\n${"trace-1 ".repeat(30)}\n${"trace-2 ".repeat(30)}\nError: socket hang up`);
+  assert.match(multiTrailing, /Error: socket hang up$/);
+  assert.doesNotMatch(multiTrailing, /INFO quota/);
+  assert.equal(classifyCliFallbackError(multiTrailing), null);
   const st = { sessionId: null, gotResult: false, finalText: "", lastAssistantText: "", servedModel: null, reasoningChars: 0, err: null };
   assert.equal(consumeGrokStreamEvent({ type: "thinking", subtype: "delta", text: "Plan" }, st), true);
   assert.equal(st.reasoningChars, 4);
@@ -257,15 +261,22 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
     assert.equal(fs.existsSync(seenPath), false);
     assert.equal(JSON.parse(fs.readFileSync(cliPath, "utf8")).sentMessages, undefined);
 
-    // Long single-line non-JSON stdout error keeps leading prefix and fails fast without retries
+    // Non-JSON stdout fallback keeps only the latest line's leading prefix (no multiline history)
     const stdoutErrBin = path.join(dir, "fake-grok-stdout-err.mjs");
     const stdoutCalls = path.join(dir, "stdout-calls.txt");
-    fs.writeFileSync(stdoutErrBin, `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(stdoutCalls)}, "1"); console.log(${JSON.stringify(LONG_GROK5_ERR)}); process.exit(1);\n`, "utf8");
+    const stdoutMsg = path.join(dir, "stdout-msg.txt");
+    fs.writeFileSync(stdoutErrBin, `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(stdoutCalls)}, "1"); console.log("INFO quota remaining: 99%"); console.log(fs.readFileSync(${JSON.stringify(stdoutMsg)}, "utf8")); process.exit(1);\n`, "utf8");
+    fs.writeFileSync(stdoutMsg, LONG_GROK5_ERR, "utf8");
     await withEnv({ PG_GROK_BIN: stdoutErrBin }, () => assert.rejects(
       () => runGrokV3Test({ ...runOpts, runDir: path.join(dir, "stdout-err-run"), runKey: "rk-stdout-err" }),
-      (err) => err.cliFallbackReason === "unsupported_model" && err.message.includes(LONG_GROK5_ERR.slice(0, 400)) && !err.message.includes("claude-opus-5-5-medium")
+      (err) => err.cliFallbackReason === "unsupported_model" && err.message.includes(LONG_GROK5_ERR.slice(0, 400)) && !err.message.includes("claude-opus-5-5-medium") && !err.message.includes("INFO quota")
     ));
     assert.equal(fs.readFileSync(stdoutCalls, "utf8").length, 1, "long single-line stdout error must fail fast");
+    fs.writeFileSync(stdoutMsg, "Error: Cannot use this model: grok-5", "utf8");
+    await withEnv({ PG_GROK_BIN: stdoutErrBin }, () => assert.rejects(
+      () => runGrokV3Test({ ...runOpts, runDir: path.join(dir, "stdout-short-err-run"), runKey: "rk-stdout-short-err" }),
+      (err) => err.cliFallbackReason === "unsupported_model" && err.message.includes("Cannot use this model: grok-5") && !err.message.includes("INFO quota")
+    ));
   });
 });
 

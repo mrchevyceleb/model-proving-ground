@@ -985,27 +985,6 @@ export function extractCliErrorDetail(input, maxLen = CLI_ERROR_DETAIL_MAX) {
   const rawLines = Array.isArray(input) ? input : String(input || "").split(/\r?\n/);
   const lines = rawLines.map((l) => stripAnsi(l).trim()).filter(Boolean);
   if (!lines.length) return "";
-  if (lines.length === 1) return lines[0].slice(0, maxLen);
-  const joined = lines.join("\n");
-  if (joined.length <= maxLen) return joined;
-
-  let anchor = -1;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (classifyCliFallbackError(lines[i])) {
-      anchor = i;
-      break;
-    }
-  }
-  if (anchor < 0) {
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (/^(?:[A-Za-z]*Error|Fatal|Exception|Panic)\s*:/i.test(lines[i])) {
-        anchor = i;
-        break;
-      }
-    }
-  }
-  if (anchor >= 0) return lines.slice(anchor).join("\n").slice(0, maxLen);
-
   const kept = [];
   let len = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -1015,7 +994,7 @@ export function extractCliErrorDetail(input, maxLen = CLI_ERROR_DETAIL_MAX) {
     kept.unshift(line);
     len = nextLen;
   }
-  return kept.join("\n").slice(0, maxLen);
+  return kept.join("\n");
 }
 
 function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, trackChild, deadlineMs = null, deadlineReason = "time_limit" }) {
@@ -1041,12 +1020,16 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
     let buf = "";
     let stderrBuf = "";
     const stderrLines = [];
-    const stdoutErrLines = [];
-    const pushErrLine = (list, raw) => {
+    let stdoutErrTail = "";
+    const pushStderrLine = (raw) => {
       const clean = stripAnsi(raw).trim();
       if (!clean) return;
-      list.push(clean.slice(0, CLI_ERROR_DETAIL_MAX));
-      if (list.length > CLI_ERROR_LINE_WINDOW) list.shift();
+      stderrLines.push(clean.slice(0, CLI_ERROR_DETAIL_MAX));
+      if (stderrLines.length > CLI_ERROR_LINE_WINDOW) stderrLines.shift();
+    };
+    const setStdoutErrTail = (raw) => {
+      const clean = stripAnsi(raw).trim();
+      if (clean) stdoutErrTail = clean.slice(0, CLI_ERROR_DETAIL_MAX);
     };
     let lastOutput = Date.now();
     const kick = (progressed) => {
@@ -1078,7 +1061,7 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
         const line = buf.slice(0, idx).trim();
         buf = buf.slice(idx + 1);
         if (!line) continue;
-        if (!line.startsWith("{")) pushErrLine(stdoutErrLines, line);
+        if (!line.startsWith("{")) setStdoutErrTail(line);
         if (onLine(line)) progressed = true;
       }
       kick(progressed);
@@ -1090,7 +1073,7 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
         if (stderrBuf.length < CLI_ERROR_LINE_RAW_CAP) {
           stderrBuf += text.slice(start, Math.min(nl, start + (CLI_ERROR_LINE_RAW_CAP - stderrBuf.length)));
         }
-        pushErrLine(stderrLines, stderrBuf);
+        pushStderrLine(stderrBuf);
         stderrBuf = "";
       }
       if (stderrBuf.length < CLI_ERROR_LINE_RAW_CAP) {
@@ -1102,18 +1085,18 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
       if (deadlineTimer) clearTimeout(deadlineTimer);
       const rem = buf.trim();
       if (rem) {
-        if (!rem.startsWith("{")) pushErrLine(stdoutErrLines, rem);
+        if (!rem.startsWith("{")) setStdoutErrTail(rem);
         try { onLine(rem); } catch {}
         buf = "";
       }
       if (stderrBuf) {
-        pushErrLine(stderrLines, stderrBuf);
+        pushStderrLine(stderrBuf);
         stderrBuf = "";
       }
       release();
       resolve({
         code,
-        detail: tail || extractCliErrorDetail(stderrLines) || extractCliErrorDetail(stdoutErrLines),
+        detail: tail || extractCliErrorDetail(stderrLines) || stdoutErrTail,
         timedOut: hitDeadline,
         deadlineReason: hitDeadline ? deadlineReason : null
       });
