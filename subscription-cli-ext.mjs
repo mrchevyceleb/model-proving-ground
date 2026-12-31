@@ -977,6 +977,47 @@ function killTree(child) {
   }
 }
 
+const CLI_ERROR_DETAIL_MAX = 400;
+const CLI_ERROR_LINE_RAW_CAP = 2048;
+const CLI_ERROR_LINE_WINDOW = 20;
+
+export function extractCliErrorDetail(input, maxLen = CLI_ERROR_DETAIL_MAX) {
+  const rawLines = Array.isArray(input) ? input : String(input || "").split(/\r?\n/);
+  const lines = rawLines.map((l) => stripAnsi(l).trim()).filter(Boolean);
+  if (!lines.length) return "";
+  if (lines.length === 1) return lines[0].slice(0, maxLen);
+  const joined = lines.join("\n");
+  if (joined.length <= maxLen) return joined;
+
+  let anchor = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (classifyCliFallbackError(lines[i])) {
+      anchor = i;
+      break;
+    }
+  }
+  if (anchor < 0) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (/^(?:[A-Za-z]*Error|Fatal|Exception|Panic)\s*:/i.test(lines[i])) {
+        anchor = i;
+        break;
+      }
+    }
+  }
+  if (anchor >= 0) return lines.slice(anchor).join("\n").slice(0, maxLen);
+
+  const kept = [];
+  let len = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].slice(0, maxLen);
+    const nextLen = kept.length ? len + 1 + line.length : line.length;
+    if (kept.length && nextLen > maxLen) break;
+    kept.unshift(line);
+    len = nextLen;
+  }
+  return kept.join("\n").slice(0, maxLen);
+}
+
 function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, trackChild, deadlineMs = null, deadlineReason = "time_limit" }) {
   return new Promise((resolve) => {
     const target = resolveSpawnTarget(cmd, args);
@@ -998,8 +1039,15 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
     let hitDeadline = false;
     let tail = "";
     let buf = "";
-    let stderr = "";
-    let stdoutErrTail = "";
+    let stderrBuf = "";
+    const stderrLines = [];
+    const stdoutErrLines = [];
+    const pushErrLine = (list, raw) => {
+      const clean = stripAnsi(raw).trim();
+      if (!clean) return;
+      list.push(clean.slice(0, CLI_ERROR_DETAIL_MAX));
+      if (list.length > CLI_ERROR_LINE_WINDOW) list.shift();
+    };
     let lastOutput = Date.now();
     const kick = (progressed) => {
       const now = Date.now();
@@ -1030,25 +1078,42 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
         const line = buf.slice(0, idx).trim();
         buf = buf.slice(idx + 1);
         if (!line) continue;
-        if (!line.startsWith("{")) stdoutErrTail = stripAnsi(line).slice(-400);
+        if (!line.startsWith("{")) pushErrLine(stdoutErrLines, line);
         if (onLine(line)) progressed = true;
       }
       kick(progressed);
     });
     child.stderr.on("data", (chunk) => {
-      stderr = (stderr + chunk.toString("utf8")).slice(-1500);
+      const text = chunk.toString("utf8");
+      let start = 0;
+      for (let nl; (nl = text.indexOf("\n", start)) >= 0; start = nl + 1) {
+        if (stderrBuf.length < CLI_ERROR_LINE_RAW_CAP) {
+          stderrBuf += text.slice(start, Math.min(nl, start + (CLI_ERROR_LINE_RAW_CAP - stderrBuf.length)));
+        }
+        pushErrLine(stderrLines, stderrBuf);
+        stderrBuf = "";
+      }
+      if (stderrBuf.length < CLI_ERROR_LINE_RAW_CAP) {
+        stderrBuf += text.slice(start, start + (CLI_ERROR_LINE_RAW_CAP - stderrBuf.length));
+      }
     });
     const finish = (code) => {
       clearTimeout(stallTimer);
       if (deadlineTimer) clearTimeout(deadlineTimer);
-      if (buf.trim()) {
-        if (!buf.trim().startsWith("{")) stdoutErrTail = stripAnsi(buf.trim()).slice(-400);
-        try { onLine(buf.trim()); } catch {}
+      const rem = buf.trim();
+      if (rem) {
+        if (!rem.startsWith("{")) pushErrLine(stdoutErrLines, rem);
+        try { onLine(rem); } catch {}
+        buf = "";
+      }
+      if (stderrBuf) {
+        pushErrLine(stderrLines, stderrBuf);
+        stderrBuf = "";
       }
       release();
       resolve({
         code,
-        detail: tail || stripAnsi(stderr).trim().slice(-400) || stdoutErrTail,
+        detail: tail || extractCliErrorDetail(stderrLines) || extractCliErrorDetail(stdoutErrLines),
         timedOut: hitDeadline,
         deadlineReason: hitDeadline ? deadlineReason : null
       });

@@ -10,12 +10,13 @@ import { listWorkspaceFiles } from "../oneshot-bundle.mjs";
 import { collectWorkspaceZipFiles } from "../workspace-zip.mjs";
 import {
   buildGrokArgs, classifyCliFallbackError, cleanGrokEnv, consumeGrokStreamEvent,
-  discoverGrokCatalog, grokCliStatus, grokExe, grokSupportedEfforts, hasGrokEffortSuffix,
-  mapGrokEffort, normalizeGrokModelId, parseGrokModelsOutput, resolveSpawnTarget,
-  runGrokV3Test, setupGrokWorkspaceConfig
+  discoverGrokCatalog, extractCliErrorDetail, grokCliStatus, grokExe, grokSupportedEfforts,
+  hasGrokEffortSuffix, mapGrokEffort, normalizeGrokModelId, parseGrokModelsOutput,
+  resolveSpawnTarget, runGrokV3Test, setupGrokWorkspaceConfig
 } from "../subscription-cli-ext.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const LONG_GROK5_ERR = `Error: Couldn't create session: Invalid params: "Cannot use this model: grok-5. Available models: ${Array.from({ length: 50 }, (_, i) => `grok-4.${i}-fast`).join(", ")}, claude-opus-5-5-medium"`;
 const tmpDir = (prefix = "pg-grok-") => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 const makeExec = (p, body = "#!/bin/sh\necho ok\n") => (fs.mkdirSync(path.dirname(p), { recursive: true }), fs.writeFileSync(p, body, { mode: 0o755 }), p);
 async function withEnv(overrides, fn) {
@@ -97,6 +98,8 @@ if (process.argv.includes("models")) {
 }`, "utf8");
 
   assert.equal(classifyCliFallbackError("Cannot use this model: grok-5 is not enabled on your plan"), "unsupported_model");
+  assert.equal(extractCliErrorDetail(`\x1b[31m${LONG_GROK5_ERR}\x1b[0m`), LONG_GROK5_ERR.slice(0, 400));
+  assert.equal(extractCliErrorDetail(`warn: boot\n${LONG_GROK5_ERR}`), LONG_GROK5_ERR.slice(0, 400));
   const st = { sessionId: null, gotResult: false, finalText: "", lastAssistantText: "", servedModel: null, reasoningChars: 0, err: null };
   assert.equal(consumeGrokStreamEvent({ type: "thinking", subtype: "delta", text: "Plan" }, st), true);
   assert.equal(st.reasoningChars, 4);
@@ -253,12 +256,23 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
     assert.equal(resumed.metadata.status, "complete");
     assert.equal(fs.existsSync(seenPath), false);
     assert.equal(JSON.parse(fs.readFileSync(cliPath, "utf8")).sentMessages, undefined);
+
+    // Long single-line non-JSON stdout error keeps leading prefix and fails fast without retries
+    const stdoutErrBin = path.join(dir, "fake-grok-stdout-err.mjs");
+    const stdoutCalls = path.join(dir, "stdout-calls.txt");
+    fs.writeFileSync(stdoutErrBin, `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(stdoutCalls)}, "1"); console.log(${JSON.stringify(LONG_GROK5_ERR)}); process.exit(1);\n`, "utf8");
+    await withEnv({ PG_GROK_BIN: stdoutErrBin }, () => assert.rejects(
+      () => runGrokV3Test({ ...runOpts, runDir: path.join(dir, "stdout-err-run"), runKey: "rk-stdout-err" }),
+      (err) => err.cliFallbackReason === "unsupported_model" && err.message.includes(LONG_GROK5_ERR.slice(0, 400)) && !err.message.includes("claude-opus-5-5-medium")
+    ));
+    assert.equal(fs.readFileSync(stdoutCalls, "utf8").length, 1, "long single-line stdout error must fail fast");
   });
 });
 
 test("Studio server runs grok-cli with zero API keys, exposes sent prompts & supported_efforts, and gates V2", async (t) => {
   const dir = tmpDir("pg-grok-srv-");
   const fakeGrok = path.join(dir, "fake-grok.mjs");
+  const grok5Calls = path.join(dir, "grok5-calls.txt");
   fs.writeFileSync(fakeGrok, `
 import fs from "node:fs";
 import path from "node:path";
@@ -268,7 +282,7 @@ if (process.argv.includes("models")) { console.log("You are logged in with grok.
 const model = process.argv[process.argv.indexOf("-m") + 1] || "";
 const effort = process.argv.includes("--reasoning-effort") ? process.argv[process.argv.indexOf("--reasoning-effort") + 1] : "omitted";
 const tools = process.argv.includes("--tools") ? process.argv[process.argv.indexOf("--tools") + 1] : "unrestricted";
-if (model === "grok-5") { console.log(JSON.stringify({ type: "error", message: "Cannot use this model: grok-5 is not enabled for your account yet" })); process.exit(1); }
+if (model === "grok-5") { fs.appendFileSync(${JSON.stringify(grok5Calls)}, "1"); console.error(${JSON.stringify(LONG_GROK5_ERR)}); process.exit(1); }
 fs.writeFileSync(path.join(process.cwd(), "index.html"), \`<!doctype html><html><body><h1>\${model}|\${effort}|\${tools}</h1></body></html>\`);
 console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Done" }] } }));
 console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Done", usage: { inputTokens: 40, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 5 } }));`, "utf8");
@@ -323,5 +337,7 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
 
   const jErr = await settled((await api("/api/jobs", { modelIds: [mGrok5.id], testIds: ["drone-nyc"], benchmarkVersion: V3_VERSION })).body.id);
   assert.equal(jErr.status, "error");
-  assert.match(jErr.items[0].error, /Cannot use this model: grok-5/);
+  assert.ok(jErr.items[0].error.includes(LONG_GROK5_ERR.slice(0, 400)));
+  assert.doesNotMatch(jErr.items[0].error, /claude-opus-5-5-medium/);
+  assert.equal(fs.readFileSync(grok5Calls, "utf8").length, 1, "long single-line stderr error must fail fast without retries");
 });
