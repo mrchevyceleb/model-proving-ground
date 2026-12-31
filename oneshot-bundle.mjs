@@ -433,7 +433,7 @@ export function bundleWorkspace(dir, { inlineMedia = true } = {}){
 }
 
 const IGNORED_WORKSPACE_DIRS = new Set([
-  ".git", ".hg", ".svn", ".cache", ".scratch", ".tmp", ".temp", ".build",
+  ".git", ".hg", ".svn", ".grok", ".cache", ".scratch", ".tmp", ".temp", ".build",
   ".godot", ".venv", ".playwright", ".browser-profile", ".chrome-profile",
   "__pycache__", "node_modules", "target",
   "Cache", "Code Cache", "GPUCache", "GrShaderCache", "GraphiteDawnCache",

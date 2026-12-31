@@ -165,7 +165,7 @@ const READ_DIR = (() => {
     process.exit(1);
   }
 })();
-const REPO_SKIP_DIRS = new Set([".git", ".claude", ".codex", ".agents", ".playwright-mcp", "Intermediate", "DerivedDataCache", "Binaries", "Saved", "node_modules"]);
+const REPO_SKIP_DIRS = new Set([".git", ".claude", ".codex", ".grok", ".agents", ".playwright-mcp", "Intermediate", "DerivedDataCache", "Binaries", "Saved", "node_modules"]);
 const BINARY_EXTS = new Set([".uasset", ".umap", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp", ".wav", ".mp3", ".ogg", ".mp4", ".webm", ".mov", ".glb", ".gltf", ".fbx", ".obj", ".exe", ".dll", ".pdb", ".lib", ".zip", ".7z", ".woff", ".woff2", ".ttf", ".otf"]);
 const IMAGE_MIME = { ".png":"image/png", ".jpg":"image/jpeg", ".jpeg":"image/jpeg", ".webp":"image/webp", ".gif":"image/gif" };
 const COPY_FILE_LIMIT = 50_000_000;

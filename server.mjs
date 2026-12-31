@@ -20,7 +20,16 @@ import { initSupabaseSync, loadSupabaseConfig } from "./supabase-sync.mjs";
 import { loadStudioProviderKeys } from "./studio-secrets.mjs";
 import { createTrailerStore, TRAILER_SYNC_QUERY } from "./trailer-store.mjs";
 import { subscriptionRoute, runSubscriptionTest, cliV3SystemPrompt } from "./oneshot-cli.mjs";
-import { shouldFallbackFromSubscription } from "./subscription-cli-ext.mjs";
+import {
+  shouldFallbackFromSubscription,
+  grokExe,
+  grokCliStatus,
+  discoverGrokCatalog,
+  normalizeGrokModelId,
+  hasGrokEffortSuffix,
+  formatGrokDisplayName,
+  mapGrokEffort
+} from "./subscription-cli-ext.mjs";
 import { listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, publicToolStatus } from "./tool-discovery.mjs";
 import { buildRuntimePromptBlueprint } from "./v3-tooling.mjs";
@@ -146,6 +155,7 @@ function providerModelId(model, prov){
 function providerFor(source){
   const s = String(source || "openrouter");
   if(s === "lm-studio") return { id:"lm-studio", label:"LM Studio", base:LM_STUDIO_API, key:"", keyEnv:"", usage:false, thinking:null };
+  if(s === "grok-cli")  return { id:"grok-cli", label:"Grok Build CLI", base:"", key:"", keyEnv:"", usage:true, thinking:"grok-cli" };
   if(s === "qwen")      return { id:"qwen", label:"Qwen Token Plan", base:QWEN_API_BASE, key:QWEN_KEY, keyEnv:"QWEN_API_KEY", usage:true, thinking:"qwen" };
   if(s === "zai")       return { id:"zai", label:"Z.ai Coding Plan", base:ZAI_API_BASE, key:ZAI_KEY, keyEnv:"Z_AI_API_KEY", usage:true, thinking:null };
   if(s === "xai")       return { id:"xai", label:"xAI", base:XAI_API_BASE, key:XAI_KEY, keyEnv:"GROK_API_KEY", usage:true, thinking:"xai" };
@@ -158,10 +168,21 @@ function providerFor(source){
 // never blocks OpenRouter models and a missing OpenRouter key never blocks Z.ai ones.
 const HOSTED_SOURCES = ["openrouter", "qwen", "zai", "xai", "stepfun", "google"];
 function providerReadiness(){
-  return Object.fromEntries(HOSTED_SOURCES.map(source => {
+  const hosted = Object.fromEntries(HOSTED_SOURCES.map(source => {
     const prov = providerFor(source);
     return [prov.id, { label:prov.label, keyEnv:prov.keyEnv, configured:Boolean(prov.key) }];
   }));
+  const grok = grokCliStatus();
+  hosted["grok-cli"] = {
+    label:"Grok Build CLI · Ultra",
+    keyEnv:"",
+    configured:grok.available,
+    authenticated:grok.authenticated,
+    version:grok.version,
+    defaultEffort:grok.defaultEffort,
+    cli:true
+  };
+  return hosted;
 }
 function missingKeyMessage(providers){
   const names = providers.map(prov => prov.label).join(" and ");
@@ -1140,7 +1161,7 @@ async function readJailedTextFile(rootDir, relCandidates, maxBytes = 5_000_000){
   }
   return null;
 }
-const ARTIFACT_SKIP_DIRS = new Set([".git", "node_modules", ".next", "__pycache__", ".scratch"]);
+const ARTIFACT_SKIP_DIRS = new Set([".git", ".grok", "node_modules", ".next", "__pycache__", ".scratch"]);
 function listSafeArtifacts(runDir, { maxFiles = 500, maxDepth = 8 } = {}){
   if(!fs.existsSync(runDir)) return { exists:false, files:[], truncated:false };
   let realRoot;
@@ -1812,6 +1833,10 @@ async function openRouterCatalog(wantedId=null){
 }
 async function oneShotLimits(model){
   const level=model.reasoning_level;
+  if(model.source==="grok-cli"){
+    const cliModel=normalizeGrokModelId(model.openrouter_id);
+    return {reasoning:mapGrokEffort(level,cliModel),maxTokens:null,pricing:null};
+  }
   if(providerFor(model.source).id!=="openrouter") return {reasoning:level,maxTokens:null,pricing:null};
   const id=String(model.openrouter_id||"");
   const catalog=await openRouterCatalog(id);
@@ -1832,23 +1857,27 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
   // so no user CLI config/settings/hooks/plugins/memory can skew scores (opt-in: PG_V3_ALLOW_SUBSCRIPTION_CLI=1).
   const isV3=String(benchmarkVersion||"").startsWith("v3");
   const allowV3SubCli=process.env.PG_V3_ALLOW_SUBSCRIPTION_CLI==="1";
-  const noApiFallback=process.env.PG_SUBSCRIPTION_NO_API_FALLBACK==="1";
+  const isExplicitCliSource=isV3 && baseModel.source==="grok-cli";
+  const noApiFallback=process.env.PG_SUBSCRIPTION_NO_API_FALLBACK==="1" || isExplicitCliSource;
   const needsAgentRunner=Boolean(
-    (isV3 && !allowV3SubCli) ||
-    test.repoPath ||
-    (!isV3 && (
-      test.tier==="collab" ||
-      test.tier==="tooling" ||
-      test.tier==="cybersec" ||
-      test.videoAddendum ||
-      (Array.isArray(test.capabilities) && test.capabilities.length>0)
-    ))
+    !isExplicitCliSource && (
+      (isV3 && !allowV3SubCli) ||
+      test.repoPath ||
+      (!isV3 && (
+        test.tier==="collab" ||
+        test.tier==="tooling" ||
+        test.tier==="cybersec" ||
+        test.videoAddendum ||
+        (Array.isArray(test.capabilities) && test.capabilities.length>0)
+      ))
+    )
   );
-  const route=needsAgentRunner?null:subscriptionRoute(baseModel);
+  const route=needsAgentRunner?null:subscriptionRoute(baseModel,{ isV3 });
   let viaPlan=null,planError=null,planFallbackReason=null;
   if(route){
     try{
-      viaPlan=await runSubscriptionTest({route,test,version:benchmarkVersion,effort:limits.reasoning||"high",maxTokens:limits.maxTokens,pricing:limits.pricing,runDir,runKey,onProgress,isStopping,
+      const routeEffort=route.harness==="grok"?limits.reasoning:(limits.reasoning||"high");
+      viaPlan=await runSubscriptionTest({route,test,version:benchmarkVersion,effort:routeEffort,maxTokens:limits.maxTokens,pricing:limits.pricing,runDir,runKey,onProgress,isStopping,
         trackChild:child=>{if(jobId) trackAgentChild(jobId,child);return()=>{if(jobId) untrackAgentChild(jobId,child)}}});
     }catch(error){
       const decision=shouldFallbackFromSubscription(error,{isV3,noApiFallback,isStopping:isStopping()});
@@ -1858,16 +1887,16 @@ async function runOneShotTest(baseModel,test,onProgress,jobId,resultId,isStoppin
       planFallbackReason=decision.reason;
       console.log(`[subscription-fallback] ${route.via} (${decision.reason}) -> ${providerFor(model.source).label}: ${planError.slice(0,160)}`);
       // Keep cybersec-telemetry.jsonl intact on cybersec fallback so completed/blocked challenges resume without losing disclosures or double-billing.
-      const cleanupNames=["work","session","cli.json","cli-collab.json","codex-home","events.jsonl","el-tool.mjs"];
+      const cleanupNames=["work","session","cli.json","cli-collab.json","codex-home","events.jsonl","el-tool.mjs","grok-prompt.txt"];
       if(test.tier!=="cybersec") cleanupNames.push(CYBERSEC_TELEMETRY_FILE);
       for(const name of cleanupNames) fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
       try{
         for(const name of fs.readdirSync(runDir)){
-          if(/^(?:cybersec-tool-\d+\.mjs|codex-cybersec-\d+|mcp-cybersec-\d+\.json)$/.test(name)){
+          if(/^(?:cybersec-tool-\d+\.mjs|codex-cybersec-\d+|mcp-cybersec-\d+\.json|grok-cybersec-prompt-\d+\.txt)$/.test(name)){
             fs.rmSync(path.join(runDir,name),{recursive:true,force:true});
           }
         }
-      }catch{}
+      }catch(cleanupErr){ console.warn("  subscription-fallback cleanup skipped:",cleanupErr?.message||cleanupErr); }
     }
   }
   if(viaPlan) return finishOneShot(viaPlan,test,runDir,jobId,onProgress,resultId,benchmarkVersion);
@@ -2354,6 +2383,7 @@ async function handleApi(req,res,url,voiceHost){
         activeVersion:BENCHMARK_VERSION,
         availableVersions:[V3_VERSION,V2_VERSION],
         tools,
+        grokCli:grokCliStatus(),
         staleSources:staleSources(),
         dbPath:DB_PATH,
         dbShared: path.resolve(DB_PATH) !== path.resolve(LOCAL_DB_PATH),
@@ -2403,6 +2433,11 @@ async function handleApi(req,res,url,voiceHost){
       const models=await fetchLocalCatalog();
       return sendJson(res,200,{ models, fetchedAt:localCatalogCache.at, source:"lm-studio", endpoint:LM_STUDIO_API });
     }
+    if(req.method==="GET" && pathname==="/api/grok-catalog"){
+      const refresh=url.searchParams.get("fresh")==="1" || url.searchParams.get("refresh")==="1";
+      const catalog=discoverGrokCatalog({ refresh });
+      return sendJson(res,200,catalog);
+    }
     if(req.method==="GET" && (pathname==="/api/export/csv" || (pathname==="/api/exports" && url.searchParams.get("format")==="csv"))){
       const ver=resolveQueryVersion(url.searchParams.get("version"),{ allowAll:true });
       if(!ver.ok) return sendJson(res,400,{ error:ver.error });
@@ -2444,7 +2479,7 @@ async function handleApi(req,res,url,voiceHost){
         let modelCount=0;
         for(const m of data.models){
           const openrouterId=String(m.openrouter_id||"").trim();
-          const source=["lm-studio","manual"].includes(m.source)?m.source:"openrouter";
+          const source=["lm-studio","manual","grok-cli","qwen","zai","xai","stepfun","google"].includes(m.source)?m.source:"openrouter";
           if(!openrouterId) continue;
           modelCount++;
           const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=? AND source=?").get(openrouterId,source);
@@ -2550,7 +2585,7 @@ async function handleApi(req,res,url,voiceHost){
     }
     if(req.method==="POST" && pathname==="/api/models"){
       const body=await readBody(req);
-      const source=["lm-studio","manual","qwen","zai","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
+      const source=["lm-studio","manual","grok-cli","qwen","zai","xai","stepfun","google"].includes(body.source)?body.source:"openrouter";
       const VALID_REASONING=["none","minimal","low","medium","high","xhigh","max","ultra"];
       let reasoningLevel=VALID_REASONING.includes(body.reasoningLevel)?body.reasoningLevel:null;
       const hasTags=body.tags!==undefined;
@@ -2565,6 +2600,34 @@ async function handleApi(req,res,url,voiceHost){
         if(existing&&existing.source!==source) return sendJson(res,409,{ error:"That model name is already in use from another source" });
         const provider=String(body.provider||existing?.provider||"Manual").trim().slice(0,60)||"Manual";
         const color=String(body.color||existing?.color||COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count%COLORS.length]);
+        if(existing){
+          if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
+          else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
+          return sendJson(res,200,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(existing.id)));
+        }
+        const next=db.prepare("SELECT COALESCE(MAX(sort_order),-1)+1 AS value FROM models").get().value;
+        const info=db.prepare("INSERT INTO models(id,openrouter_id,display_name,provider,source,color,created,sort_order,reasoning_level,tags_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+          .run(allocateModelId(),modelId,displayName,provider,source,color,Date.now(),next,reasoningLevel,tagsJson);
+        return sendJson(res,201,serializeModel(db.prepare("SELECT * FROM models WHERE id=?").get(Number(info.lastInsertRowid))));
+      }
+      if(source==="grok-cli"){
+        const cliModel=normalizeGrokModelId(body.modelId ?? body.openrouterId ?? "");
+        if(!cliModel || cliModel.length>180 || /[\u0000-\u001f\u007f\s]/.test(cliModel) || !/^[A-Za-z0-9][A-Za-z0-9_.:/@-]*$/.test(cliModel)){
+          return sendJson(res,400,{ error:"Enter a valid Grok CLI model id (e.g. grok-5, grok-5-beta, grok-4.7)" });
+        }
+        const modelId=`grok-cli/${cliModel}`;
+        const existing=db.prepare("SELECT * FROM models WHERE openrouter_id=?").get(modelId);
+        if(existing&&existing.source!==source) return sendJson(res,409,{ error:"That model id is already pinned from another source" });
+        if(hasGrokEffortSuffix(cliModel)){
+          reasoningLevel=null;
+        }else if(body.reasoningLevel===undefined){
+          reasoningLevel=mapGrokEffort(existing?.reasoning_level ?? "xhigh", cliModel);
+        }else{
+          reasoningLevel=mapGrokEffort(reasoningLevel, cliModel);
+        }
+        const displayName=String(body.displayName || formatGrokDisplayName(cliModel)).trim().slice(0,100);
+        const provider=String(body.provider || (/^grok(?:[-.]|$)/i.test(cliModel)?"xAI":"Grok CLI")).trim().slice(0,60);
+        const color=String(body.color || existing?.color || COLORS[db.prepare("SELECT COUNT(*) AS count FROM models").get().count % COLORS.length]);
         if(existing){
           if(hasTags) db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=?,tags_json=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,tagsJson,existing.id);
           else db.prepare("UPDATE models SET archived=0,display_name=?,provider=?,source=?,color=?,reasoning_level=? WHERE id=?").run(displayName,provider,source,color,reasoningLevel,existing.id);
@@ -2610,7 +2673,10 @@ async function handleApi(req,res,url,voiceHost){
       if(body.sortOrder!=null){ updates.push("sort_order=?"); values.push(clampInt(body.sortOrder,0,10000)); }
       if(body.reasoningLevel!==undefined){
         const VALID=["none","minimal","low","medium","high","xhigh","max","ultra"];
-        const level=VALID.includes(body.reasoningLevel)?body.reasoningLevel:null;
+        let level=VALID.includes(body.reasoningLevel)?body.reasoningLevel:null;
+        if(model.source==="grok-cli"){
+          level=mapGrokEffort(level, normalizeGrokModelId(model.openrouter_id));
+        }
         updates.push("reasoning_level=?"); values.push(level);
       }
       if(body.tags!==undefined){
@@ -3074,7 +3140,9 @@ async function handleApi(req,res,url,voiceHost){
       const models=modelIds.map(getModel).filter(Boolean);
       if(!models.length || models.length!==modelIds.length) return sendJson(res,400,{ error:"Select a valid model" });
       if(models.some(model=>model.source==="manual")) return sendJson(res,400,{ error:"Manual models can't be auto-run. Use Document result instead." });
-      const missingProviders=[...new Map(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&!prov.key).map(prov=>[prov.id,prov])).values()];
+      if(version!==V3_VERSION && models.some(model=>model.source==="grok-cli")) return sendJson(res,400,{ error:"Grok CLI models run on Proving Ground V3 (v3.0) only." });
+      if(models.some(model=>model.source==="grok-cli") && !grokExe()) return sendJson(res,503,{ error:"Grok Build CLI (grok) was not found on PATH, ~/.local/bin/grok, or ~/.grok/bin. Install grok or set PG_GROK_BIN, restart Studio, and try again." });
+      const missingProviders=[...new Map(models.map(model=>providerFor(model.source)).filter(prov=>prov.id!=="lm-studio"&&prov.id!=="grok-cli"&&!prov.key).map(prov=>[prov.id,prov])).values()];
       if(missingProviders.length) return sendJson(res,503,{ error:missingKeyMessage(missingProviders) });
       const requested=Array.isArray(body.testIds) && body.testIds.length ? [...new Set(body.testIds)] : battery.tests.map(test=>test.id);
       const tests=requested.map(id=>battery.testById[id]||battery.extraTestById?.[id]).filter(Boolean);

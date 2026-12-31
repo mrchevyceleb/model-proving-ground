@@ -13,6 +13,7 @@ export const WORKSPACE_ZIP_SKIP_DIRS = new Set([
   ".git",
   ".hg",
   ".svn",
+  ".grok",
   "node_modules",
   ".next",
   "__pycache__",

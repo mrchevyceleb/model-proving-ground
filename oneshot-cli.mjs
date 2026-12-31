@@ -26,7 +26,8 @@ import {
   runCodexV3Test,
   runAgyV3Test,
   runGrokV3Test,
-  classifyCliFallbackError
+  classifyCliFallbackError,
+  normalizeGrokModelId
 } from "./subscription-cli-ext.mjs";
 
 export { resolveCollabTurnPrompt };
@@ -63,13 +64,21 @@ export function cliV3SystemPrompt(system){
     .replaceAll("after done().","when you finish.");
 }
 
-export function subscriptionRoute(model){
+export function subscriptionRoute(model, { isV3 = true } = {}){
+  if(String(model?.source || "") === "grok-cli"){
+    if(!isV3) return null;
+    const cliModel = normalizeGrokModelId(model.openrouter_id);
+    if(!cliModel) return null;
+    return { harness:"grok", model:cliModel, via:"Grok Build CLI · Ultra", explicitCli:true };
+  }
   if(process.env.PG_ONESHOT_SUBSCRIPTIONS==="0" || String(model.source||"openrouter")!=="openrouter") return null;
   const id = String(model.openrouter_id||"");
   const name = id.split("/").pop().split(":")[0];
   if(id.startsWith("anthropic/")) return { harness:"claude-code", model:name.replace(/(\d)\.(\d)/g,"$1-$2"), via:"Claude Code · Claude Max" };
-  const extra = resolveExtraSubscriptionRoute(model);
-  if(extra) return extra;
+  if(isV3){
+    const extra = resolveExtraSubscriptionRoute(model);
+    if(extra) return extra;
+  }
   if(id.startsWith("openai/") && piCatalog().some(entry=>entry.provider==="openai-codex" && entry.id===name)){
     return { harness:"pi", provider:"openai-codex", model:name, via:"Pi · ChatGPT plan" };
   }
