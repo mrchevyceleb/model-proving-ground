@@ -11,6 +11,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { bundleWorkspace, findMissingWorkspaceAssets, listWorkspaceFiles } from "./oneshot-bundle.mjs";
 import { detectTools, redactSecretValues } from "./tool-discovery.mjs";
 import {
@@ -179,8 +180,11 @@ export function grokExe({ env = process.env, platform = process.platform, homeDi
   return cacheAndReturn(null);
 }
 
+const FULL_CSI_RE = /\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]/g;
+const INCOMPLETE_CSI_TAIL_RE = /\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*)?$/;
+
 function stripAnsi(text) {
-  return String(text || "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  return stripVTControlCharacters(String(text || "").replace(FULL_CSI_RE, ""));
 }
 
 function grokHomeDir() {
@@ -981,17 +985,8 @@ const CLI_ERROR_DETAIL_MAX = 400;
 const CLI_STDERR_TAIL_CAP = 1500;
 const CLI_ANSI_CARRY_CAP = 64;
 
-export function extractCliErrorDetail(input, maxLen = CLI_ERROR_DETAIL_MAX) {
-  const raw = Array.isArray(input) ? input.join("\n") : String(input || "");
-  const clean = stripAnsi(raw).trim();
-  if (!clean) return "";
-  const lastNl = clean.lastIndexOf("\n");
-  const lastLine = (lastNl >= 0 ? clean.slice(lastNl + 1) : clean).trim();
-  if (lastLine.length > maxLen) return lastLine.slice(0, maxLen);
-  return clean.slice(-maxLen);
-}
-
-function createCliStderrCollector(maxLen = CLI_ERROR_DETAIL_MAX) {
+export function createCliStderrCollector(maxLen = CLI_ERROR_DETAIL_MAX) {
+  const tailCap = Math.max(CLI_STDERR_TAIL_CAP, maxLen);
   let rawTail = "";
   let ansiCarry = "";
   let lineHead = "";
@@ -1027,7 +1022,7 @@ function createCliStderrCollector(maxLen = CLI_ERROR_DETAIL_MAX) {
 
   const consumeClean = (text) => {
     if (!text) return;
-    rawTail = (rawTail + text).slice(-CLI_STDERR_TAIL_CAP);
+    rawTail = (rawTail + text).slice(-tailCap);
     let start = 0;
     for (let nl; (nl = text.indexOf("\n", start)) >= 0; start = nl + 1) {
       feedLinePart(text.slice(start, nl));
@@ -1038,21 +1033,16 @@ function createCliStderrCollector(maxLen = CLI_ERROR_DETAIL_MAX) {
 
   return {
     push(chunk) {
-      const combined = stripAnsi(ansiCarry + chunk);
+      const raw = ansiCarry + String(chunk ?? "");
       ansiCarry = "";
-      const trailing = combined.match(/\x1b(?:\[[0-9;]*)?$/);
-      if (trailing && trailing[0].length <= CLI_ANSI_CARRY_CAP) {
-        ansiCarry = trailing[0];
-        consumeClean(combined.slice(0, combined.length - ansiCarry.length));
-      } else {
-        consumeClean(combined);
-      }
+      const trailing = raw.match(INCOMPLETE_CSI_TAIL_RE);
+      const head = trailing && trailing[0].length <= CLI_ANSI_CARRY_CAP
+        ? ((ansiCarry = trailing[0]), raw.slice(0, raw.length - ansiCarry.length))
+        : raw;
+      consumeClean(stripAnsi(head));
     },
     finish() {
-      if (ansiCarry) {
-        consumeClean(ansiCarry);
-        ansiCarry = "";
-      }
+      ansiCarry = "";
       endLine();
       if (lastLineLen > maxLen) return lastLineHead;
       return rawTail.trim().slice(-maxLen) || lastLineHead;
