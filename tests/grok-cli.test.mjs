@@ -17,24 +17,12 @@ import {
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const tmpDir = (prefix = "pg-grok-") => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-const makeExec = (p, body = "#!/bin/sh\necho ok\n") => {
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, body, { mode: 0o755 });
-  return p;
-};
+const makeExec = (p, body = "#!/bin/sh\necho ok\n") => (fs.mkdirSync(path.dirname(p), { recursive: true }), fs.writeFileSync(p, body, { mode: 0o755 }), p);
 async function withEnv(overrides, fn) {
   const saved = Object.fromEntries(Object.keys(overrides).map((k) => [k, process.env[k]]));
-  for (const [k, v] of Object.entries(overrides)) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
+  for (const [k, v] of Object.entries(overrides)) v === undefined ? delete process.env[k] : (process.env[k] = v);
   try { return await fn(); }
-  finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
+  finally { for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v); }
 }
 
 test("grokExe, resolveSpawnTarget, cleanGrokEnv, efforts, and pure one-shot --tools flags", async (t) => {
@@ -52,18 +40,11 @@ test("grokExe, resolveSpawnTarget, cleanGrokEnv, efforts, and pure one-shot --to
   assert.equal(grokExe({ env: { PATH: "", USERPROFILE: path.join(dir, "home-win") }, platform: "win32", homeDir: dir }), winBin);
 
   // Safe Windows .cmd/.bat quoting vs shell-free native .exe and .mjs scripts
-  const winShim = resolveSpawnTarget(
-    "C:\\Program Files\\Grok CLI\\grok.cmd",
-    ["--cwd", "C:\\My Work\\run 1", "--prompt-file", "C:\\My Work\\p 1.txt"],
-    { platform: "win32", env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" } }
-  );
+  const winShim = resolveSpawnTarget("C:\\Program Files\\Grok CLI\\grok.cmd", ["--cwd", "C:\\My Work\\run 1", "--prompt-file", "C:\\My Work\\p 1.txt"], { platform: "win32", env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" } });
   assert.equal(winShim.shell, false);
   assert.equal(winShim.windowsVerbatimArguments, true);
-  assert.deepEqual(winShim.args.slice(0, 3), ["/d", "/s", "/c"]);
-  assert.equal(winShim.args[3], '""C:\\Program Files\\Grok CLI\\grok.cmd" --cwd "C:\\My Work\\run 1" --prompt-file "C:\\My Work\\p 1.txt""');
-  assert.deepEqual(resolveSpawnTarget("C:\\Tools\\grok.exe", ["--version"], { platform: "win32" }), {
-    cmd: "C:\\Tools\\grok.exe", args: ["--version"], shell: false, windowsVerbatimArguments: false
-  });
+  assert.deepEqual(winShim.args, ["/d", "/s", "/c", '""C:\\Program Files\\Grok CLI\\grok.cmd" --cwd "C:\\My Work\\run 1" --prompt-file "C:\\My Work\\p 1.txt""']);
+  assert.deepEqual(resolveSpawnTarget("C:\\Tools\\grok.exe", ["--version"], { platform: "win32" }), { cmd: "C:\\Tools\\grok.exe", args: ["--version"], shell: false, windowsVerbatimArguments: false });
   assert.equal(resolveSpawnTarget(overrideBin, ["--version"]).cmd, process.execPath);
 
   await withEnv({ XAI_API_KEY: "xai-s", GROK_API_KEY: "grok-s", ELEVENLABS_API_KEY: "el-s" }, () => {
@@ -110,8 +91,8 @@ import fs from "node:fs";
 if (process.env.XAI_API_KEY || process.env.GROK_API_KEY) { console.error("API KEY LEAK"); process.exit(9); }
 if (process.argv.includes("--version")) { console.log("grok 2.0.33 [unified]"); process.exit(0); }
 if (process.argv.includes("models")) {
-  fs.appendFileSync(${JSON.stringify(countFile)}, "1");
   const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(modeFile)}, "utf8"));
+  fs.appendFileSync(${JSON.stringify(countFile)}, "1");
   setTimeout(() => { if (cfg.stdout) console.log(cfg.stdout); if (cfg.stderr) console.error(cfg.stderr); process.exit(cfg.code || 0); }, cfg.delayMs || 0);
 }`, "utf8");
 
@@ -125,32 +106,58 @@ if (process.argv.includes("models")) {
   await withEnv(
     { PG_GROK_BIN: fakeGrok, PG_GROK_AUTH_FILE: authFile, PG_GROK_MODELS_CACHE: cacheFile, PG_GROK_MODELS: undefined, PG_GROK_CATALOG_TTL_MS: "40", PG_GROK_STATUS_TTL_MS: "40", XAI_API_KEY: "xai-leak", GROK_API_KEY: "grok-leak" },
     async () => {
-      // Non-blocking async + coalesced concurrent calls
-      fs.writeFileSync(modeFile, JSON.stringify({ code: 0, delayMs: 90, stdout: "You are logged in with grok.com.\nAvailable models:\n  - claude-opus-4-6\n  * grok-4.7 (default)\n  - grok-4.5\n" }));
-      let timerFiredBeforeResolve = false;
-      const p = Promise.all([discoverGrokCatalog({ refresh: true }), discoverGrokCatalog({ refresh: true })]);
-      const [[catA, catB]] = await Promise.all([p, new Promise((r) => setTimeout(() => { timerFiredBeforeResolve = true; r(); }, 15))]);
-      assert.equal(timerFiredBeforeResolve, true, "event loop must not block during grok discovery");
+      const setMode = (cfg) => fs.writeFileSync(modeFile, JSON.stringify(cfg));
+      const waitProbes = async (n) => {
+        for (const end = Date.now() + 4000; Date.now() < end; await new Promise((r) => setTimeout(r, 5))) {
+          if (fs.existsSync(countFile) && fs.readFileSync(countFile, "utf8").length >= n) return;
+        }
+        throw new Error(`timed out waiting for probe #${n}`);
+      };
+const bumpAuth = (token, offsetMs) => { fs.writeFileSync(authFile, JSON.stringify({ acct: { token } })); const ts = new Date(Date.now() + offsetMs); fs.utimesSync(authFile, ts, ts); };
+
+      // Non-blocking async + coalesced concurrent calls (timer must fire BEFORE discovery resolves)
+      setMode({ code: 0, delayMs: 160, stdout: "You are logged in with grok.com.\nAvailable models:\n  - claude-opus-4-6\n  * grok-4.7 (default)\n  - grok-4.5\n" });
+      const order = [];
+      const p = Promise.all([discoverGrokCatalog({ refresh: true }), discoverGrokCatalog({ refresh: true })]).then((res) => (order.push("discovery"), res));
+      const [[catA, catB]] = await Promise.all([p, new Promise((r) => setTimeout(() => { order.push("timer"); r(); }, 15))]);
+      assert.deepEqual(order, ["timer", "discovery"], "short timer must fire while slower discovery probe is still pending");
       assert.equal(fs.readFileSync(countFile, "utf8").length, 1, "concurrent probes must coalesce");
       assert.equal(catA.authenticated, true);
       assert.deepEqual(catA.models.map((m) => m.cliModel), ["grok-4.7", "grok-4.5", "grok-5", "grok-5-beta", "claude-opus-4-6"]);
       assert.deepEqual(catB.models.find((m) => m.cliModel === "grok-4.5").supportedEfforts, ["low", "medium", "high"]);
       assert.equal(catB.models.find((m) => m.cliModel === "grok-4.5").defaultEffort, "high");
 
-      // Nonzero exit never reports Ultra login active or promotes stale cached disk models
-      fs.writeFileSync(modeFile, JSON.stringify({ code: 1, stderr: "Error: token revoked on server" }));
+      // Revoked login stays unauthenticated past TTL expiry until auth identity/mtime changes or probe succeeds
+      setMode({ code: 1, stderr: "Error: token revoked on server" });
       const failed = await discoverGrokCatalog({ refresh: true });
       assert.equal(failed.authenticated, false);
       assert.match(failed.notice, /exit 1.*token revoked/i);
       assert.deepEqual(failed.models.filter((m) => m.discovered), []);
-      assert.equal(grokCliStatus().authenticated, false);
-
-      // Cache expiry reflects account switches immediately
-      fs.writeFileSync(modeFile, JSON.stringify({ code: 0, stdout: "You are logged in with grok.com.\nAvailable models:\n  * grok-5-beta (default)\n" }));
       await new Promise((r) => setTimeout(r, 60));
-      const switched = await discoverGrokCatalog();
-      assert.equal(switched.authenticated, true);
-      assert.equal(switched.defaultModel, "grok-5-beta");
+      assert.equal(grokCliStatus().authenticated, false, "expired TTL must not flip revoked login back to authenticated");
+      bumpAuth("tok-2", 2_000);
+      assert.equal(grokCliStatus({ refresh: true }).authenticated, true, "new auth mtime re-enables optimistic trust");
+
+      // Stale in-flight probe across account switch never overwrites newer refresh or caches under new mtime
+      process.env.PG_GROK_CATALOG_TTL_MS = "5000";
+      let seen = fs.readFileSync(countFile, "utf8").length;
+      setMode({ code: 0, delayMs: 180, stdout: "You are logged in with grok.com.\nAvailable models:\n  * grok-4.7 (default)\n" });
+      const stale = discoverGrokCatalog({ refresh: true });
+      await waitProbes(++seen);
+      bumpAuth("tok-3", 5_000);
+      setMode({ code: 0, stdout: "You are logged in with grok.com.\nAvailable models:\n  * grok-5-beta (default)\n" });
+      const fresh = await discoverGrokCatalog({ refresh: true });
+      await stale;
+      assert.equal(fresh.defaultModel, "grok-5-beta");
+      assert.equal((await discoverGrokCatalog()).defaultModel, "grok-5-beta");
+      seen = fs.readFileSync(countFile, "utf8").length;
+      setMode({ code: 0, delayMs: 140, stdout: "You are logged in with grok.com.\nAvailable models:\n  * grok-4.6 (default)\n" });
+      const orphaned = discoverGrokCatalog({ refresh: true });
+      await waitProbes(++seen);
+      bumpAuth("tok-4", 9_000);
+      setMode({ code: 0, stdout: "You are logged in with grok.com.\nAvailable models:\n  * grok-5 (default)\n" });
+      await orphaned;
+      assert.equal((await discoverGrokCatalog()).defaultModel, "grok-5");
       assert.equal(grokCliStatus().authenticated, true);
     }
   );
@@ -164,9 +171,7 @@ test("real MCP config startup, non-destructive cleanup, and non-HTML tooling wor
   const keepFile = path.join(workDir, ".grok", "unrelated.txt");
   fs.writeFileSync(keepFile, "keep-me", "utf8");
 
-  const cleanup = setupGrokWorkspaceConfig(workDir, {
-    mcpServers: { elevenlabs: { command: process.execPath, args: [path.join(REPO_ROOT, "elevenlabs-mcp.mjs")], env: { PG_STUDIO_ROOT: REPO_ROOT, PG_WORKSPACE_DIR: workDir } } }
-  });
+  const cleanup = setupGrokWorkspaceConfig(workDir, { mcpServers: { elevenlabs: { command: process.execPath, args: [path.join(REPO_ROOT, "elevenlabs-mcp.mjs")], env: { PG_STUDIO_ROOT: REPO_ROOT, PG_WORKSPACE_DIR: workDir } } } });
   const toml = fs.readFileSync(path.join(workDir, ".grok", "config.toml"), "utf8");
   assert.equal(listWorkspaceFiles(workDir).some((f) => f.path.includes(".grok")), false);
   assert.equal(collectWorkspaceZipFiles(path.join(dir, "run")).files.some((f) => f.rel.includes(".grok")), false);
@@ -191,14 +196,19 @@ test("real MCP config startup, non-destructive cleanup, and non-HTML tooling wor
       }
     });
     child.on("error", (err) => { clearTimeout(timer); reject(err); });
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
+    child.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
   });
   assert.equal(mcpReplies[0].result.serverInfo.name, "pg-elevenlabs");
   assert.deepEqual(mcpReplies[1].result.tools.map((tool) => tool.name), ["generate_music", "generate_sfx"]);
   cleanup();
   assert.equal(fs.existsSync(path.join(workDir, ".grok", "config.toml")), false);
   assert.equal(fs.readFileSync(keepFile, "utf8"), "keep-me");
+  const priorToml = '# prior workspace config\nmodel = "grok-4.7"\n';
+  fs.writeFileSync(path.join(workDir, ".grok", "config.toml"), priorToml, "utf8");
+  const restore = setupGrokWorkspaceConfig(workDir, { mcpServers: { elevenlabs: { command: process.execPath, args: ["-v"] } } });
+  assert.match(fs.readFileSync(path.join(workDir, ".grok", "config.toml"), "utf8"), /\[mcp_servers\.elevenlabs\]/);
+  restore();
+  assert.equal(fs.readFileSync(path.join(workDir, ".grok", "config.toml"), "utf8"), priorToml);
 
   // Non-HTML Godot/Blender tooling build succeeds via artifact viewer fallback & records exact sentMessages
   const fakeGrok = path.join(dir, "fake-grok.mjs");
@@ -219,12 +229,9 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
 
   const runDir = path.join(dir, "elden-run");
   fs.mkdirSync(runDir, { recursive: true });
+  const runOpts = { route: { harness: "grok", model: "grok-5", via: "Grok Build CLI · Ultra" }, test: V3_TEST_BY_ID["elden-ring"], version: V3_VERSION, effort: "xhigh", runDir, runKey: "rk-elden", onProgress: () => {}, trackChild: () => () => {}, isStopping: () => false };
   await withEnv({ PG_GROK_BIN: fakeGrok, ELEVENLABS_API_KEY: "fixture-el-key", XAI_API_KEY: "fx", GROK_API_KEY: "fg" }, async () => {
-    const out = await runGrokV3Test({
-      route: { harness: "grok", model: "grok-5", via: "Grok Build CLI · Ultra" },
-      test: V3_TEST_BY_ID["elden-ring"], version: V3_VERSION, effort: "xhigh",
-      runDir, runKey: "rk-elden", onProgress: () => {}, trackChild: () => () => {}, isStopping: () => false
-    });
+    const out = await runGrokV3Test(runOpts);
     assert.equal(out.metadata.status, "complete");
     assert.equal(out.metadata.artifactViewerFallback, true);
     assert.match(out.output, /project\.godot/);
@@ -232,9 +239,20 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
     const seen = JSON.parse(fs.readFileSync(seenPath, "utf8"));
     assert.equal(seen.toml.includes("fixture-el-key"), false);
     assert.equal(seen.argv.includes("--tools"), false);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(runDir, "cli.json"), "utf8")).sentMessages, [{ role: "user", content: seen.promptText }]);
+    const cliPath = path.join(runDir, "cli.json");
+    assert.deepEqual(JSON.parse(fs.readFileSync(cliPath, "utf8")).sentMessages, [{ role: "user", content: seen.promptText }]);
     assert.equal(fs.existsSync(path.join(runDir, "work", ".grok")), false);
     assert.equal(fs.existsSync(path.join(runDir, "grok-prompt.txt")), false);
+
+    // Resuming an already-finished checkpoint without sentMessages must not backfill a reconstructed prompt
+    const legacy = JSON.parse(fs.readFileSync(cliPath, "utf8"));
+    delete legacy.sentMessages;
+    fs.writeFileSync(cliPath, JSON.stringify(legacy), "utf8");
+    fs.rmSync(seenPath, { force: true });
+    const resumed = await runGrokV3Test(runOpts);
+    assert.equal(resumed.metadata.status, "complete");
+    assert.equal(fs.existsSync(seenPath), false);
+    assert.equal(JSON.parse(fs.readFileSync(cliPath, "utf8")).sentMessages, undefined);
   });
 });
 
@@ -259,11 +277,7 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
   const base = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, ["--experimental-sqlite", "server.mjs"], {
     cwd: REPO_ROOT, stdio: "ignore",
-    env: {
-      ...process.env, PG_PORT: String(port), PG_DB_PATH: path.join(dir, "results.db"), PG_ARENA_ROOT: path.join(dir, "arena"),
-      PG_ONESHOT_DIR: "", PG_NO_OPEN: "1", PG_PAUSE_QUEUE: "0", PG_SUPABASE_SYNC: "0",
-      PG_V3_ALLOW_SUBSCRIPTION_CLI: "0", PG_GROK_BIN: fakeGrok, OPENROUTER_API_KEY: "", XAI_API_KEY: "no", GROK_API_KEY: "no"
-    }
+    env: { ...process.env, PG_PORT: String(port), PG_DB_PATH: path.join(dir, "results.db"), PG_ARENA_ROOT: path.join(dir, "arena"), PG_ONESHOT_DIR: "", PG_NO_OPEN: "1", PG_PAUSE_QUEUE: "0", PG_SUPABASE_SYNC: "0", PG_V3_ALLOW_SUBSCRIPTION_CLI: "0", PG_GROK_BIN: fakeGrok, OPENROUTER_API_KEY: "", XAI_API_KEY: "no", GROK_API_KEY: "no" }
   });
   t.after(async () => { server.kill(); await new Promise((r) => server.once("close", r)); fs.rmSync(dir, { recursive: true, force: true }); });
 

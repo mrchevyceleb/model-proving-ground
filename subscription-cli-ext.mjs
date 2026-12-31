@@ -287,6 +287,8 @@ let grokModelsCache = null;
 let grokVersionCache = null;
 let grokCatalogCache = null;
 let grokCatalogInFlight = null;
+let grokCatalogProbeGen = 0;
+let grokLastAuthProbe = null;
 const GROK_MODELS_TTL_MS = 60_000;
 const GROK_PROBE_MAX_BYTES = 256 * 1024;
 const GROK_LOGIN_NOTICE = "Not signed in to Grok Build CLI. Run `grok login` to use your Ultra subscription (XAI_API_KEY / GROK_API_KEY are stripped automatically).";
@@ -436,6 +438,14 @@ export function cleanGrokEnv({ allowToolVars = false, isolateCompat = false, ext
     if (/^(?:XAI_API_KEY|GROK_API_KEY)$/i.test(key)) delete env[key];
   }
   return env;
+}
+
+function grokAuthIdentity({ bin, authPath, authMtime, overrideRaw }) {
+  return `${bin || ""}|${authPath}|${authMtime}|${overrideRaw}`;
+}
+
+function grokEnvAuthFingerprint(snap) {
+  return `${snap.envKey}||${grokAuthIdentity(snap)}`;
 }
 
 function getGrokEnvSnapshot({ refresh = false } = {}) {
@@ -595,7 +605,7 @@ async function probeGrokVersionAsync(bin, { refresh = false } = {}) {
   const version = !res.error && !res.timedOut && res.exitCode === 0 && firstLine && !/^error:/i.test(firstLine)
     ? firstLine.slice(0, 120)
     : null;
-  grokVersionCache = { bin, at: Date.now(), version };
+  if (grokExe() === bin) grokVersionCache = { bin, at: Date.now(), version };
   return version;
 }
 
@@ -605,12 +615,10 @@ export function grokCliStatus({ refresh = false } = {}) {
     return { available: false, authenticated: false, version: null, defaultEffort: "xhigh" };
   }
   const now = Date.now();
+  const authId = grokAuthIdentity(snap);
   const catalogFresh = Boolean(
     grokCatalogCache &&
-    grokCatalogCache.bin === snap.bin &&
-    grokCatalogCache.authPath === snap.authPath &&
-    grokCatalogCache.authMtime === snap.authMtime &&
-    grokCatalogCache.overrideRaw === snap.overrideRaw &&
+    grokCatalogCache.authId === authId &&
     now - grokCatalogCache.at < grokCatalogTtlMs()
   );
   const cachedVer = catalogFresh
@@ -618,7 +626,9 @@ export function grokCliStatus({ refresh = false } = {}) {
     : (grokVersionCache?.bin === snap.bin ? grokVersionCache.version : null);
   const authenticated = catalogFresh
     ? Boolean(grokCatalogCache.value.authenticated)
-    : Boolean(snap.overrideRaw.trim() !== "" || snap.hasAuth);
+    : (grokLastAuthProbe?.authId === authId
+      ? Boolean(grokLastAuthProbe.authenticated)
+      : Boolean(snap.overrideRaw.trim() !== "" || snap.hasAuth));
   return {
     available: true,
     authenticated,
@@ -634,12 +644,14 @@ export function grokAvailableModels({ wantedModel = null, refresh = false } = {}
 
   let cacheMtime = snap.cacheMtime;
   const cacheKey = snap.cacheKey;
+  const authId = grokAuthIdentity(snap);
   const wanted = wantedModel ? String(wantedModel).trim().toLowerCase() : null;
   const now = Date.now();
 
   if (overrideRaw.trim() !== "") {
     const value = parseGrokOverrideModels(overrideRaw);
     grokModelsCache = { key: cacheKey, at: now, lastLiveAt: now, value };
+    grokLastAuthProbe = { authId, authenticated: true };
     return value;
   }
 
@@ -655,7 +667,9 @@ export function grokAvailableModels({ wantedModel = null, refresh = false } = {}
   // Fast path: if models_cache.json already contains the requested model (and we didn't force refresh
   // or observe an unauthenticated CLI state), use it without spawning a subprocess.
   const diskCache = readGrokModelsCacheFile(cachePath, { refresh });
-  const previousUnauth = grokModelsCache?.key === cacheKey && grokModelsCache.value.authenticated === false;
+  const previousUnauth =
+    (grokModelsCache?.key === cacheKey && grokModelsCache.value.authenticated === false) ||
+    (grokLastAuthProbe?.authId === authId && grokLastAuthProbe.authenticated === false);
   if (!refresh && !previousUnauth && diskCache.exists && diskCache.models.size > 0 && (!wanted || diskCache.models.has(wanted))) {
     const orderedModels = [...diskCache.models]
       .map((id) => ({ id, isDefault: false, isGrok: /^grok(?:[-.]|$)/i.test(id) }))
@@ -690,23 +704,39 @@ export function grokAvailableModels({ wantedModel = null, refresh = false } = {}
   } catch (error) {
     value = interpretGrokModelsProbe({ exitCode: 1, error, stdout: "", stderr: "" });
   }
-  const updatedKey = `${bin}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw}`;
-  grokModelsCache = { key: updatedKey, at: Date.now(), lastLiveAt: Date.now(), value };
+  if (statMtimeMs(authPath) === authMtime) {
+    const updatedKey = `${bin}|${authPath}|${authMtime}|${cachePath}|${cacheMtime}|${overrideRaw}`;
+    grokCatalogProbeGen++;
+    grokModelsCache = { key: updatedKey, at: Date.now(), lastLiveAt: Date.now(), value };
+    grokLastAuthProbe = { authId, authenticated: Boolean(value.authenticated) };
+    if (grokCatalogCache?.authId === authId && Boolean(grokCatalogCache.value.authenticated) !== Boolean(value.authenticated)) {
+      grokCatalogCache = null;
+    }
+  }
   return value;
 }
 
 export async function discoverGrokCatalog({ refresh = false } = {}) {
-  const snap = getGrokEnvSnapshot({ refresh });
+  let snap = getGrokEnvSnapshot({ refresh });
   const now = Date.now();
   if (!refresh && grokCatalogCache && grokCatalogCache.key === snap.cacheKey && now - grokCatalogCache.at < grokCatalogTtlMs()) {
     return grokCatalogCache.value;
   }
-  if (grokCatalogInFlight && grokCatalogInFlight.key === snap.cacheKey) {
+  if (!refresh) {
+    snap = getGrokEnvSnapshot({ refresh: true });
+    if (grokCatalogCache && grokCatalogCache.key === snap.cacheKey && now - grokCatalogCache.at < grokCatalogTtlMs()) {
+      return grokCatalogCache.value;
+    }
+  }
+  const probedAuthId = grokAuthIdentity(snap);
+  const probedEnvAuthFp = grokEnvAuthFingerprint(snap);
+  if (grokCatalogInFlight && grokCatalogInFlight.key === snap.cacheKey && grokCatalogInFlight.envAuthFp === probedEnvAuthFp) {
     return grokCatalogInFlight.promise;
   }
 
+  const probeGen = ++grokCatalogProbeGen;
   const run = (async () => {
-    const { bin, authPath, cachePath, overrideRaw } = snap;
+    const { bin, authPath, authMtime, cachePath, overrideRaw } = snap;
     let version = null;
     let probe;
 
@@ -732,9 +762,8 @@ export async function discoverGrokCatalog({ refresh = false } = {}) {
     }
 
     const disk = readGrokModelsCacheFile(cachePath, { refresh: true });
-    const postAuthMtime = statMtimeMs(authPath);
     const postCacheMtime = disk.mtimeMs || statMtimeMs(cachePath);
-    const postKey = `${bin || ""}|${authPath}|${postAuthMtime}|${cachePath}|${postCacheMtime}|${overrideRaw}`;
+    const postKey = `${bin || ""}|${authPath}|${authMtime}|${cachePath}|${postCacheMtime}|${overrideRaw}`;
     const seen = new Set();
     const buildEntry = (cliModel, { isDefault = false, discovered = true, preset = false } = {}) => {
       const clean = normalizeGrokModelId(cliModel);
@@ -792,20 +821,24 @@ export async function discoverGrokCatalog({ refresh = false } = {}) {
       notice: probe.notice,
       models
     };
-    grokCatalogCache = { key: postKey, bin, authPath, authMtime: postAuthMtime, overrideRaw, at: finishedAt, value };
-    grokModelsCache = { key: postKey, at: finishedAt, lastLiveAt: finishedAt, value: probe };
-    grokStatusCache = {
-      ...snap,
-      at: finishedAt,
-      authMtime: postAuthMtime,
-      cacheMtime: postCacheMtime,
-      hasAuth: bin ? grokHasAuth(authPath) : false,
-      cacheKey: postKey
-    };
+    if (probeGen === grokCatalogProbeGen) {
+      const currentSnap = getGrokEnvSnapshot({ refresh: true });
+      if (grokEnvAuthFingerprint(currentSnap) === probedEnvAuthFp) {
+        grokCatalogCache = { key: postKey, authId: probedAuthId, bin, authPath, authMtime, overrideRaw, at: finishedAt, value };
+        grokModelsCache = { key: postKey, at: finishedAt, lastLiveAt: finishedAt, value: probe };
+        if (bin) grokLastAuthProbe = { authId: probedAuthId, authenticated: Boolean(probe.authenticated) };
+        grokStatusCache = {
+          ...currentSnap,
+          at: finishedAt,
+          cacheMtime: postCacheMtime,
+          cacheKey: postKey
+        };
+      }
+    }
     return value;
   })();
 
-  grokCatalogInFlight = { key: snap.cacheKey, promise: run };
+  grokCatalogInFlight = { key: snap.cacheKey, envAuthFp: probedEnvAuthFp, gen: probeGen, promise: run };
   try {
     return await run;
   } finally {
@@ -1348,6 +1381,12 @@ export function setupGrokWorkspaceConfig(targetDir, { mcpServers = {} } = {}) {
   const grokDir = path.join(targetDir, ".grok");
   const configPath = path.join(grokDir, "config.toml");
   const dirExisted = fs.existsSync(grokDir);
+  let priorConfig = null;
+  try {
+    priorConfig = fs.readFileSync(configPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
   fs.mkdirSync(grokDir, { recursive: true });
   fs.writeFileSync(
     configPath,
@@ -1361,6 +1400,13 @@ export function setupGrokWorkspaceConfig(targetDir, { mcpServers = {} } = {}) {
   return () => {
     if (cleaned) return;
     cleaned = true;
+    if (priorConfig !== null) {
+      try {
+        fs.mkdirSync(grokDir, { recursive: true });
+        fs.writeFileSync(configPath, priorConfig);
+      } catch {}
+      return;
+    }
     try { fs.rmSync(configPath, { force: true }); } catch {}
     // Only remove .grok if we created it and it is now empty so unrelated workspace files stay intact.
     if (!dirExisted) {
@@ -2766,7 +2812,7 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
   const env = cleanGrokEnv({ allowToolVars: isTooling, isolateCompat: true });
 
   try {
-    if (hasElevenLabs) {
+    if (!saved?.finished && hasElevenLabs) {
       cleanupMcp = setupGrokWorkspaceConfig(workDir, {
         mcpServers: {
           elevenlabs: {
@@ -2780,11 +2826,9 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
         }
       });
     }
-    const fullPrompt = buildV3CliPrompt({ test, version, isV3, workDir, harness: "grok", isTooling, caps, detectedTools });
-    if (!sentMessages) {
-      sentMessages = [{ role: "user", content: fullPrompt }];
-      saveState(false);
-    }
+    const fullPrompt = saved?.finished
+      ? null
+      : buildV3CliPrompt({ test, version, isV3, workDir, harness: "grok", isTooling, caps, detectedTools });
     let nextPromptOverride = null;
     for (let attempt = 0; attempt < CLI_ATTEMPTS && !saved?.finished; attempt++) {
       const budgeted = resolveAttemptBudget({
@@ -2807,6 +2851,10 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
       const stepPrompt = nextPromptOverride || (sessionId ? "Continue and finish the task." : fullPrompt);
       nextPromptOverride = null;
       fs.writeFileSync(promptFile, stepPrompt, "utf8");
+      if (!sentMessages && stepPrompt === fullPrompt) {
+        sentMessages = [{ role: "user", content: stepPrompt }];
+        saveState(false);
+      }
 
       const args = buildGrokArgs({
         model: route.model,
