@@ -2,7 +2,7 @@
 /**
  * Living Slop Guard for Stone Labs Proving Ground.
  * Zero-dependency (<1s) guard for secret leaks, docs/FEATURE-MAP.md link integrity,
- * empty catch blocks in server/sync code, and anti-bloat diff budgets.
+ * agent rule-file bloat, empty catch blocks in server/sync code, and anti-bloat diff budgets.
  *
  * Usage: node scripts/slop-guard.mjs [--full] [--base <git-ref>] [--json]
  * Inline escape hatch:
@@ -31,10 +31,15 @@ const SKIP_SCAN_RE = /^(?:package-lock\.json|Sessions\/|archive\/|\.env\.example
 const NON_BUDGET_RE = /^(?:docs\/|Sessions\/|archive\/|\.github\/|package-lock\.json$)|\.(?:md|png|jpe?g|webp|gif|ico|svg|woff2?|mp4|webm|txt)$/i;
 const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures)\/|\.(?:test|spec)\.[a-z]+$/i;
 const CRITICAL_SYNC_FILES = new Set(["server.mjs", "supabase-sync.mjs", "studio-secrets.mjs", "trailer-store.mjs"]);
+const RULE_FILE_LIMITS = {
+  "AGENTS.md": 500,
+  "CLAUDE.md": 50,
+};
 
 const ADVICE = {
   "hardcoded-secret": "Remove pasted credentials or fallback secret literals; load from env or secret store and fail closed.",
   "broken-feature-map-link": "Fix relative links in docs/FEATURE-MAP.md so every target exists in the repo.",
+  "rule-file-bloat": "Keep AGENTS.md <= 500 words and CLAUDE.md <= 50 words (pointer only); move long reference material to docs/.",
   "swallowed-error": "Log or surface errors instead of using an empty catch block in server, sync, or secret-loading code.",
   "oversized-fix-diff": "Simplify bug fixes above +150 net source lines (hard CI block above +300 net lines).",
   "monster-new-code": "Split newly added source files over 600 lines along clean module boundaries.",
@@ -74,6 +79,27 @@ function defaultBaseRef() {
 function isFixPr() {
   const ctx = `${process.env.PR_TITLE || ""} ${process.env.PR_BRANCH || ""} ${git(["branch", "--show-current"]) || ""}`;
   return /\b(?:fix|bug|hotfix|patch)\b/i.test(ctx);
+}
+
+function listRepoFiles() {
+  const tracked = git(["ls-files"]);
+  const untracked = git(["ls-files", "--others", "--exclude-standard"]);
+  if (tracked === null && untracked === null) return Object.keys(RULE_FILE_LIMITS);
+  return [...new Set([...(tracked || "").split(/\r?\n/), ...(untracked || "").split(/\r?\n/)].filter(Boolean))];
+}
+
+function checkRuleFiles(repoFiles) {
+  for (const file of repoFiles) {
+    const limit = RULE_FILE_LIMITS[path.basename(file)];
+    if (!limit || SKIP_SCAN_RE.test(file) || !fs.existsSync(file)) continue;
+    const st = fs.statSync(file);
+    if (!st.isFile()) continue;
+    const text = fs.readFileSync(file, "utf8");
+    const words = (text.match(/\S+/g) || []).length;
+    if (words > limit) {
+      report("rule-file-bloat", file, 1, text.split(/\r?\n/), `${words} words (limit ${limit})`);
+    }
+  }
 }
 
 function checkFeatureMap() {
@@ -178,11 +204,10 @@ const { values } = parseArgs({
 });
 
 const base = values.base || defaultBaseRef();
+const repoFiles = listRepoFiles();
 let filesToScan = [];
 if (values.full || !base) {
-  const tracked = git(["ls-files"]) || "";
-  const untracked = git(["ls-files", "--others", "--exclude-standard"]) || "";
-  filesToScan = [...new Set([...tracked.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter(Boolean))];
+  filesToScan = repoFiles;
 } else {
   const changed = git(["diff", "--name-only", "--diff-filter=ACMR", `${base}...HEAD`]) ?? git(["diff", "--name-only", "--diff-filter=ACMR", base]) ?? "";
   const untracked = git(["ls-files", "--others", "--exclude-standard"]) || "";
@@ -191,6 +216,7 @@ if (values.full || !base) {
 
 const addedLineMap = getAddedLineMap(base);
 for (const file of filesToScan) scanFile(file, addedLineMap.get(file) || null);
+checkRuleFiles(repoFiles);
 checkFeatureMap();
 checkDiffBudgets(base);
 
