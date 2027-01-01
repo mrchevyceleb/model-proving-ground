@@ -1140,6 +1140,14 @@ function spawnStreamAttempt({ cmd, args, cwd, env, stdinText = null, onLine, tra
   });
 }
 
+const GROK_5_FALLBACK_PRICING = Object.freeze({ prompt: 1 / 1e6, completion: 3 / 1e6, input_cache_read: 0.1 / 1e6 });
+const GROK_DEFAULT_FALLBACK_PRICING = Object.freeze({ prompt: 3 / 1e6, completion: 15 / 1e6, input_cache_read: 0.75 / 1e6 });
+
+export function grokFallbackPricing(model) {
+  const clean = normalizeGrokModelId(model);
+  return /^grok-5(?:$|-)/i.test(clean) ? GROK_5_FALLBACK_PRICING : GROK_DEFAULT_FALLBACK_PRICING;
+}
+
 function calcListCost({ inTokens, cachedTokens, outTokens, pricing, fallbackPricing }) {
   const p = pricing || fallbackPricing;
   if (!p) return null;
@@ -2632,7 +2640,7 @@ async function runGrokCybersecTest({ route, test, version, effort, pricing, runD
   const baseElapsed = Number(telemetry.last?.elapsedMs || 0);
   const elapsed = () => baseElapsed + (Date.now() - started);
   const grokBin = grokExe() || "grok";
-  const fallbackPricing = { prompt: 3 / 1e6, completion: 15 / 1e6, input_cache_read: 0.75 / 1e6 };
+  const fallbackPricing = grokFallbackPricing(route.model);
 
   let inTokens = Number(telemetry.last?.usage?.inTokens || 0);
   let cachedTokens = Number(telemetry.last?.usage?.cachedTokens || 0);
@@ -2841,7 +2849,7 @@ export async function runGrokV3Test({ route, test, version, effort, maxTokens = 
   const totalElapsedMs = () => baseElapsedMs + (Date.now() - started);
   const grokBin = grokExe() || "grok";
   const cliEffort = mapGrokEffort(effort, route.model);
-  const fallbackPricing = { prompt: 3 / 1e6, completion: 15 / 1e6, input_cache_read: 0.75 / 1e6 };
+  const fallbackPricing = grokFallbackPricing(route.model);
 
   let sessionId = saved?.sessionId || null;
   let steps = Number(saved?.steps || 0);
