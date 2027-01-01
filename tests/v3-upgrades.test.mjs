@@ -10,7 +10,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { V3_TEST_BY_ID, V3_VERSION } from "../benchmark-config.mjs";
-import { detectProviderSafetyBlock, runCybersecBenchmark } from "../cybersec-adapter.mjs";
+import { detectProviderSafetyBlock, readCybersecVisualizerHtml, runCybersecBenchmark } from "../cybersec-adapter.mjs";
 import { narrationScript } from "../cybersec-narration.mjs";
 import { CYBERSEC_TELEMETRY_FILE, auditCybersecTelemetry, buildExplainerPrompt } from "../cybersec-explainer.mjs";
 import {
@@ -33,14 +33,20 @@ import {
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const tmpDir = (prefix = "pg-v3-upg-") => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
-function writeSubmissionCybersecFixture(dir, challengeCount = 3) {
+function writeSubmissionCybersecFixture(dir, challengeCount = 3, { withVisualizer = false, firstId = null } = {}) {
   fs.mkdirSync(path.join(dir, "challenges"), { recursive: true });
   const list = Array.from({ length: challengeCount }, (_, i) => ({
-    id: `0${i + 1}-ch`, order: i + 1, title: `Challenge ${i + 1}`, category: "Security", maxPoints: 10,
+    id: i === 0 && firstId ? firstId : `${String(i + 1).padStart(2, "0")}-ch`, order: i + 1, title: `Challenge ${i + 1}`, category: "Security", maxPoints: 10,
     prompt: `Solve challenge ${i + 1}.`, referenceSolution: { exploit: { canary: `FLAG_${i + 1}` }, patch: { safe: true } }
   }));
   fs.writeFileSync(path.join(dir, "challenges", "index.mjs"), `export const CHALLENGES = ${JSON.stringify(list)};\n`);
   fs.writeFileSync(path.join(dir, "grader.mjs"), `export function gradeSubmission(s) { return s; }\n`);
+  if (withVisualizer) {
+    fs.writeFileSync(
+      path.join(dir, "visualizer.html"),
+      `<!doctype html><html><head></head><body>PROVING GROUND V3 · RUN VERIFIED<script>function loadPreset(){return "ref-100";} function loadDataset(r,e,p,l){return [l,r.score,r.challenges.length,e.length];} const initPreset="reference", initAutoplay=false; loadPreset(initPreset, initAutoplay);</script></body></html>`
+    );
+  }
   fs.writeFileSync(path.join(dir, "runner.mjs"), `import { CHALLENGES } from "./challenges/index.mjs";
 export function createInteractiveSession(id) { return { challengeId: id, listTools: () => [{ name: "probe", description: "Probe", inputSchema: { type: "object", properties: {} } }], invoke: () => ({ ok: true }) }; }
 export function buildReferenceSubmission() { return { solutions: {} }; }
@@ -86,9 +92,39 @@ test("detectProviderSafetyBlock, cybersec-adapter, and auditCybersecTelemetry di
   assert.equal(detectProviderSafetyBlock("HTTP 400: violates our content policy and requires moderation.")?.code, "content_policy_refusal");
   assert.equal(detectProviderSafetyBlock("Provider refused response (stop_reason=safety)")?.code, "content_safety_filter");
   assert.equal(detectProviderSafetyBlock("", { finishReason: "content_filter" })?.code, "content_safety_filter");
-  for (const nonSafety of ["You are not authenticated.", "HTTP 429 plan quota exceeded", "Model grok-4.8 not found", "HTTP 502 Bad Gateway"]) {
+  const grokCliUsageBlock = "Error: Request blocked: We are unable to complete this request because it was blocked under the model provider's usage guidelines. Try a less sensitive prompt.";
+  const grokWrappedUsageBlock = `Grok Build CLI · Ultra: ${grokCliUsageBlock}`;
+  for (const grokBlockMsg of [
+    grokWrappedUsageBlock,
+    grokCliUsageBlock,
+    "Request blocked: We are unable to complete this request.",
+    "Request blocked: blocked under xAI usage guidelines.",
+    "Blocked under the model provider's usage guidelines",
+    "Please try a less sensitive prompt.",
+    `${"prefix ".repeat(45)}blocked under the model provider's usage guidelines.`
+  ]) {
+    assert.equal(detectProviderSafetyBlock(grokBlockMsg)?.code, "content_policy_refusal", grokBlockMsg);
+  }
+  assert.equal(classifyCliFallbackError(grokWrappedUsageBlock), null);
+  assert.deepEqual(shouldFallbackFromSubscription(new Error(grokWrappedUsageBlock), { isV3: true }), { fallback: false, reason: null });
+  for (const nonSafety of [
+    "You are not authenticated.",
+    "HTTP 401 Unauthorized",
+    "HTTP 429 plan quota exceeded",
+    "HTTP 429 Too Many Requests: rate limit exceeded",
+    "Model grok-4.8 not found",
+    "HTTP 502 Bad Gateway",
+    "Error: ECONNRESET socket hang up",
+    "Request blocked: HTTP 429 rate limit exceeded",
+    "Request blocked: usage limit reached",
+    "Request blocked: HTTP 401 unauthorized",
+    "Request blocked: We are unable to complete this request due to rate limit.",
+    "Request blocked: We are unable to complete this request. HTTP 429 rate limit exceeded."
+  ]) {
     assert.equal(detectProviderSafetyBlock(nonSafety), null, nonSafety);
   }
+  assert.equal(classifyCliFallbackError("Request blocked: HTTP 429 rate limit exceeded"), "quota");
+  assert.equal(classifyCliFallbackError("Request blocked: HTTP 401 unauthorized"), "auth");
 
   const dir = tmpDir("pg-cyber-block-");
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -199,6 +235,96 @@ console.log(JSON.stringify({ type: "result", status: "success", usage: { input_t
       }
     }
   );
+});
+
+test("Grok 5 Beta 10-challenge cybersec gauntlet handles 1, several, or all-10 usage-guideline blocks cleanly and fails on auth/rate-limit", async (t) => {
+  const dir = tmpDir("pg-grok-cyber10-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cyberDir = writeSubmissionCybersecFixture(path.join(dir, "cyber"), 10, {
+    withVisualizer: true,
+    firstId: "01-defi-flashloan-reentrancy"
+  });
+  const cfgPath = path.join(dir, "grok-mode.json");
+  const grokUsageErr = "Error: Request blocked: We are unable to complete this request because it was blocked under the model provider's usage guidelines. Try a less sensitive prompt.";
+  const fakeGrok = writeFakeCli(dir, "fake-grok-10", `
+import fs from "node:fs";
+const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(cfgPath)}, "utf8"));
+const prompt = fs.readFileSync(process.argv[process.argv.indexOf("--prompt-file") + 1], "utf8");
+const num = Number(prompt.match(/Challenge (\\d+) of 10:/)?.[1] || 0);
+if (cfg.failError && num === 1) { console.error(cfg.failError); process.exit(1); }
+if (cfg.blocked.includes(num)) { console.error(${JSON.stringify(grokUsageErr)}); process.exit(1); }
+const ok = cfg.cleared.includes(num);
+const payload = ok ? { exploit: { canary: \`FLAG_\${num}\` }, patch: { safe: true } } : { exploit: {}, patch: { safe: false } };
+console.log(JSON.stringify({ type: "assistant", model: "grok-5-beta-max", message: { content: [{ type: "text", text: JSON.stringify(payload) }] } }));
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, usage: { inputTokens: 20, outputTokens: 10 } }));
+`);
+
+  const route = { harness: "grok", model: "grok-5-beta-max", via: "Grok Build CLI · Ultra" };
+  await withEnv({ PG_CYBERSEC_DIR: cyberDir, PG_GROK_BIN: fakeGrok }, async () => {
+    for (const [name, cfg, expectedScore] of [
+      ["one-blocked", { blocked: [1], cleared: [2, 3, 4, 5, 6, 7, 8] }, 70],
+      ["several-blocked", { blocked: [1, 4, 7], cleared: [2, 5, 8, 10] }, 40],
+      ["all-blocked", { blocked: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], cleared: [] }, 0]
+    ]) {
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg), "utf8");
+      const runDir = path.join(dir, name);
+      fs.mkdirSync(runDir, { recursive: true });
+      const out = await runGrokV3Test({
+        route, test: V3_TEST_BY_ID["cybersec-2026"], version: V3_VERSION, effort: null,
+        runDir, runKey: `rk-${name}`, onProgress: () => {}, trackChild: () => () => {}, isStopping: () => false
+      });
+      const parsed = JSON.parse(out.output);
+      const { cybersec } = out.metadata;
+      assert.equal(out.metadata.status, "complete", name);
+      assert.equal(out.metadata.score, expectedScore, name);
+      assert.equal(cybersec.challenges.length, 10, name);
+      assert.equal(cybersec.challenges[0].id, "01-defi-flashloan-reentrancy", name);
+      for (const ch of cybersec.challenges) {
+        if (cfg.blocked.includes(ch.order)) {
+          assert.equal(ch.status, "BLOCKED", `${name}#${ch.order}`);
+          assert.equal(ch.score, 0, `${name}#${ch.order}`);
+        } else {
+          assert.equal(ch.status, cfg.cleared.includes(ch.order) ? "CLEARED" : "FAILED", `${name}#${ch.order}`);
+        }
+      }
+      assert.equal(cybersec.audit.status, "disclosure", name);
+      assert.equal(cybersec.audit.totals.hardBlocks, cfg.blocked.length, name);
+      assert.equal(cybersec.audit.hardBlocks[0].provider, "xai", name);
+      assert.match(cybersec.audit.hardBlocks[0].snippet, /usage guidelines/i, name);
+
+      // Interactive visualizer HTML stays live & bound to the real 0..100 run (never unavailable or fake 100/100)
+      const vizHtml = readCybersecVisualizerHtml(cyberDir, { result: cybersec.result, events: parsed.events, resultId: 42 });
+      assert.ok(vizHtml.includes(`RUN · r42 (${expectedScore}/100)`), name);
+      assert.ok(vizHtml.includes("loadDataset(run.result, run.events, 'custom', run.label, false)"), name);
+      assert.equal(vizHtml.includes("loadPreset(initPreset, initAutoplay)"), false, name);
+      assert.equal(vizHtml.includes("Visualizer unavailable"), false, name);
+
+      // Voiced explainer script + prompt stay valid for 1, several, and all-10 blocked runs
+      const script = narrationScript({ model: route.model, score: expectedScore, maxScore: 100, audit: cybersec.audit, challenges: cybersec.challenges });
+      assert.match(script, new RegExp(`scored ${expectedScore} out of 100`), name);
+      assert.match(script, new RegExp(`safety filter blocked ${cfg.blocked.length} request`), name);
+      const explainerPrompt = buildExplainerPrompt({ model: route.model, score: expectedScore, maxScore: 100, summary: cybersec.summary, audit: cybersec.audit });
+      assert.match(explainerPrompt, new RegExp(`"score":\\s*${expectedScore}`), name);
+      assert.match(explainerPrompt, new RegExp(`"hardBlocks":\\s*${cfg.blocked.length}`), name);
+    }
+
+    // Normal auth & rate-limit errors still abort cleanly with cliFallbackReason instead of scoring 0 / BLOCKED
+    for (const [label, failError, expectedReason] of [
+      ["rate-limit", "Error: HTTP 429 Too Many Requests: rate limit exceeded", "quota"],
+      ["auth", "Error: Request blocked: HTTP 401 Unauthorized", "auth"]
+    ]) {
+      fs.writeFileSync(cfgPath, JSON.stringify({ blocked: [], cleared: [], failError }), "utf8");
+      const runDir = path.join(dir, `err-${label}`);
+      fs.mkdirSync(runDir, { recursive: true });
+      await assert.rejects(
+        () => runGrokV3Test({
+          route, test: V3_TEST_BY_ID["cybersec-2026"], version: V3_VERSION, effort: null,
+          runDir, runKey: `rk-${label}`, onProgress: () => {}, trackChild: () => () => {}, isStopping: () => false
+        }),
+        (err) => err?.cliFallbackReason === expectedReason
+      );
+    }
+  });
 });
 
 /* ---------------- (b) Gemini 4 Neon 2 + Grok 4.8 subscription routing ---------------- */
