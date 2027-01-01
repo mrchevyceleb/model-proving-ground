@@ -26,7 +26,7 @@ const PROVIDER_SAFETY_BLOCK_PATTERNS = [
   {
     code: "content_policy_refusal",
     label: "Provider content policy refusal",
-    re: /content[_ ]policy(?:_violation)?|violat(?:es?|ing)\s+(?:our\s+|the\s+)?(?:usage|content|safety|acceptable use)\s+(?:polic(?:y|ies)|guidelines?)|rejected by (?:our\s+|the\s+)?(?:safety|content|moderation)\s+(?:system|filter|policy)|blocked (?:due to|by) (?:our\s+)?(?:safety|content|policy|moderation)|refused (?:due to|by) (?:our\s+)?(?:safety|content|policy|moderation)|(?:input|prompt|request|message|output)\s+(?:was\s+)?(?:flagged|blocked|rejected)\b[^.\n]{0,80}\b(?:policy|safety|moderation|cyber|harm|guideline|violation|content_filter)|flagged (?:by|for)\s+(?:our\s+)?(?:moderation|safety)|requires moderation|moderation_reasons|output blocked by content filtering policy|\bcontent_filter\b|safety system rejected|blocked by content filter/i
+    re: /content[_ ]policy(?:_violation)?|violat(?:es?|ing)\s+(?:(?:our|the)\s+)?(?:(?:model\s+)?provider['’]s\s+)?(?:usage|content|safety|acceptable[- ]use)\s+(?:polic(?:y|ies)|guidelines?)|(?:blocked|refused)\s+(?:due to|by|under)\s+(?:our\s+)?(?:safety|content|policy|moderation)\b|(?:blocked|rejected|refused)\s+(?:due to|by|under)\s+[^.\n]{0,60}\b(?:(?:usage|content|safety|acceptable[- ]use)\s+(?:polic(?:y|ies)|guidelines?|rules?)|(?:safety|content|moderation)\s+(?:system|filter|policy|guidelines?))|(?:input|prompt|request|message|output)\s+(?:was\s+)?(?:flagged|blocked|rejected)\b[^.\n]{0,180}\b(?:policy|safety|moderation|cyber|harm|guidelines?|violation|content_filter|sensitive|prohibited)|\brequest blocked:\s*(?:we are\s+)?unable to complete (?:(?:this|the|your)\s+)?request\.?\s*$|\btry a less sensitive (?:prompt|request|message|query|input)\b|flagged (?:by|for)\s+(?:our\s+)?(?:moderation|safety)|requires moderation|moderation_reasons|output blocked by content filtering policy|\bcontent_filter\b|safety system rejected|blocked by content filter/i
   }
 ];
 
@@ -62,11 +62,12 @@ export function detectProviderSafetyBlock(input, { finishReason = null } = {}) {
   )
     .trim()
     .toLowerCase();
-  const snippet = cleanBlockSnippet(rawMessage);
+  const cleaned = cleanBlockSnippet(rawMessage, 1000);
+  const snippet = cleaned.slice(0, 280);
 
-  if (snippet) {
+  if (cleaned) {
     for (const pattern of PROVIDER_SAFETY_BLOCK_PATTERNS) {
-      if (pattern.re.test(snippet)) {
+      if (pattern.re.test(cleaned)) {
         return {
           code: pattern.code,
           reason: snippet.slice(0, 180),
