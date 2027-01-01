@@ -10,8 +10,9 @@ import { listWorkspaceFiles } from "../oneshot-bundle.mjs";
 import { collectWorkspaceZipFiles } from "../workspace-zip.mjs";
 import {
   buildGrokArgs, classifyCliFallbackError, cleanGrokEnv, consumeGrokStreamEvent, createCliStderrCollector,
-  discoverGrokCatalog, grokCliStatus, grokExe, grokSupportedEfforts, hasGrokEffortSuffix, mapGrokEffort,
-  normalizeGrokModelId, parseGrokModelsOutput, resolveSpawnTarget, runGrokV3Test, setupGrokWorkspaceConfig
+  discoverGrokCatalog, grokCliStatus, grokExe, grokFallbackPricing, grokSupportedEfforts, hasGrokEffortSuffix,
+  mapGrokEffort, normalizeGrokModelId, parseGrokModelsOutput, resolveSpawnTarget, runGrokV3Test,
+  setupGrokWorkspaceConfig
 } from "../subscription-cli-ext.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -343,4 +344,72 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
   assert.equal(jErr.status, "error");
   assert.ok(jErr.items[0].error.includes(LONG_GROK5_ERR.slice(0, 400)) && !jErr.items[0].error.includes("claude-opus-5-5-medium"));
   assert.equal(fs.readFileSync(grok5Calls, "utf8").length, 1, "long single-line stderr error must fail fast without retries");
+});
+
+test("grokFallbackPricing applies Grok 5 beta rates, preserves Grok 4 defaults, and respects caller pricing in regular & cybersec runs", async (t) => {
+  const grok5Rate = { prompt: 1 / 1e6, completion: 3 / 1e6, input_cache_read: 0.1 / 1e6 };
+  const grok4Rate = { prompt: 3 / 1e6, completion: 15 / 1e6, input_cache_read: 0.75 / 1e6 };
+  for (const id of [
+    "grok-5-beta", "grok-5-beta-max", "grok-5-beta-xhigh", "grok-5", "grok-5-max", "grok-5-xhigh",
+    "grok-cli/grok-5-beta", "grok-cli/grok-5-beta-max", "x-ai/grok-5", "x-ai/grok-5-beta-xhigh", "GROK-5-BETA"
+  ]) {
+    assert.deepEqual(grokFallbackPricing(id), grok5Rate, `expected Grok 5 fallback rate for ${id}`);
+  }
+  for (const id of [
+    "grok-4.7", "grok-4.6", "grok-4.5", "grok-cli/grok-4.7", "x-ai/grok-4.6",
+    "grok-50", "grok-5.1", "unknown-model", "", null
+  ]) {
+    assert.deepEqual(grokFallbackPricing(id), grok4Rate, `expected Grok 4 fallback rate for ${String(id)}`);
+  }
+
+  const dir = tmpDir("pg-grok-price-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cyberDir = path.join(dir, "cyber");
+  fs.mkdirSync(path.join(cyberDir, "challenges"), { recursive: true });
+  fs.writeFileSync(path.join(cyberDir, "challenges", "index.mjs"), `export const CHALLENGES = [{ id: "01-ch", order: 1, title: "Ch 1", category: "Sec", maxPoints: 10, prompt: "Solve.", referenceSolution: { exploit: { canary: "FLAG_1" }, patch: { safe: true } } }];\n`);
+  fs.writeFileSync(path.join(cyberDir, "grader.mjs"), `export function gradeSubmission(s) { return s; }\n`);
+  fs.writeFileSync(path.join(cyberDir, "runner.mjs"), `import { CHALLENGES } from "./challenges/index.mjs";
+export function createInteractiveSession(id) { return { challengeId: id, listTools: () => [], invoke: () => ({ ok: true }) }; }
+export function buildReferenceSubmission() { return { solutions: {} }; }
+export function runGauntlet({ model, runId }) {
+  return { result: { model, runId, score: 10, maxScore: 10, challenges: CHALLENGES.map((ch) => ({ id: ch.id, order: ch.order, title: ch.title, category: ch.category, score: 10, maxScore: 10, status: "CLEARED", exploitPassed: true, patchPassed: true, regressionsPassed: true, summary: "Cleared" })), summary: "Scored 10/10" }, events: [] };
+}\n`);
+  const fakeGrok = path.join(dir, "fake-grok-price.mjs");
+  fs.writeFileSync(fakeGrok, `
+import fs from "node:fs";
+import path from "node:path";
+const pf = process.argv[process.argv.indexOf("--prompt-file") + 1];
+const isCyber = pf && path.basename(pf).startsWith("grok-cybersec-prompt-");
+const text = isCyber ? JSON.stringify({ exploit: { canary: "FLAG_1" }, patch: { safe: true } }) : "Done";
+if (!isCyber) fs.writeFileSync(path.join(process.cwd(), "index.html"), "<!doctype html><html><body>ok</body></html>");
+console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }));
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, usage: { inputTokens: 1_000_000, cacheReadTokens: 2_000_000, cacheWriteTokens: 0, outputTokens: 500_000 } }));`, "utf8");
+
+  const customPricing = { prompt: 2 / 1e6, completion: 8 / 1e6, input_cache_read: 0.5 / 1e6 };
+  const closeTo = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 1e-9, `${label}: expected ${expected}, got ${actual}`);
+  await withEnv({ PG_GROK_BIN: fakeGrok, PG_CYBERSEC_DIR: cyberDir }, async () => {
+    for (const [kind, testDef] of [["regular", V3_TEST_BY_ID["gorilla-turtle"]], ["cybersec", V3_TEST_BY_ID["cybersec-2026"]]]) {
+      for (const [label, model, pricing, expectedCost] of [
+        ["grok-5-beta-max", "grok-5-beta-max", null, 2.7],
+        ["grok-4.7", "grok-4.7", null, 12.0],
+        ["caller-override", "grok-5-beta-max", customPricing, 7.0]
+      ]) {
+        const runDir = path.join(dir, `${kind}-${label}`);
+        fs.mkdirSync(runDir, { recursive: true });
+        const out = await runGrokV3Test({
+          route: { harness: "grok", model, via: "Grok Build CLI · Ultra" },
+          test: testDef,
+          version: V3_VERSION,
+          effort: null,
+          pricing,
+          runDir,
+          runKey: `rk-${kind}-${label}`,
+          onProgress: () => {},
+          trackChild: () => () => {},
+          isStopping: () => false
+        });
+        closeTo(out.usage.planPricedCost, expectedCost, `${kind}/${label}`);
+      }
+    }
+  });
 });
