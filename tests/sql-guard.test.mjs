@@ -59,3 +59,27 @@ for (const ext of ["mjs", "sql"]) {
     assert.deepEqual(errors.map(e => [e.rule, e.line]), scans.map((_, i) => ["full-result-list", i + 1]));
   });
 }
+
+test("rule-file-bloat enforces 500-word AGENTS.md and 50-word CLAUDE.md limits while ignoring archive/", t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pg-rule-guard-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd });
+  const words = n => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
+  fs.mkdirSync(path.join(cwd, "archive"), { recursive: true });
+  fs.writeFileSync(path.join(cwd, "AGENTS.md"), words(500));
+  fs.writeFileSync(path.join(cwd, "CLAUDE.md"), words(50));
+  fs.writeFileSync(path.join(cwd, "archive", "AGENTS.md"), words(700));
+  const guard = path.resolve(import.meta.dirname, "../scripts/slop-guard.mjs");
+  const passRun = spawnSync(process.execPath, [guard, "--json"], { cwd, encoding: "utf8" });
+  assert.equal(passRun.status, 0, passRun.stdout + passRun.stderr);
+
+  fs.writeFileSync(path.join(cwd, "AGENTS.md"), words(501));
+  fs.writeFileSync(path.join(cwd, "CLAUDE.md"), words(51));
+  const failRun = spawnSync(process.execPath, [guard, "--json"], { cwd, encoding: "utf8" });
+  assert.equal(failRun.status, 1, failRun.stdout + failRun.stderr);
+  const { errors } = JSON.parse(failRun.stdout);
+  assert.deepEqual(
+    errors.map(e => [e.rule, e.file]).sort(),
+    [["rule-file-bloat", "AGENTS.md"], ["rule-file-bloat", "CLAUDE.md"]],
+  );
+});

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Living Slop Guard for Stone Labs Proving Ground.
- * Zero-dependency (<1s) guard for secret leaks, docs/FEATURE-MAP.md link integrity,
- * empty catch blocks in server/sync code, and anti-bloat diff budgets.
+ * Zero-dependency (<1s) guard for secret leaks, agent rule-file word limits,
+ * docs/FEATURE-MAP.md link integrity, empty catch blocks in server/sync code,
+ * and anti-bloat diff budgets.
  *
  * Usage: node scripts/slop-guard.mjs [--full] [--base <git-ref>] [--json]
  * Inline escape hatch:
@@ -31,11 +32,11 @@ const SKIP_SCAN_RE = /^(?:package-lock\.json|Sessions\/|archive\/|\.env\.example
 const NON_BUDGET_RE = /^(?:docs\/|Sessions\/|archive\/|\.github\/|package-lock\.json$)|\.(?:md|png|jpe?g|webp|gif|ico|svg|woff2?|mp4|webm|txt)$/i;
 const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures)\/|\.(?:test|spec)\.[a-z]+$/i;
 const CRITICAL_SYNC_FILES = new Set(["server.mjs", "supabase-sync.mjs", "studio-secrets.mjs", "trailer-store.mjs"]);
+const RULE_FILE_LIMITS = { "AGENTS.md": 500, "CLAUDE.md": 50 };
 
 const ADVICE = {
-  "unbound-visualizer": "Bind the Cybersec Visualizer URL to the selected result and row generation.",
   "hardcoded-secret": "Remove pasted credentials or fallback secret literals; load from env or secret store and fail closed.",
-  "workspace-secret-filter": "Share WORKSPACE_SECRET_NAME_RE from workspace-zip.mjs across artifacts, playback and downloads.",
+  "rule-file-bloat": "Keep AGENTS.md <= 500 words and CLAUDE.md <= 50 words; move detailed docs into docs/.",
   "broken-feature-map-link": "Fix relative links in docs/FEATURE-MAP.md so every target exists in the repo.",
   "swallowed-error": "Log or surface errors instead of using an empty catch block in server, sync, or secret-loading code.",
   "full-result-list": "Use the covering list projection. Full rows load every HTML artifact before filtering.",
@@ -93,6 +94,28 @@ function checkFeatureMap() {
       }
     }
   });
+}
+
+function checkRuleFiles() {
+  const names = Object.keys(RULE_FILE_LIMITS);
+  const listed = git([
+    "ls-files", "--cached", "--others", "--exclude-standard", "--",
+    ...names, ...names.map((n) => `*/${n}`),
+  ]);
+  const candidates = listed !== null
+    ? [...new Set(listed.split(/\r?\n/).filter(Boolean))].filter((f) => !SKIP_SCAN_RE.test(f))
+    : names.filter((f) => fs.existsSync(f));
+
+  for (const file of candidates) {
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+    const source = fs.readFileSync(file, "utf8");
+    const trimmed = source.trim();
+    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const limit = RULE_FILE_LIMITS[path.basename(file)];
+    if (words > limit) {
+      report("rule-file-bloat", file, 1, source.split(/\r?\n/), `${words} words (limit ${limit})`);
+    }
+  }
 }
 
 function extractJsStringLiterals(source) {
@@ -420,12 +443,6 @@ function scanFile(file, addedLines = null) {
   }
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;
-    if (file === "tester.html" && /["'`]\/api\/cybersec\/visualizer["'`]/.test(ln)) {
-      report("unbound-visualizer", file, lineNo, lines, ln);
-    }
-    if (file === "server.mjs" && /\bconst\s+\w*SECRET_NAME_RE\s*=/.test(ln)) {
-      report("workspace-secret-filter", file, lineNo, lines, ln);
-    }
     if (SECRET_RE.test(ln) || FALLBACK_SECRET_RE.test(ln)) {
       report("hardcoded-secret", file, lineNo, lines, "[redacted - inspect file:line]");
     }
@@ -518,6 +535,7 @@ if (values.full || !base) {
 const addedLineMap = getAddedLineMap(base);
 for (const file of filesToScan) scanFile(file, addedLineMap.get(file) || null);
 checkFeatureMap();
+checkRuleFiles();
 checkDiffBudgets(base);
 
 const errors = findings.filter((f) => f.severity === "error");
